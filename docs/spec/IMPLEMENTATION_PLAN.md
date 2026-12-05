@@ -26,7 +26,7 @@ Keep this checklist current as validated steps are committed and pushed. Split o
 - [x] M1-001 — Bootstrap the public GitHub repository with stable `main` and development `dev`, Apache-2.0 root LICENSE, `.gitignore`, Gradle wrapper/modules, Java 21, pinned dependencies, one minimal GitHub Actions CI workflow and README. Verify the local build and hosted CI when available.
 - [x] M1-002 — Common IDs, GET/PUT commands/results, typed configuration and validation; test identity and invalid inputs.
 - [x] M1-003 — Deterministic clock/scheduler, timer cancellation, seeded randomness and bounded reproducible event execution.
-- [ ] M1-004 — Minimal single-threaded protocol runtime with asynchronous effects/completions, lifecycle and explicit overload behavior.
+- [x] M1-004 — Minimal single-threaded protocol runtime with asynchronous effects/completions, lifecycle and explicit overload behavior.
 - [ ] M1-005 — Simulated transport and durable-storage seam; support reproducible failure schedules and loss of unsynchronized state.
 - [ ] M1-006 — KV state machine, deterministic genesis, deduplication and state hashes.
 - [ ] M1-007 — Shared durable WAL, strict and opportunistic group commit, replay, sync failures and crash tests.
