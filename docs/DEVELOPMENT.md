@@ -12,7 +12,7 @@ For each coherent task:
 2. Implement the functionality, making routine decisions autonomously. For complex mechanisms, resolve safety-critical ambiguity and complete applicable source audits first.
 3. Run targeted tests; review the change yourself and fix findings. Request additional review only when risk warrants it.
 4. Verify the task's acceptance criteria and relevant regressions; record material limitations and tests not run.
-5. Update the existing milestone checklist and any affected requirements or significant decisions. Prepare a small coherent commit, committing according to the owner's instructions and repository permissions.
+5. Update the existing milestone checklist and any affected requirements or significant decisions. Commit and push the validated step with a concise Conventional Commits-style message.
 
 A few sentences describing objective, scope and expected behavior are sufficient for an ordinary task. Use more detail when it prevents a genuine correctness or integration error. Do not require a separate plan, implementation ticket file, review artifact or test report for every change. Refine later milestones when approaching them, not all at project bootstrap.
 
@@ -44,19 +44,19 @@ Do not ask questions just because multiple routine implementation options exist.
 Java 21, Gradle multi-module monorepo and wrapper, pinned dependencies, Linux, Docker Compose, Java clients, Python orchestration/analysis and the external checker follow the master specification. The following are recommended engineering defaults, not new frozen research parameters:
 
 - JUnit 5 for Java tests; YAML configuration with typed objects and validation; SLF4J + Logback with structured logs; Google Java Format enforced through Gradle. Choose and pin compatible library/plugin versions during bootstrap.
-- Keep GitHub Actions minimal: one CI workflow (`.github/workflows/ci.yml`) on pushes to `main` and pull requests targeting `main`, using Java 21 and the Gradle wrapper. Run the normal fast Gradle verification command (build, formatting and unit tests; bounded fast simulations as they become available). Provide local commands for extended simulation, integration and benchmark smoke tests. Do not add separate extended-test, release, container-publication or benchmark workflows at bootstrap. Full benchmark campaigns run on the dedicated Linux host, not GitHub-hosted runners.
+- Keep one CI workflow (`.github/workflows/ci.yml`) on pushes to `main` and `dev` and pull requests targeting either branch. Use Java 21 and the Gradle wrapper for the fast build, formatting and unit-test checks. Include bounded fast simulations as they become available. Run extended simulation, integration and benchmark smoke tests locally and full benchmark campaigns on the dedicated Linux host.
 - Maintain a concise root README during repository bootstrap: build/test/run commands, prerequisites and links to the spec. Use Git history for change history; keep independent implementation provenance and exact paper revision information as required by PROTOCOL_REFERENCES.md.
 
 Prefer simple, readable implementations over speculative extensibility. Preserve asynchronous I/O, durability gates, protocol-specific state and real/simulated environment seams. Optimize only after correctness and a measured bottleneck justify the change.
 
 ## GitHub and publication
 
-- Host the Git monorepo on GitHub, public from the beginning, with `main` as the default branch. The suggested repository name is `geo-consensus-benchmark`; the owner/account and final remote URL are established at bootstrap.
+- Host the Git monorepo on GitHub and keep it public from the beginning. Use `dev` as the default branch for day-to-day development and integration. Reserve `main` for validated milestone releases.
 - License project-owned material under Apache License 2.0 from the first public commit. Include the complete root `LICENSE` file, preserve third-party licenses and notices, and publish only material the project owner has the right to distribute. Check applicable university publication rules; do not publish confidential material, credentials or copyrighted third-party material without authorization.
-- Use small coherent commits and lightweight feature branches for substantial or safety-critical changes. Direct commits to `main` are acceptable for small, validated changes. Pull requests and GitHub Issues are optional when useful; no mandatory GitHub Projects or elaborate branch policy. The existing implementation plan remains the milestone/backlog source of truth.
+- Work directly on `dev` for ordinary changes. Create feature branches from `dev` for substantial, risky or isolated work, such as `feat/wal` or `feat/raft-election`, and merge validated work back into `dev`. Compile and run relevant tests before committing. Commit and push each coherent, validated step and keep the implementation plan current. Pull requests and GitHub Issues are optional.
 - Tag significant milestones when useful. GitHub Releases and GitHub Container Registry are optional, not bootstrap requirements. Do not add release automation without a concrete need.
 - Track source, specs, configurations, build/deployment scripts, analysis code and shareable reproducibility metadata in Git. Keep raw histories, large datasets, generated logs, WALs, snapshots, build outputs and secrets outside Git; configure `.gitignore` at bootstrap. Publish selected small, verified figures or summary datasets when useful and permitted. Store large evidence externally with reproducible references/checksums when needed.
-- Agents may make routine local branches and commits and push validated changes to explicitly authorized repositories/branches when the owner has granted that access. Do not create or alter remote visibility, publish sensitive material, force-push, rewrite shared history or perform destructive Git operations without explicit authorization. Never commit credentials.
+- Creating branches, committing, pushing to `dev` and feature branches on `origin`, and merging feature branches into `dev` are authorized. Merging into `main` or pushing implementation changes directly to it requires explicit owner approval. Never force-push, rewrite published history, discard user changes, or commit credentials or generated benchmark artifacts. Obtain explicit owner approval before changing repository visibility or taking other destructive Git actions.
 
 ## 5. Risk-based testing and review
 

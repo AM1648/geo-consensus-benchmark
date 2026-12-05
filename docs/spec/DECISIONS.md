@@ -18,7 +18,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | 12 | Realistic measured/estimated jitter/loss primary, 2s attempts/3 retries/9s deadline, capacity criteria, controlled absolute rates. |
 | 13 | WPaxos adaptive stealing, balanced initial ownership with no workload knowledge. |
 | Development workflow | Keep nine specs plus AGENTS.md and DEVELOPMENT.md; risk-based testing without weakening acceptance gates; one implementing agent, research/review on demand; routine engineering autonomy; incremental shared infrastructure and overlapping M1–M3 where useful. |
-| GitHub and publication | Public GitHub repository from the beginning; Apache License 2.0 from the first public commit; minimal GitHub Actions CI. Lightweight Git workflow, optional issues/releases and external storage for large generated artifacts are engineering defaults described in DEVELOPMENT.md. |
+| GitHub and publication | Public GitHub repository and Apache License 2.0 from the first public commit. Use `dev` for ordinary development and integration, with feature branches from `dev` for substantial, risky or isolated work. Commit and push each validated step. Reserve `main` for validated milestones with explicit owner approval. Run one fast CI workflow on pushes and pull requests for both branches. Pull requests are optional. See DEVELOPMENT.md for publication rules. |
 
 ## Explicitly unresolved / engineering defaults
 

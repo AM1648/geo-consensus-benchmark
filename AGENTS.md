@@ -16,9 +16,11 @@
 
 ## GitHub and Git
 
-- The intended remote is a public GitHub repository on `main`, licensed Apache-2.0 from the beginning. Keep the root LICENSE and third-party notices intact. Follow publication and Git rules in DEVELOPMENT.md.
-- Keep GitHub Actions minimal: one fast verification workflow. Run expensive checks locally at the appropriate gates; do not introduce release, extended-test or publishing automation without a concrete need.
-- Make small coherent commits and use feature branches for substantial changes. Push only to owner-authorized remotes/branches with granted access. Do not force-push, rewrite shared history, change repository visibility or perform destructive Git operations without explicit authorization. Never publish secrets, private data, large generated artifacts or material the owner lacks rights to distribute.
+- Use `dev` for routine implementation and integration. Branch from `dev` for substantial, risky or isolated changes and merge back after validation. Reserve `main` for validated milestone releases.
+- Compile and run relevant tests before committing. Update the implementation checklist and commit and push each validated step with a concise Conventional Commits-style message.
+- Creating branches, committing, pushing to `dev` and feature branches on `origin`, and merging feature branches into `dev` are authorized. Merging into `main` or pushing implementation changes directly to it requires explicit owner approval. Pull requests are optional.
+- Never force-push, rewrite published history, discard user changes, or commit credentials or generated benchmark artifacts. Follow [DEVELOPMENT.md](docs/DEVELOPMENT.md) for publication rules and preserve the Apache-2.0 root LICENSE and third-party notices.
+- Keep one fast GitHub Actions workflow for pushes to `main` and `dev` and pull requests targeting either branch. Run expensive checks locally at the appropriate gates.
 
 ## Keep documentation lean
 
