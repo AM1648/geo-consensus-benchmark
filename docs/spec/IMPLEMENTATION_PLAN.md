@@ -21,10 +21,10 @@ PLAN-003 [F] M1–M3 may overlap to deliver the first working Raft vertical slic
 
 ## Current work — M1 / first Raft vertical slice
 
-The M1-001 bootstrap passed local build and test-tooling verification. The first hosted GitHub Actions run is pending authorized publication. Keep this checklist current in the repository. Use short task descriptions in conversation, issues or commits; no mandatory per-task Markdown files. Split or reorder tasks when useful, retaining all milestone exit conditions.
+The M1-001 bootstrap passed local verification and is available on `origin/m1-001-bootstrap`. The first hosted GitHub Actions run is still pending. Keep this checklist current in the repository. Use short task descriptions in conversation, issues or commits; no mandatory per-task Markdown files. Split or reorder tasks when useful, retaining all milestone exit conditions.
 
 - [ ] M1-001 — Bootstrap public GitHub repository (`main`, owner-authorized remote), Apache-2.0 root LICENSE, `.gitignore`, Gradle wrapper/modules, Java 21, pinned dependencies, one minimal GitHub Actions CI workflow and README; verify local build/test commands and CI when remote access is available. Record unavailable remote checks without claiming success.
-- [ ] M1-002 — Common IDs, GET/PUT commands/results, typed configuration and validation; test identity and invalid inputs.
+- [x] M1-002 — Common IDs, GET/PUT commands/results, typed configuration and validation; test identity and invalid inputs.
 - [ ] M1-003 — Deterministic clock/scheduler, timer cancellation, seeded randomness and bounded reproducible event execution.
 - [ ] M1-004 — Minimal single-threaded protocol runtime with asynchronous effects/completions, lifecycle and explicit overload behavior.
 - [ ] M1-005 — Simulated transport and durable-storage seam; support reproducible failure schedules and loss of unsynchronized state.
