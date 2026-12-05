@@ -1,7 +1,7 @@
 package org.geoconsensus.common.config;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertAll;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.net.InetAddress;
@@ -25,7 +25,7 @@ class ClusterConfigTest {
 
     source.clear();
 
-    assertEquals(List.of(west, east), config.nodes());
+    assertThat(config.nodes()).containsExactly(west, east);
     assertThrows(UnsupportedOperationException.class, config.nodes()::clear);
   }
 

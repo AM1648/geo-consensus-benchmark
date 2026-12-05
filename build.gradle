@@ -1,5 +1,5 @@
 plugins {
-    id 'com.diffplug.spotless' version '8.12.0' apply false
+    alias(libs.plugins.spotless) apply false
 }
 
 subprojects {
@@ -13,9 +13,9 @@ subprojects {
         }
 
         dependencies {
-            testImplementation platform('org.junit:junit-bom:5.14.5')
-            testImplementation 'org.junit.jupiter:junit-jupiter'
-            testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+            testImplementation platform(libs.junit.bom)
+            testImplementation libs.junit.jupiter
+            testRuntimeOnly libs.junit.platform.launcher
         }
 
         tasks.withType(Test).configureEach {
@@ -24,7 +24,7 @@ subprojects {
 
         spotless {
             java {
-                googleJavaFormat('2.0.0')
+                googleJavaFormat(libs.versions.google.java.format.get())
             }
         }
     }

@@ -30,7 +30,7 @@ One implementing agent is sufficient. There is no mandatory four-agent pipeline.
 
 | Decision | Policy |
 |---|---|
-| Naming, packages, private APIs, data structures, utility libraries, local refactoring, test details | Implementer decides; follow existing conventions |
+| Naming, packages, private APIs, data structures, routine library selection, local refactoring, test details | Implementer decides within existing conventions |
 | Shared/public component interfaces | Implementer decides within approved architecture; record material rationale and compatibility implications |
 | Protocol transitions and invariants | Follow authoritative papers and documented fixes; complete required audit, never invent a safety mechanism |
 | Unresolved safety-critical behavior or significant architectural trade-off | Research and focused review; escalate unresolved consequential choices to owner |
@@ -41,13 +41,18 @@ Do not ask questions just because multiple routine implementation options exist.
 
 ## 4. Engineering conventions
 
-Java 21, Gradle multi-module monorepo and wrapper, pinned dependencies, Linux, Docker Compose, Java clients, Python orchestration/analysis and the external checker follow the master specification. The following are recommended engineering defaults, not new frozen research parameters:
+Java 21, the Gradle multi-module build and wrapper, pinned dependencies, Linux, Docker Compose, Java clients, Python orchestration and analysis, and the external checker follow the master specification.
 
-- JUnit 5 for Java tests; YAML configuration with typed objects and validation; SLF4J + Logback with structured logs; Google Java Format enforced through Gradle. Choose and pin compatible library/plugin versions during bootstrap.
+- Prioritize correctness and code that people can read and maintain. Avoid boilerplate, unnecessary abstractions and design patterns, and speculative infrastructure. Use records, sealed interfaces, pattern matching, and switch expressions where they clarify the code.
+- Prefer mature general-purpose libraries for generic functionality with a concrete need. Adopt a heavyweight application framework only when a concrete requirement justifies it. Implement consensus independently under CORE-003.
+- Prefer Java records for simple immutable data carriers. Use Lombok selectively where annotations such as `@Slf4j`, `@RequiredArgsConstructor`, `@Getter`, and `@Builder` reduce boilerplate. Keep consensus state mutations, exception handling, concurrency, and durability boundaries explicit in source.
+- Use JUnit 5 and AssertJ for Java tests. Use Awaitility where appropriate for real asynchronous integration tests. Use jqwik selectively to check meaningful properties. Use Mockito sparingly and prefer real implementations, deterministic simulation, and controllable test doubles for correctness-critical tests.
+- Centralize and pin Gradle dependency and plugin versions in [the version catalog](../gradle/libs.versions.toml). Choose dependencies compatible with Java 21 and with appropriate licensing. Declare test-only libraries in test configurations and keep them off production runtime classpaths. Routine library selection needs no owner approval.
+- Default to typed YAML configuration with validation and structured logging with SLF4J and Logback. Enforce Google Java Format through Gradle.
 - Keep one CI workflow (`.github/workflows/ci.yml`) on pushes to `main` and `dev` and pull requests targeting either branch. Use Java 21 and the Gradle wrapper for the fast build, formatting and unit-test checks. Include bounded fast simulations as they become available. Run extended simulation, integration and benchmark smoke tests locally and full benchmark campaigns on the dedicated Linux host.
 - Maintain a concise root README during repository bootstrap: build/test/run commands, prerequisites and links to the spec. Use Git history for change history; keep independent implementation provenance and exact paper revision information as required by PROTOCOL_REFERENCES.md.
 
-Prefer simple, readable implementations over speculative extensibility. Preserve asynchronous I/O, durability gates, protocol-specific state and real/simulated environment seams. Optimize only after correctness and a measured bottleneck justify the change.
+Preserve asynchronous I/O, durability gates, protocol-specific state and real/simulated environment seams. Optimize only after correctness and a measured bottleneck justify the change.
 
 ## GitHub and publication
 
