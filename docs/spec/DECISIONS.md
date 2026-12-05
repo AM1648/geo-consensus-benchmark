@@ -1,0 +1,41 @@
+# Decision record
+
+All architectural selections through Round 13 and the subsequent lightweight development workflow were accepted in conversation. The latest explicit decisions override earlier recommendations.
+
+| Round | Accepted decisions |
+|---|---|
+| 1 | Independent Java consensus implementations, shared libraries, remove leases, all GET/PUT via consensus, event-loop async I/O, shared WAL strict and opportunistic group commit (primary). |
+| 2 | Authoritative publications with fixes, EPaxos*, same-key read/write conflicts, Swift C2. |
+| 3 | Include Flexible Multi-Paxos, WPaxos, keep GeoLM in core. Drop GeoElect, OptimalLeader, Atlas and C1. Static locality global/80%/95%, no migration suite. |
+| 4 | SIGKILL process crash, preserved durable directories, snapshots required, no mandatory compaction, native catch-up, shared SSD/NVMe. |
+| 5 | Replicated dedup, local balanced proxy, reply after execution, dedicated checks mandatory; benchmark checking configurable online/offline, offline default. |
+| 6 | Real network matrix, controlled leaders, geographically selected C2, any single-region WPaxos failure tolerance, topology-aware timers. |
+| 7 | Three common faults + targeted suite, deterministic targets, uniform 20s fault, clients remain active, separate recovery/catch-up/availability. |
+| 8 | Two-stage regional Zipf/uniform, equal demand per region, asynchronous bounded open loop, adaptive sweep + validation. |
+| 9 | Java 21, Gradle monorepo, common image, identical limits, Python orchestration, deterministic preinitialized data. |
+| 10 | Focused suites, five paired randomized reps, broad metrics, immutable files/Parquet, reproducible analysis. |
+| 11 | Layered simulation/testing, ten gates, incremental milestones, master + supporting specs. |
+| 12 | Realistic measured/estimated jitter/loss primary, 2s attempts/3 retries/9s deadline, capacity criteria, controlled absolute rates. |
+| 13 | WPaxos adaptive stealing, balanced initial ownership with no workload knowledge. |
+| Development workflow | Keep nine specs plus AGENTS.md and DEVELOPMENT.md; risk-based testing without weakening acceptance gates; one implementing agent, research/review on demand; routine engineering autonomy; incremental shared infrastructure and overlapping M1–M3 where useful. |
+| GitHub and publication | Public GitHub repository from the beginning; Apache License 2.0 from the first public commit; minimal GitHub Actions CI. Lightweight Git workflow, optional issues/releases and external storage for large generated artifacts are engineering defaults described in DEVELOPMENT.md. |
+
+## Explicitly unresolved / engineering defaults
+
+| Item | Status and resolution |
+|---|---|
+| Network data | Not downloaded; freeze seven-region anchors, 30-day window, RTT matrix, raw samples/provenance and topology mapping. |
+| Physical host | Hardware not provided; derive fixed limits and headroom from inspection/pilot. |
+| EPaxos* | Optimized non-thrifty form and concrete f/e proposed; verify complete recovery transition map and crash-recovery adaptations. |
+| SwiftPaxos | C2 verified; nearest-peer quorum and proxy execution completion are explicit project policies; audit against all recovery branches. |
+| WPaxos | Variable-zone local-majority quorum proof derived; validate source compatibility and implementation. Adaptive window/threshold/cooldown and balanced ownership genesis procedure require freeze. |
+| Snapshots/persistence | No full per-protocol transition/serialization audit yet. Required before coding respective protocols; no compaction in primary. |
+| Retry/dedup | Same-ID conflict handling is conservative safety refinement; test interaction with generalized consensus and replay. |
+| Checker | Validate indeterminate requests, clock mapping, history schema and limits; benchmark checks configurable. |
+| Timers / queue limits | Exact deterministic formulas, maximum outstanding and queue capacities pilot-determined. |
+| Calibration | Freeze numerical backlog criterion, rate increments/caps and repeat policy; no measured rates yet. |
+| Fault/recovery | Freeze target observation windows, exact recovery timing/censor conventions and protocol-native frontier capture. |
+| Experiment counts | Pre-dedup counts verified arithmetically; exact dedup only after rates and effective configs freeze. |
+| Network verification | Validate netem jitter/order, class ceilings and statistically sufficient samples; per-run short probe not loss certification. |
+
+These open items are disclosed rather than filled with invented measurements or protocol rules. Engineering defaults in supporting specs (e.g. C2 nearest-peer selection, WAL format, conservative same-ID dependency, WPaxos adaptive hysteresis, RTT fallback, clock mapping) are proposed concrete refinements of approved policies, not independently user-approved parameter values. Resolve or record before their affected implementation/experiment gates. No protocol code or experimental data is delivered by this package.
