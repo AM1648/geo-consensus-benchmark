@@ -1,0 +1,20 @@
+rootProject.name = 'geo-consensus-benchmark'
+
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+    }
+}
+
+include 'core:common',
+        'core:transport',
+        'core:storage',
+        'core:state-machine',
+        'core:metrics',
+        'protocols:raft',
+        'protocols:multipaxos',
+        'protocols:epaxos',
+        'protocols:swiftpaxos',
+        'protocols:wpaxos',
+        'applications:node',
+        'applications:client'

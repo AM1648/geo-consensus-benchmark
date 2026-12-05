@@ -1,0 +1,29 @@
+# Build and editor output
+.gradle/
+build/
+out/
+.idea/
+*.iml
+.vscode/
+__pycache__/
+.venv/
+.pytest_cache/
+
+# Benchmark artifacts and local persistent state
+/results/
+/run-data/
+/logs/
+/wal/
+/snapshots/
+*.log
+*.wal
+
+# Local credentials and overrides
+.env
+.env.*
+!.env.example
+.aws/
+*.key
+*.pem
+*.p12
+*.jks
