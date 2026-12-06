@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.grpc.Status;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -27,17 +28,20 @@ import org.geoconsensus.common.config.NodeConfig;
 import org.geoconsensus.common.kv.BenchmarkData;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.raft.RaftWal;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcLimits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class NodeProcessTest {
   private static final String KEY = BenchmarkData.key(0);
   private static final RegionId REGION = new RegionId("loopback");
-  private static final Duration RPC_TIMEOUT = Duration.ofMillis(650);
+  private static final Duration RPC_TIMEOUT = Duration.ofSeconds(2);
 
   @TempDir Path directory;
 
@@ -112,6 +116,124 @@ class NodeProcessTest {
           .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(1)));
       assertThat(await(cluster.execute(id, cluster.read())))
           .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
+    }
+  }
+
+  @Test
+  void failsOverAndRepairsAReplicaRestoredFromAnOlderSnapshot() throws Exception {
+    try (var cluster = new Cluster(directory, 3)) {
+      for (var member : cluster.members) {
+        cluster.start(member.id(), true);
+      }
+      var originalLeader = cluster.leader();
+      var cached = cluster.read();
+      assertThat(
+              await(
+                  cluster.execute(
+                      originalLeader,
+                      new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(1)))))
+          .isEqualTo(KvResult.Put.OK);
+      assertThat(await(cluster.execute(originalLeader, cached)))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(1)));
+      cluster.stop(originalLeader, false);
+      assertThat(cluster.data(originalLeader).resolve("raft.snapshot")).exists();
+
+      var replacement = cluster.leader();
+      assertThat(replacement).isNotEqualTo(originalLeader);
+      var later = new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(2));
+      assertThat(await(cluster.execute(replacement, later))).isEqualTo(KvResult.Put.OK);
+      cluster.stop(replacement, true);
+      var survivor =
+          cluster.members.stream()
+              .map(NodeConfig::id)
+              .filter(id -> !id.equals(originalLeader) && !id.equals(replacement))
+              .findFirst()
+              .orElseThrow();
+      var minorityWrite = new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(3));
+      assertThatThrownBy(() -> await(cluster.execute(survivor, minorityWrite)))
+          .satisfies(cause ->
+              assertThat(Status.fromThrowable(cause).getCode())
+                  .isIn(Status.Code.UNAVAILABLE, Status.Code.DEADLINE_EXCEEDED));
+
+      cluster.start(originalLeader);
+      var recoveredLeader = cluster.leader();
+      assertThat(recoveredLeader).isEqualTo(survivor);
+      assertThat(await(cluster.execute(recoveredLeader, cached)))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(1)));
+      assertThat(await(cluster.execute(recoveredLeader, cluster.read())))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
+
+      // The recovered operation needed both live voters. Inspect the stale replica's own WAL.
+      cluster.stop(originalLeader, true);
+      try (var file =
+          FileWal.open(
+              cluster.data(originalLeader).resolve("raft.wal"),
+              FileWal.Mode.STRICT,
+              4,
+              ignored -> {})) {
+        assertThat(await(new RaftWal(file).replay()))
+            .anySatisfy(record -> {
+              assertThat(record.entry()).isNotNull();
+              assertThat(record.entry().command()).isEqualTo(later);
+            });
+      }
+      cluster.start(originalLeader);
+      cluster.start(replacement);
+      assertThat(await(cluster.execute(cluster.leader(), cluster.read())))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(WalCrashWindow.Phase.class)
+  void processCrashAroundSyncPreservesTheRightWalPrefix(WalCrashWindow.Phase phase)
+      throws Exception {
+    try (var cluster = new Cluster(directory, 1)) {
+      var id = new NodeId(0);
+      var data = Files.createDirectories(cluster.data(id));
+      var log = cluster.log(id);
+      var testClasses =
+          Path.of(WalCrashWindow.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+      var child =
+          new ProcessBuilder(
+                  Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                  "-XX:ActiveProcessorCount=2",
+                  "-cp",
+                  testClasses
+                      + File.pathSeparator
+                      + Path.of(System.getProperty("node.libDir"), "*"),
+                  WalCrashWindow.class.getName(),
+                  data.resolve("raft.wal").toString(),
+                  phase.name())
+              .redirectErrorStream(true)
+              .redirectOutput(log.toFile())
+              .start();
+      cluster.processes[id.value()] = child;
+      long deadline = System.nanoTime() + SECONDS.toNanos(10);
+      while (child.isAlive()
+          && System.nanoTime() < deadline
+          && !Files.readString(log).contains("crash_window " + phase)) {
+        Thread.sleep(25);
+      }
+      assertThat(Files.readString(log))
+          .contains("crash_window " + phase)
+          .doesNotContain("unexpected_proposal_completion");
+      cluster.stop(id, true);
+
+      boolean mustSurvive = phase == WalCrashWindow.Phase.AFTER_SYNC;
+      try (var file =
+          FileWal.open(data.resolve("raft.wal"), FileWal.Mode.STRICT, 4, ignored -> {})) {
+        assertThat(
+                await(new RaftWal(file).replay()).stream()
+                    .anyMatch(record ->
+                        record.entry() != null
+                            && WalCrashWindow.COMMAND.equals(record.entry().command())))
+            .isEqualTo(mustSurvive);
+      }
+      cluster.start(id);
+      assertThat(cluster.leader()).isEqualTo(id);
+      var expected = mustSurvive ? WalCrashWindow.COMMAND.value() : BenchmarkData.initialValue(0);
+      assertThat(await(cluster.execute(id, cluster.read()))).isEqualTo(new KvResult.Get(expected));
     }
   }
 
@@ -263,6 +385,10 @@ class NodeProcessTest {
       long limit = System.nanoTime() + SECONDS.toNanos(16);
       while (System.nanoTime() < limit) {
         for (NodeConfig member : members) {
+          var process = processes[member.id().value()];
+          if (process == null || !process.isAlive()) {
+            continue;
+          }
           try {
             await(execute(member.id(), read()));
             return member.id();

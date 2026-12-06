@@ -33,3 +33,7 @@ spotless {
         target 'src/**/*.java'
     }
 }
+
+tasks.named('test') {
+    systemProperty 'raft.simulationSeeds', providers.gradleProperty('raftSimulationSeeds').getOrElse('24')
+}

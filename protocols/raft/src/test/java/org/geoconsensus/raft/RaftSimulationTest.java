@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.SplittableRandom;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 class RaftSimulationTest {
   private static final String KEY = BenchmarkData.key(0);
+  private static final int SEEDS = Integer.getInteger("raft.simulationSeeds", 24);
 
   @Test
   void doesNotCampaignBeforeSelfVoteSync() {
@@ -450,8 +452,8 @@ class RaftSimulationTest {
 
   @Test
   void catchesUpAcrossSeededLossDuplicateAndReorderedDelivery() {
-    for (int seed = 0; seed < 24; seed++) {
-      var random = new java.util.SplittableRandom(seed);
+    for (int seed = 0; seed < SEEDS; seed++) {
+      var random = new SplittableRandom(seed);
       var lossy = new AtomicBoolean(true);
       int size = 3 + 2 * (seed % 3);
       var cluster =
@@ -480,6 +482,64 @@ class RaftSimulationTest {
           .as("seed %s, %s members, last packets %s", seed, size, cluster.tail())
           .allSatisfy(result -> assertThat(result).isCompletedWithValue(KvResult.Put.OK));
       assertThat(cluster.hashes()).as("seed %s, %s members", seed, size).hasSize(1);
+    }
+  }
+
+  @Test
+  void preservesCommittedPrefixAcrossSeededPartitionsAndCrashes() {
+    for (int seed = 0; seed < SEEDS; seed++) {
+      var random = new SplittableRandom(seed);
+      var lossy = new AtomicBoolean();
+      var cluster =
+          new Cluster(
+              3 + 2 * (seed % 3),
+              seed,
+              (source, destination, message) -> {
+                if (!lossy.get()) {
+                  return List.of(1L);
+                }
+                return switch (random.nextInt(5)) {
+                  case 0 -> List.of();
+                  case 1 -> List.of(17L, 1L);
+                  default -> List.of(random.nextLong(1, 7));
+                };
+              });
+      cluster.startAll();
+      cluster.runTo(180);
+      var first = cluster.propose(1, put(1));
+      var originalRead = cluster.propose(1, get(2));
+      cluster.until(() -> first.isDone() && originalRead.isDone(), 340);
+      assertThat(first)
+          .as("seed %s trace %s", seed, cluster.tail())
+          .isCompletedWithValue(KvResult.Put.OK);
+      assertThat(originalRead).isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(1)));
+
+      cluster.isolateFirst(true);
+      var uncertain = cluster.propose(1, put(3));
+      cluster.runTo(cluster.time.nanoTime() + random.nextInt(2, 14));
+      assertThat(uncertain).isNotDone();
+      cluster.crash(1);
+      lossy.set(true);
+      cluster.runTo(500);
+      lossy.set(false);
+      cluster.runTo(850);
+      int newLeader = cluster.lastSendingLeader();
+      assertThat(newLeader).isNotEqualTo(1);
+      var latest = cluster.propose(newLeader, get(4));
+      var replacement = cluster.propose(newLeader, put(5));
+      var retry = cluster.propose(newLeader, get(2));
+      cluster.until(() -> latest.isDone() && replacement.isDone() && retry.isDone(), 1100);
+      assertThat(latest)
+          .as("seed %s trace %s", seed, cluster.tail())
+          .isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(1)));
+      assertThat(replacement).isCompletedWithValue(KvResult.Put.OK);
+      assertThat(retry).isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(1)));
+
+      cluster.start(1);
+      cluster.isolateFirst(false);
+      cluster.runTo(1400);
+      assertThat(cluster.hashes()).as("seed %s trace %s", seed, cluster.tail()).hasSize(1);
+      cluster.assertElectionSafetyAndLogMatching();
     }
   }
 
@@ -616,8 +676,11 @@ class RaftSimulationTest {
     }
 
     void isolateFirst(boolean isolated) {
-      network.setLinkBlocked(id(1), id(2), isolated);
-      network.setLinkBlocked(id(1), id(3), isolated);
+      for (NodeId member : members) {
+        if (!member.equals(id(1))) {
+          network.setLinkBlocked(id(1), member, isolated);
+        }
+      }
     }
 
     RaftNode node(int value) {
@@ -646,6 +709,50 @@ class RaftSimulationTest {
           .map(member -> machine(member.value()).stateHash())
           .distinct()
           .toList();
+    }
+
+    int lastSendingLeader() {
+      return sent.reversed().stream()
+          .filter(packet -> packet.message() instanceof Append)
+          .mapToInt(Packet::from)
+          .findFirst()
+          .orElseThrow();
+    }
+
+    void assertElectionSafetyAndLogMatching() {
+      var leaders = new HashMap<Long, Integer>();
+      for (Packet packet : sent) {
+        if (packet.message() instanceof Append append) {
+          Integer previous = leaders.putIfAbsent(append.term(), packet.from());
+          assertThat(previous == null || previous == packet.from())
+              .as("at most one leader in term %s, seed %s, trace %s", append.term(), seed, tail())
+              .isTrue();
+        }
+      }
+      var logs =
+          members.stream()
+              .map(member -> {
+                var entries = new ArrayList<Entry>();
+                for (var record : durable(member.value())) {
+                  if (record.entry() != null) {
+                    entries.subList(record.index() - 1, entries.size()).clear();
+                    entries.add(record.entry());
+                  }
+                }
+                return entries;
+              })
+              .toList();
+      for (var first : logs) {
+        for (var second : logs) {
+          for (int index = 0; index < Math.min(first.size(), second.size()); index++) {
+            if (first.get(index).term() == second.get(index).term()) {
+              assertThat(first.subList(0, index + 1))
+                  .as("log matching at index %s, seed %s, trace %s", index + 1, seed, tail())
+                  .isEqualTo(second.subList(0, index + 1));
+            }
+          }
+        }
+      }
     }
 
     void runTo(long deadline) {
