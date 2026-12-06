@@ -22,8 +22,8 @@ import org.geoconsensus.common.config.NodeConfig;
 import org.geoconsensus.metrics.MessageMetric;
 import org.geoconsensus.raft.RaftNode;
 import org.geoconsensus.raft.RaftPeerTransport;
+import org.geoconsensus.raft.RaftSnapshot;
 import org.geoconsensus.raft.RaftWal;
-import org.geoconsensus.statemachine.KvStateMachine;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcServer;
@@ -37,8 +37,9 @@ public final class NodeMain {
   private NodeMain() {}
 
   public static void main(String[] args) throws Exception {
-    if (args.length != 1) {
-      throw new IllegalArgumentException("Usage: node <node-config.yaml>");
+    boolean snapshotOnShutdown = args.length == 2 && args[1].equals("--snapshot-on-shutdown");
+    if (args.length != 1 && !snapshotOnShutdown) {
+      throw new IllegalArgumentException("Usage: node <node-config.yaml> [--snapshot-on-shutdown]");
     }
     var settings = NodeSettings.load(Path.of(args[0]));
     var stop = new CompletableFuture<Void>();
@@ -52,7 +53,7 @@ public final class NodeMain {
             });
     Runtime.getRuntime().addShutdownHook(hook);
     try {
-      run(settings, stop);
+      run(settings, stop, snapshotOnShutdown);
     } finally {
       closed.complete(null);
       try {
@@ -63,9 +64,12 @@ public final class NodeMain {
     }
   }
 
-  private static void run(NodeSettings settings, CompletableFuture<Void> stop) throws Exception {
+  private static void run(
+      NodeSettings settings, CompletableFuture<Void> stop, boolean snapshotOnShutdown)
+      throws Exception {
     var id = settings.local().id();
     Files.createDirectories(settings.dataDirectory());
+    Path snapshot = settings.dataDirectory().resolve("raft.snapshot");
     var members = settings.cluster().nodes().stream().map(NodeConfig::id).toList();
     var peers = new HashSet<>(members);
     peers.remove(id);
@@ -134,7 +138,7 @@ public final class NodeMain {
               settings.timing(),
               new RaftWal(wal),
               transport,
-              KvStateMachine.withGenesis(),
+              RaftSnapshot.loadOrGenesis(snapshot),
               settings.intakeCapacity());
       node.set(raft);
       var ready = raft.ready().toCompletableFuture();
@@ -142,6 +146,9 @@ public final class NodeMain {
       var kv =
           GrpcKvClient.binding(command -> {
             requireReady(ready);
+            if (stop.isDone()) {
+              throw Status.UNAVAILABLE.withDescription("Node is closing").asRuntimeException();
+            }
             transport.validateCommandSize(command);
             return raft.propose(command)
                 .exceptionally(failure -> {
@@ -175,6 +182,10 @@ public final class NodeMain {
                 .log("raft_ready");
           }
           CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture()).join();
+          if (snapshotOnShutdown && ready.state() == Future.State.SUCCESS) {
+            raft.snapshot(snapshot).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            LOG.atInfo().addKeyValue("node", id.value()).log("raft_snapshot_published");
+          }
         } finally {
           raft.abort(new IllegalStateException("Node is closing"));
         }

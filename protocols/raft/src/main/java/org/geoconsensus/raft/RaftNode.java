@@ -1,5 +1,8 @@
 package org.geoconsensus.raft;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -71,6 +74,8 @@ public final class RaftNode {
 
   private record Timeout(long generation) implements Input {}
 
+  private record SnapshotRequest(Path path, CompletableFuture<Void> reply) implements Input {}
+
   private sealed interface Effect {}
 
   private record Recover() implements Effect {}
@@ -88,6 +93,9 @@ public final class RaftNode {
   }
 
   private record Apply(int index, Entry entry) implements Effect {}
+
+  private record Capture(SnapshotRequest request, RaftSnapshot.Frontier frontier)
+      implements Effect {}
 
   private record Lane(NodeId destination, Class<? extends RaftMessage> kind) {}
 
@@ -118,7 +126,9 @@ public final class RaftNode {
   private final CompletableFuture<Void> ready = new CompletableFuture<>();
   private final Semaphore intake;
   private final Semaphore clientSlots;
-  private final Set<CompletableFuture<KvResult>> clients = ConcurrentHashMap.newKeySet();
+  private final Semaphore snapshotSlot = new Semaphore(1);
+  private final RaftSnapshot.Frontier restored;
+  private final Set<CompletableFuture<?>> waiters = ConcurrentHashMap.newKeySet();
 
   // All state below is owned by the protocol event loop.
   private final List<Entry> log = new ArrayList<>();
@@ -133,6 +143,9 @@ public final class RaftNode {
   private int commitIndex;
   private int lastApplied;
   private Apply applying;
+  private long walSequence;
+  private SnapshotRequest snapshotRequest;
+  private Capture capturing;
   private Effect waiting;
   private TimerScheduler.Timer timer;
   private long timerGeneration;
@@ -155,6 +168,33 @@ public final class RaftNode {
       PeerTransport<RaftMessage> transport,
       KvStateMachine stateMachine,
       int capacity) {
+    this(
+        id,
+        members,
+        eventLoop,
+        execution,
+        timers,
+        random,
+        timing,
+        store,
+        transport,
+        new RaftSnapshot.Restored(new RaftSnapshot.Frontier(0, 0, 0), stateMachine),
+        capacity);
+  }
+
+  /** Restores the supplied cut after checking it against the retained durable log. */
+  public RaftNode(
+      NodeId id,
+      List<NodeId> members,
+      Executor eventLoop,
+      Executor execution,
+      TimerScheduler timers,
+      RandomGenerator random,
+      Timing timing,
+      DurableStore<RaftRecord> store,
+      PeerTransport<RaftMessage> transport,
+      RaftSnapshot.Restored recovery,
+      int capacity) {
     this.id = Objects.requireNonNull(id);
     List<NodeId> membership = List.copyOf(members);
     if (!membership.contains(id)
@@ -170,7 +210,8 @@ public final class RaftNode {
     Objects.requireNonNull(execution);
     Objects.requireNonNull(store);
     Objects.requireNonNull(transport);
-    Objects.requireNonNull(stateMachine);
+    restored = recovery.frontier;
+    var stateMachine = recovery.machine;
     intake = new Semaphore(capacity);
     clientSlots = new Semaphore(capacity);
     // Peer/client events reserve intake slots even if deferred behind disk. Timers use a spare
@@ -187,15 +228,27 @@ public final class RaftNode {
                       transport.send(send.destination(), send.message()).thenApply(ignored -> null);
                   case Apply apply ->
                       CompletableFuture.supplyAsync(() -> execute(stateMachine, apply), execution);
+                  case Capture capture ->
+                      CompletableFuture.supplyAsync(
+                          () -> {
+                            try {
+                              RaftSnapshot.publish(
+                                  capture.request().path(), capture.frontier(), stateMachine);
+                            } catch (IOException cause) {
+                              throw new UncheckedIOException(cause);
+                            }
+                            return null;
+                          },
+                          execution);
                 },
             Math.incrementExact(capacity),
-            Math.addExact(Math.multiplyExact(peers.size(), 2 * REPLICATION_WINDOW + 2), 3));
+            Math.addExact(Math.multiplyExact(peers.size(), 2 * REPLICATION_WINDOW + 2), 4));
     runtime
         .termination()
         .whenComplete((ignored, failure) -> {
           if (failure != null) {
             ready.completeExceptionally(failure);
-            failClients(failure);
+            failWaiters(failure);
           }
         });
   }
@@ -239,14 +292,34 @@ public final class RaftNode {
       return CompletableFuture.failedStage(new RejectedExecutionException("Raft proposals full"));
     }
     var reply = new CompletableFuture<KvResult>();
-    clients.add(reply);
+    waiters.add(reply);
     reply.whenComplete((result, failure) -> {
-      clients.remove(reply);
+      waiters.remove(reply);
       clientSlots.release();
     });
     Submission submission = submit(new Proposal(command, reply));
     if (submission != Submission.ACCEPTED) {
       reply.completeExceptionally(new RejectedExecutionException("Raft intake: " + submission));
+    }
+    return reply.minimalCompletionStage();
+  }
+
+  /** Publishes one consistent local cut on request. Call outside the measurement window. */
+  public CompletionStage<Void> snapshot(Path path) {
+    Objects.requireNonNull(path);
+    if (!snapshotSlot.tryAcquire()) {
+      return CompletableFuture.failedStage(
+          new RejectedExecutionException("Snapshot already pending"));
+    }
+    var reply = new CompletableFuture<Void>();
+    waiters.add(reply);
+    reply.whenComplete((result, failure) -> {
+      waiters.remove(reply);
+      snapshotSlot.release();
+    });
+    Submission submission = submit(new SnapshotRequest(path, reply));
+    if (submission != Submission.ACCEPTED) {
+      reply.completeExceptionally(new RejectedExecutionException("Snapshot intake: " + submission));
     }
     return reply.minimalCompletionStage();
   }
@@ -289,8 +362,8 @@ public final class RaftNode {
     }
   }
 
-  private void failClients(Throwable cause) {
-    clients.forEach(reply -> reply.completeExceptionally(cause));
+  private void failWaiters(Throwable cause) {
+    waiters.forEach(reply -> reply.completeExceptionally(cause));
   }
 
   private void handle(Input input, Consumer<Effect> emit) {
@@ -309,6 +382,10 @@ public final class RaftNode {
         }
       }
       case Peer peer -> handlePeer(peer, emit);
+      case SnapshotRequest request -> {
+        snapshotRequest = request;
+        applyCommitted(emit);
+      }
       case Proposal proposal -> {
         if (role != Role.LEADER) {
           proposal
@@ -330,6 +407,19 @@ public final class RaftNode {
       if (send.message() instanceof Append && role == Role.LEADER) {
         replicate(send.destination(), followers.get(send.destination()), emit, false);
       }
+      return;
+    }
+    if (event.effect() instanceof Capture capture) {
+      if (capture != capturing) {
+        throw new IllegalStateException("Unexpected Raft snapshot completion");
+      }
+      capturing = null;
+      if (event.failure() == null) {
+        capture.request().reply().complete(null);
+      } else {
+        capture.request().reply().completeExceptionally(event.failure());
+      }
+      applyCommitted(emit);
       return;
     }
     if (event.failure() != null) {
@@ -359,9 +449,7 @@ public final class RaftNode {
     waiting = null;
     switch (event.effect()) {
       case Recover ignored -> {
-        for (RaftRecord record : ((Replayed) event.result()).records()) {
-          install(record);
-        }
+        replay(((Replayed) event.result()).records());
         resetTimer();
         ready.complete(null);
       }
@@ -379,6 +467,21 @@ public final class RaftNode {
   private void sync(RaftRecord record, DurableContinuation after, Consumer<Effect> emit) {
     waiting = new Sync(record, after);
     emit.accept(waiting);
+  }
+
+  private void replay(List<RaftRecord> records) {
+    if (restored.sequence() > records.size()) {
+      throw new IllegalStateException("Raft snapshot is beyond the retained WAL");
+    }
+    for (RaftRecord record : records) {
+      install(record);
+      if (walSequence == restored.sequence()) {
+        if (restored.index() > log.size() || termAt(restored.index()) != restored.term()) {
+          throw new IllegalStateException("Raft snapshot frontier does not match the retained WAL");
+        }
+        commitIndex = lastApplied = restored.index();
+      }
+    }
   }
 
   private void install(RaftRecord record) {
@@ -401,6 +504,7 @@ public final class RaftNode {
     }
     term = record.term();
     votedFor = record.votedFor();
+    walSequence = Math.incrementExact(walSequence);
   }
 
   private void handlePeer(Peer peer, Consumer<Effect> emit) {
@@ -583,7 +687,17 @@ public final class RaftNode {
   }
 
   private void applyCommitted(Consumer<Effect> emit) {
-    if (applying == null && lastApplied < commitIndex) {
+    if (applying != null || capturing != null) {
+      return;
+    }
+    if (snapshotRequest != null) {
+      capturing =
+          new Capture(
+              snapshotRequest,
+              new RaftSnapshot.Frontier(lastApplied, termAt(lastApplied), walSequence));
+      snapshotRequest = null;
+      emit.accept(capturing);
+    } else if (lastApplied < commitIndex) {
       applying = new Apply(lastApplied + 1, log.get(lastApplied));
       emit.accept(applying);
     }

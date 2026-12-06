@@ -3,6 +3,7 @@ package org.geoconsensus.raft;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -32,6 +33,7 @@ import org.geoconsensus.storage.DurableStore;
 import org.geoconsensus.storage.SimulatedDisk;
 import org.geoconsensus.transport.SimulatedNetwork;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class RaftSimulationTest {
   private static final String KEY = BenchmarkData.key(0);
@@ -393,6 +395,60 @@ class RaftSimulationTest {
   }
 
   @Test
+  void snapshotsAnAppliedCutAndReplaysLaterEntries(@TempDir Path directory) throws Exception {
+    var cluster = new Cluster(1);
+    cluster.startAll();
+    cluster.runTo(170);
+    var first = cluster.propose(1, put(1));
+    cluster.until(first::isDone, 200);
+
+    var historical = get(2);
+    var firstRead = cluster.propose(1, historical);
+    cluster.until(() -> cluster.stored(1, historical), 230);
+    assertThat(firstRead).isNotDone();
+    Path file = directory.resolve("raft.snapshot");
+    var snapshot = cluster.node(1).snapshot(file).toCompletableFuture();
+    var later = cluster.propose(1, put(3));
+    cluster.until(() -> snapshot.isDone() && later.isDone(), 320);
+    assertThat(snapshot).isCompletedWithValue(null);
+    assertThat(later).isCompletedWithValue(KvResult.Put.OK);
+
+    var restored = RaftSnapshot.loadOrGenesis(file);
+    assertThat(restored.machine.appliedRequestCount()).isEqualTo(2);
+    assertThat(restored.frontier.index()).isEqualTo(3); // no-op, PUT, GET
+    assertThat(restored.frontier.sequence()).isGreaterThanOrEqualTo(restored.frontier.index());
+    cluster.crash(1);
+    cluster.start(1, restored);
+    cluster.runTo(420);
+    assertThat(cluster.machine(1).appliedRequestCount()).isEqualTo(3);
+    var retry = cluster.propose(1, historical);
+    var latest = cluster.propose(1, get(4));
+    cluster.until(() -> retry.isDone() && latest.isDone(), 500);
+    assertThat(retry).isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(1)));
+    assertThat(latest).isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(3)));
+  }
+
+  @Test
+  void rejectsAWalThatDisagreesWithTheSnapshotFrontier() {
+    var original = new RaftRecord(1, id(1), 1, new Entry(1, put(1)));
+    var replacement = new RaftRecord(2, id(1), 1, new Entry(2, put(2)));
+    for (var frontier :
+        List.of(
+            new RaftSnapshot.Frontier(1, 2, 1),
+            new RaftSnapshot.Frontier(1, 1, 1),
+            new RaftSnapshot.Frontier(1, 1, 3))) {
+      var cluster = new Cluster(1);
+      cluster.seed(1, original, replacement);
+      var machine = KvStateMachine.withGenesisPrefix(2);
+      machine.apply(put(1));
+      cluster.start(1, new RaftSnapshot.Restored(frontier, machine));
+      cluster.runTo(25);
+      assertThat(cluster.node(1).ready().toCompletableFuture()).isCompletedExceptionally();
+      assertThat(cluster.node(1).status().state()).isEqualTo(ProtocolRuntime.State.FAILED);
+    }
+  }
+
+  @Test
   void catchesUpAcrossSeededLossDuplicateAndReorderedDelivery() {
     for (int seed = 0; seed < 24; seed++) {
       var random = new java.util.SplittableRandom(seed);
@@ -492,9 +548,16 @@ class RaftSimulationTest {
     }
 
     void start(int value) {
+      start(
+          value,
+          new RaftSnapshot.Restored(
+              new RaftSnapshot.Frontier(0, 0, 0), KvStateMachine.withGenesisPrefix(2)));
+    }
+
+    void start(int value, RaftSnapshot.Restored restored) {
       Replica replica = nodes.get(value);
       replica.store = replica.disk.open();
-      replica.machine = KvStateMachine.withGenesisPrefix(2);
+      replica.machine = restored.machine;
       replica.endpoint =
           network.open(
               id(value),
@@ -521,7 +584,7 @@ class RaftSimulationTest {
               new RaftNode.Timing(12, election, election + 1),
               replica.store,
               replica.endpoint,
-              replica.machine,
+              restored,
               64);
       replica.node.start();
     }

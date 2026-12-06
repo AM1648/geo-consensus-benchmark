@@ -25,6 +25,10 @@ identical membership and frame limits. Preserve each data directory across a
 restart. Use distinct seeds for election jitter. The timing values above are for
 loopback tests. The gRPC KV endpoint accepts requests on the leader.
 
+Pass `--snapshot-on-shutdown` and stop the process gracefully outside measurement
+to publish a local snapshot. Startup restores the snapshot when present and
+replays the retained WAL.
+
 ## Development
 
 Install a Java 21 JDK. The Gradle Wrapper downloads the pinned Gradle distribution on

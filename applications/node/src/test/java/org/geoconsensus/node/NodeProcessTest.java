@@ -79,6 +79,43 @@ class NodeProcessTest {
   }
 
   @Test
+  void publishesASnapshotOnShutdownAndRebuildsLaterStateFromTheWal() throws Exception {
+    try (var cluster = new Cluster(directory, 1)) {
+      var id = new NodeId(0);
+      var read = cluster.read();
+      cluster.start(id, true);
+      assertThat(cluster.leader()).isEqualTo(id);
+      assertThat(
+              await(
+                  cluster.execute(
+                      id, new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(1)))))
+          .isEqualTo(KvResult.Put.OK);
+      assertThat(await(cluster.execute(id, read)))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(1)));
+
+      cluster.stop(id, false);
+      assertThat(cluster.data(id).resolve("raft.snapshot")).exists();
+      assertThat(Files.readString(cluster.log(id))).contains("raft_snapshot_published");
+
+      cluster.start(id);
+      assertThat(cluster.leader()).isEqualTo(id);
+      assertThat(
+              await(
+                  cluster.execute(
+                      id, new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(2)))))
+          .isEqualTo(KvResult.Put.OK);
+      cluster.stop(id, true);
+
+      cluster.start(id);
+      assertThat(cluster.leader()).isEqualTo(id);
+      assertThat(await(cluster.execute(id, read)))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(1)));
+      assertThat(await(cluster.execute(id, cluster.read())))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
+    }
+  }
+
+  @Test
   void invalidRaftWalPreventsProcessReadiness() throws Exception {
     try (var cluster = new Cluster(directory, 1)) {
       var id = new NodeId(0);
@@ -148,6 +185,10 @@ class NodeProcessTest {
     }
 
     Process start(NodeId id) throws IOException {
+      return start(id, false);
+    }
+
+    Process start(NodeId id, boolean snapshot) throws IOException {
       Path config = directory.resolve("node-" + id.value() + ".yaml");
       var yaml =
           new StringBuilder(
@@ -174,20 +215,36 @@ class NodeProcessTest {
                     member.peerAddress().getPort()));
       }
       Files.writeString(config, yaml);
-      Process process =
-          new ProcessBuilder(
+      var command =
+          new ArrayList<>(
+              List.of(
                   Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                   "-Xmx384m",
                   "-XX:ActiveProcessorCount=2",
                   "-cp",
                   Path.of(System.getProperty("node.libDir"), "*").toString(),
                   NodeMain.class.getName(),
-                  config.toString())
+                  config.toString()));
+      if (snapshot) {
+        command.add("--snapshot-on-shutdown");
+      }
+      Process process =
+          new ProcessBuilder(command)
               .redirectErrorStream(true)
               .redirectOutput(ProcessBuilder.Redirect.appendTo(log(id).toFile()))
               .start();
       processes[id.value()] = process;
       return process;
+    }
+
+    void stop(NodeId id, boolean force) throws InterruptedException {
+      var process = processes[id.value()];
+      if (force) {
+        process.destroyForcibly();
+      } else {
+        process.destroy();
+      }
+      assertThat(process.waitFor(10, SECONDS)).isTrue();
     }
 
     RequestId request() {
