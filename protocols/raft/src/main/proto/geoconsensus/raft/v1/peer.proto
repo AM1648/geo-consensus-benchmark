@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package geoconsensus.raft.v1;
+
+import "geoconsensus/kv/v1/kv.proto";
+import "google/protobuf/empty.proto";
+
+option java_package = "org.geoconsensus.raft.proto.v1";
+option java_multiple_files = true;
+
+service RaftPeer {
+  rpc Deliver(Packet) returns (google.protobuf.Empty);
+}
+
+message Packet {
+  uint64 term = 1;
+  oneof body {
+    RequestVote request_vote = 2;
+    Vote vote = 3;
+    Append append = 4;
+    Appended appended = 5;
+  }
+}
+
+message RequestVote {
+  uint32 last_index = 1;
+  uint64 last_term = 2;
+}
+
+message Vote {
+  bool granted = 1;
+}
+
+message Append {
+  uint64 request_id = 1;
+  uint32 previous_index = 2;
+  uint64 previous_term = 3;
+  Entry entry = 4;
+  uint32 leader_commit = 5;
+}
+
+message Entry {
+  uint64 term = 1;
+  oneof body {
+    google.protobuf.Empty no_op = 2;
+    geoconsensus.kv.v1.KvRequest command = 3;
+  }
+}
+
+message Appended {
+  uint64 request_term = 1;
+  uint64 request_id = 2;
+  bool success = 3;
+}

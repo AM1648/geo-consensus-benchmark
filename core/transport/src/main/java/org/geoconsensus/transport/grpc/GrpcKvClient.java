@@ -2,16 +2,13 @@ package org.geoconsensus.transport.grpc;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Empty;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import org.geoconsensus.common.ClientId;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.RegionId;
-import org.geoconsensus.common.RequestId;
 import org.geoconsensus.common.config.ClusterConfig;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
@@ -36,17 +33,8 @@ public final class GrpcKvClient implements AutoCloseable {
 
   public CompletionStage<KvResult> execute(
       NodeId destination, KvCommand command, Duration timeout) {
-    var request =
-        KvRequest.newBuilder()
-            .setClientId(checkedString(command.requestId().clientId().value()))
-            .setSequenceNumber(command.requestId().sequenceNumber())
-            .setKey(checkedString(command.key()));
-    switch (command) {
-      case KvCommand.Get ignored -> request.setGet(Empty.getDefaultInstance());
-      case KvCommand.Put put -> request.setPutValue(ByteString.copyFrom(put.value().bytes()));
-    }
     return channels
-        .unary(destination, KvServiceGrpc.getExecuteMethod(), request.build(), timeout)
+        .unary(destination, KvServiceGrpc.getExecuteMethod(), KvWire.encode(command), timeout)
         .thenApply(reply -> decodeReply(reply, command));
   }
 
@@ -56,18 +44,8 @@ public final class GrpcKvClient implements AutoCloseable {
     Objects.requireNonNull(submit, "submit");
     return new GrpcServer.Binding<>(
         KvServiceGrpc.getExecuteMethod(),
-        request -> submit.apply(decodeCommand(request)).thenApply(GrpcKvClient::encodeReply),
+        request -> submit.apply(KvWire.decode(request)).thenApply(GrpcKvClient::encodeReply),
         false);
-  }
-
-  private static KvCommand decodeCommand(KvRequest request) {
-    var id = new RequestId(new ClientId(request.getClientId()), request.getSequenceNumber());
-    return switch (request.getOperationCase()) {
-      case GET -> new KvCommand.Get(id, request.getKey());
-      case PUT_VALUE ->
-          new KvCommand.Put(id, request.getKey(), new KvValue(request.getPutValue().toByteArray()));
-      case OPERATION_NOT_SET -> throw new IllegalArgumentException("Missing register operation");
-    };
   }
 
   private static KvResponse encodeReply(KvResult result) {
@@ -86,13 +64,6 @@ public final class GrpcKvClient implements AutoCloseable {
       return KvResult.Put.OK;
     }
     throw new IllegalArgumentException("Unexpected register response");
-  }
-
-  private static String checkedString(String value) {
-    if (!StandardCharsets.UTF_8.newEncoder().canEncode(value)) {
-      throw new IllegalArgumentException("Protobuf strings must be valid Unicode");
-    }
-    return value;
   }
 
   @Override

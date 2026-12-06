@@ -1,5 +1,6 @@
 plugins {
     id 'java-library'
+    alias(libs.plugins.protobuf)
 }
 
 dependencies {
@@ -7,4 +8,28 @@ dependencies {
     api project(':core:transport')
     api project(':core:state-machine')
     testImplementation libs.assertj.core
+}
+
+protobuf {
+    protoc {
+        artifact = libs.protobuf.compiler.get().toString()
+    }
+    plugins {
+        grpc {
+            artifact = libs.grpc.generator.get().toString()
+        }
+    }
+    generateProtoTasks {
+        all().configureEach {
+            plugins {
+                grpc {}
+            }
+        }
+    }
+}
+
+spotless {
+    java {
+        target 'src/**/*.java'
+    }
 }

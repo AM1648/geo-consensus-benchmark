@@ -33,7 +33,10 @@ public sealed interface RaftMessage {
       checkPosition(term, previousIndex, previousTerm);
       if (requestId <= 0
           || leaderCommit < 0
-          || (entry != null && (entry.term() < previousTerm || entry.term() > term))) {
+          || (entry != null
+              && (previousIndex == Integer.MAX_VALUE
+                  || entry.term() < previousTerm
+                  || entry.term() > term))) {
         throw new IllegalArgumentException("Invalid AppendEntries");
       }
     }

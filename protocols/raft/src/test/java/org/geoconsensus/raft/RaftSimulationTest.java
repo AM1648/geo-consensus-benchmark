@@ -218,6 +218,40 @@ class RaftSimulationTest {
   }
 
   @Test
+  void pipelinesEntriesWithinTheWindowBeforeReceivingDurableReplies() {
+    var delayReplies = new AtomicBoolean();
+    var cluster =
+        new Cluster(
+            3,
+            0,
+            (source, destination, message) ->
+                List.of(delayReplies.get() && message instanceof Appended ? 40L : 1L));
+    cluster.startAll();
+    cluster.runTo(200);
+    delayReplies.set(true);
+    var proposals =
+        IntStream.rangeClosed(1, 6).mapToObj(index -> cluster.propose(1, put(index))).toList();
+    cluster.runTo(238);
+
+    assertThat(
+            cluster.sent.stream()
+                .filter(packet ->
+                    packet.to() == 2
+                        && packet.message() instanceof Append append
+                        && append.entry() != null
+                        && append.entry().command() != null)
+                .map(Packet::message)
+                .distinct())
+        .hasSize(RaftNode.REPLICATION_WINDOW);
+    assertThat(proposals).allSatisfy(proposal -> assertThat(proposal).isNotDone());
+
+    cluster.runTo(410);
+    assertThat(proposals)
+        .allSatisfy(proposal -> assertThat(proposal).isCompletedWithValue(KvResult.Put.OK));
+    assertThat(cluster.hashes()).hasSize(1);
+  }
+
+  @Test
   void repairsConflictingSuffixAfterPartition() {
     var cluster = new Cluster(3);
     cluster.startAll();

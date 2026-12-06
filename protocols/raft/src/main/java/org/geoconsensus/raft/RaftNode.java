@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -37,6 +38,8 @@ import org.geoconsensus.transport.PeerTransport;
  * execution.
  */
 public final class RaftNode {
+  public static final int REPLICATION_WINDOW = 4;
+
   public record Timing(long heartbeatNanos, long electionMinNanos, long electionMaxNanos) {
     public Timing {
       if (heartbeatNanos <= 0
@@ -90,7 +93,8 @@ public final class RaftNode {
   private static final class FollowerProgress {
     private int match;
     private int next;
-    private Append active;
+    private boolean probing = true;
+    private final Map<Long, Append> pending = new LinkedHashMap<>();
 
     FollowerProgress(int next) {
       this.next = next;
@@ -113,7 +117,7 @@ public final class RaftNode {
   private final ArrayDeque<Input> deferred = new ArrayDeque<>();
   private final Set<NodeId> votes = new HashSet<>();
   private final Map<NodeId, FollowerProgress> followers = new HashMap<>();
-  private final Set<Lane> sends = new HashSet<>();
+  private final Map<Lane, Set<RaftMessage>> sends = new HashMap<>();
   private final Map<Integer, CompletableFuture<KvResult>> proposals = new HashMap<>();
   private Role role = Role.FOLLOWER;
   private long term;
@@ -177,7 +181,7 @@ public final class RaftNode {
                       CompletableFuture.supplyAsync(() -> execute(stateMachine, apply), execution);
                 },
             Math.incrementExact(capacity),
-            Math.addExact(Math.multiplyExact(peers.size(), 4), 3));
+            Math.addExact(Math.multiplyExact(peers.size(), 2 * REPLICATION_WINDOW + 2), 3));
     runtime
         .termination()
         .whenComplete((ignored, failure) -> {
@@ -280,7 +284,7 @@ public final class RaftNode {
       case Timeout timeout -> {
         if (timeout.generation() == timerGeneration) {
           if (role == Role.LEADER) {
-            replicateAll(emit);
+            replicateAll(emit, true);
             resetTimer();
           } else {
             startElection(emit);
@@ -305,8 +309,10 @@ public final class RaftNode {
   private void completed(
       ProtocolEvent.EffectCompleted<Input, Effect, Result> event, Consumer<Effect> emit) {
     if (event.effect() instanceof Send send) {
-      // The next heartbeat retries replication, whether this send reached intake or failed.
-      sends.remove(send.lane());
+      sends.get(send.lane()).remove(send.message());
+      if (send.message() instanceof Append && role == Role.LEADER) {
+        replicate(send.destination(), followers.get(send.destination()), emit, false);
+      }
       return;
     }
     if (event.failure() != null) {
@@ -451,7 +457,7 @@ public final class RaftNode {
       followers.put(peer, new FollowerProgress(nextIndex));
     }
     resetTimer();
-    replicateAll(emit);
+    replicateAll(emit, true);
     appendLocally(nextIndex, new Entry(term, null), emit);
   }
 
@@ -475,7 +481,7 @@ public final class RaftNode {
         new RaftRecord(term, votedFor, index, entry),
         next -> {
           advanceCommit(next);
-          replicateAll(next);
+          replicateAll(next, false);
         },
         emit);
   }
@@ -523,22 +529,25 @@ public final class RaftNode {
       return;
     }
     FollowerProgress progress = followers.get(from);
-    Append request = progress.active;
-    if (request == null || request.requestId() != reply.requestId()) {
+    Append request = progress.pending.get(reply.requestId());
+    if (request == null) {
       return;
     }
-    progress.active = null;
     if (reply.success()) {
       progress.match = Math.max(progress.match, request.lastMatchedIndex());
-      progress.next = Math.incrementExact(progress.match);
+      progress.pending.values().removeIf(append -> append.lastMatchedIndex() <= progress.match);
+      progress.next = Math.max(progress.next, Math.incrementExact(progress.match));
+      progress.probing = false;
       advanceCommit(emit);
-      if (progress.next <= log.size()) {
-        replicate(from, progress, emit);
-      }
     } else {
-      progress.next = Math.max(progress.match + 1, progress.next - 1);
-      replicate(from, progress, emit);
+      progress.pending.clear();
+      progress.next =
+          progress.probing
+              ? Math.max(progress.match + 1, request.previousIndex())
+              : Math.incrementExact(progress.match);
+      progress.probing = true;
     }
+    replicate(from, progress, emit, false);
   }
 
   private void advanceCommit(Consumer<Effect> emit) {
@@ -572,29 +581,53 @@ public final class RaftNode {
     }
   }
 
-  private void replicateAll(Consumer<Effect> emit) {
+  private void replicateAll(Consumer<Effect> emit, boolean heartbeat) {
     for (NodeId peer : peers) {
-      replicate(peer, followers.get(peer), emit);
+      replicate(peer, followers.get(peer), emit, heartbeat);
     }
   }
 
-  private void replicate(NodeId peer, FollowerProgress progress, Consumer<Effect> emit) {
-    if (progress.active == null) {
-      int previous = progress.next - 1;
-      Entry entry = progress.next <= log.size() ? log.get(previous) : null;
-      requestId = Math.incrementExact(requestId);
-      progress.active = new Append(term, requestId, previous, termAt(previous), entry, commitIndex);
+  private void replicate(
+      NodeId peer, FollowerProgress progress, Consumer<Effect> emit, boolean heartbeat) {
+    if (heartbeat && !progress.pending.isEmpty()) {
+      // Retry the oldest unconfirmed prefix even when newer requests or receipts are lost.
+      send(peer, progress.pending.values().iterator().next(), emit);
     }
-    send(peer, progress.active, emit);
+    int window = progress.probing ? 1 : REPLICATION_WINDOW;
+    while (progress.pending.size() < window && progress.next <= log.size()) {
+      if (!sendAppend(peer, progress, log.get(progress.next - 1), emit)) {
+        return;
+      }
+      progress.next = Math.incrementExact(progress.next);
+    }
+    if (progress.pending.isEmpty() && heartbeat) {
+      sendAppend(peer, progress, null, emit);
+    }
   }
 
-  private void send(NodeId destination, RaftMessage message, Consumer<Effect> emit) {
+  private boolean sendAppend(
+      NodeId peer, FollowerProgress progress, Entry entry, Consumer<Effect> emit) {
+    int previous = progress.next - 1;
+    long sequence = Math.incrementExact(requestId);
+    var append = new Append(term, sequence, previous, termAt(previous), entry, commitIndex);
+    if (!send(peer, append, emit)) {
+      return false;
+    }
+    requestId = sequence;
+    progress.pending.put(sequence, append);
+    return true;
+  }
+
+  private boolean send(NodeId destination, RaftMessage message, Consumer<Effect> emit) {
     var send = new Send(destination, message);
-    // Keep at most one transport send per peer and message kind. An unanswered append is retried
-    // on a heartbeat, and a candidate without enough replies starts a new election on timeout.
-    if (sends.add(send.lane())) {
-      emit.accept(send);
+    var inFlight = sends.computeIfAbsent(send.lane(), ignored -> new HashSet<>());
+    int capacity =
+        message instanceof Append || message instanceof Appended ? REPLICATION_WINDOW : 1;
+    if (inFlight.size() == capacity || !inFlight.add(message)) {
+      return false;
     }
+    emit.accept(send);
+    return true;
   }
 
   private long termAt(int index) {
