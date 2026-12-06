@@ -1,0 +1,549 @@
+package org.geoconsensus.raft;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
+import org.geoconsensus.common.ClientId;
+import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.RequestId;
+import org.geoconsensus.common.kv.BenchmarkData;
+import org.geoconsensus.common.kv.KvCommand;
+import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.runtime.ProtocolRuntime;
+import org.geoconsensus.common.runtime.ProtocolRuntime.Submission;
+import org.geoconsensus.common.time.DeterministicScheduler;
+import org.geoconsensus.raft.RaftMessage.Append;
+import org.geoconsensus.raft.RaftMessage.Appended;
+import org.geoconsensus.raft.RaftMessage.RequestVote;
+import org.geoconsensus.raft.RaftMessage.Vote;
+import org.geoconsensus.raft.RaftRecord.Entry;
+import org.geoconsensus.statemachine.KvStateMachine;
+import org.geoconsensus.storage.DurableStore;
+import org.geoconsensus.storage.SimulatedDisk;
+import org.geoconsensus.transport.SimulatedNetwork;
+import org.junit.jupiter.api.Test;
+
+class RaftSimulationTest {
+  private static final String KEY = BenchmarkData.key(0);
+
+  @Test
+  void doesNotCampaignBeforeSelfVoteSync() {
+    var cluster = new Cluster(3);
+    cluster.startAll();
+
+    cluster.runTo(55);
+    assertThat(cluster.sent).isEmpty();
+    assertThat(cluster.durable(1)).isEmpty();
+
+    cluster.runTo(56);
+    assertThat(cluster.durable(1)).containsExactly(new RaftRecord(1, id(1), 0, null));
+    assertThat(cluster.sent)
+        .hasSize(2)
+        .allMatch(packet ->
+            packet.from() == 1 && packet.message() instanceof RequestVote vote && vote.term() == 1);
+  }
+
+  @Test
+  void duplicateVotesDoNotElectLeader() {
+    var cluster = new Cluster(5);
+    cluster.start(1);
+    cluster.listen(2);
+    cluster.listen(3);
+    cluster.runTo(57);
+    cluster.deliver(2, 1, new Vote(1, true));
+    cluster.deliver(2, 1, new Vote(1, true));
+    cluster.runTo(60);
+    assertThat(cluster.sent).noneMatch(packet -> packet.message() instanceof Append);
+
+    cluster.deliver(3, 1, new Vote(1, true));
+    cluster.runTo(67);
+    assertThat(cluster.sent).anyMatch(packet -> packet.message() instanceof Append);
+  }
+
+  @Test
+  void doesNotVoteDifferentlyAfterRestart() {
+    var cluster = new Cluster(3);
+    cluster.start(1);
+    cluster.listen(2);
+    cluster.listen(3);
+    cluster.deliver(2, 1, new RequestVote(7, 0, 0));
+
+    cluster.runTo(11);
+    assertThat(cluster.sent).isEmpty();
+    cluster.runTo(12);
+    assertThat(cluster.sent)
+        .anyMatch(packet -> packet.to() == 2 && packet.message().equals(new Vote(7, true)));
+    assertThat(cluster.durable(1)).hasSize(2).last().isEqualTo(new RaftRecord(7, id(2), 0, null));
+
+    cluster.crash(1);
+    cluster.start(1);
+    cluster.deliver(3, 1, new RequestVote(7, 0, 0));
+    cluster.deliver(2, 1, new RequestVote(7, 0, 0));
+    cluster.runTo(20);
+    assertThat(cluster.sent)
+        .anyMatch(packet -> packet.to() == 3 && packet.message().equals(new Vote(7, false)));
+    assertThat(
+            cluster.sent.stream()
+                .filter(packet -> packet.to() == 2 && packet.message().equals(new Vote(7, true))))
+        .hasSize(2);
+    assertThat(cluster.durable(1)).hasSize(2);
+  }
+
+  @Test
+  void discardsRejectionForAnEarlierTermWithTheSameRequestId() {
+    var cluster = new Cluster(3);
+    cluster.seed(1, new RaftRecord(1, id(1), 1, new Entry(1, put(1))));
+    cluster.start(1);
+    cluster.listen(2);
+    cluster.runTo(63);
+    cluster.deliver(2, 1, new Vote(2, true));
+    cluster.runTo(70);
+    var probe =
+        cluster.sent.stream()
+            .filter(packet -> packet.to() == 2 && packet.message() instanceof Append)
+            .map(packet -> (Append) packet.message())
+            .findFirst()
+            .orElseThrow();
+    assertThat(probe.previousIndex()).isOne();
+
+    cluster.deliver(2, 1, new Appended(2, 1, probe.requestId(), false));
+    cluster.runTo(72);
+    assertThat(cluster.sent)
+        .noneMatch(
+            packet -> packet.message() instanceof Append append && append.previousIndex() == 0);
+
+    cluster.deliver(2, 1, new Appended(2, 2, probe.requestId(), false));
+    cluster.runTo(74);
+    assertThat(cluster.sent)
+        .anyMatch(packet ->
+            packet.message() instanceof Append append
+                && append.previousIndex() == 0
+                && new Entry(1, put(1)).equals(append.entry()));
+  }
+
+  @Test
+  void boundsIntakeWhileWaitingForStorage() {
+    var cluster = new Cluster(3);
+    cluster.start(1);
+    cluster.deliver(2, 1, new RequestVote(1, 0, 0));
+    cluster.runTo(0);
+
+    for (int i = 0; i < 64; i++) {
+      cluster.deliver(3, 1, new Vote(1, false));
+    }
+    cluster.runTo(0);
+    assertThat(cluster.node(1).receive(id(3), new Vote(1, false))).isEqualTo(Submission.OVERLOADED);
+
+    cluster.runTo(12);
+    cluster.deliver(3, 1, new Vote(1, false));
+    assertThat(cluster.node(1).status().state()).isEqualTo(ProtocolRuntime.State.RUNNING);
+  }
+
+  @Test
+  void rejectsCandidateWithOlderLog() {
+    var cluster = new Cluster(3);
+    cluster.seed(1, new RaftRecord(4, id(1), 1, new Entry(4, put(1))));
+    cluster.start(1);
+    cluster.listen(2);
+    cluster.listen(3);
+
+    cluster.deliver(2, 1, new RequestVote(5, 10, 3));
+    cluster.runTo(20);
+    assertThat(cluster.sent)
+        .anyMatch(packet -> packet.to() == 2 && packet.message().equals(new Vote(5, false)));
+    cluster.deliver(3, 1, new RequestVote(5, 1, 4));
+    cluster.runTo(30);
+    assertThat(cluster.sent)
+        .anyMatch(packet -> packet.to() == 3 && packet.message().equals(new Vote(5, true)));
+    assertThat(cluster.machine(1).appliedRequestCount()).isZero();
+  }
+
+  @Test
+  void electsAndExecutesOnlyAfterDurableMajority() {
+    var cluster = new Cluster(3);
+    cluster.startAll();
+    cluster.runTo(170);
+    KvCommand put = put(1);
+    var result = cluster.propose(1, put);
+
+    cluster.runTo(175);
+    assertThat(cluster.stored(1, put)).isFalse();
+    assertThat(cluster.sent)
+        .noneMatch(packet ->
+            packet.message() instanceof Append append
+                && append.entry() != null
+                && put.equals(append.entry().command()));
+
+    cluster.until(() -> cluster.stored(1, put), 190);
+    assertThat(result).isNotDone();
+    assertThat(cluster.stored(2, put) || cluster.stored(3, put)).isFalse();
+
+    cluster.until(() -> cluster.stored(2, put) || cluster.stored(3, put), 215);
+    assertThat(result).isNotDone();
+    assertThat(cluster.machine(1).appliedRequestCount()).isZero();
+
+    cluster.until(result::isDone, 250);
+    assertThat(result).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(cluster.machine(1).appliedRequestCount()).isOne();
+    cluster.runTo(300);
+    assertThat(cluster.hashes()).hasSize(1);
+  }
+
+  @Test
+  void repairsConflictingSuffixAfterPartition() {
+    var cluster = new Cluster(3);
+    cluster.startAll();
+    cluster.runTo(200);
+    cluster.isolateFirst(true);
+
+    var isolated = cluster.propose(1, put(1));
+    cluster.runTo(260);
+    assertThat(cluster.stored(1, put(1))).isTrue();
+    assertThat(isolated).isNotDone();
+
+    cluster.runTo(400);
+    var replacement = cluster.propose(2, put(2));
+    cluster.until(replacement::isDone, 500);
+    assertThat(replacement).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(isolated).isNotDone();
+
+    cluster.isolateFirst(false);
+    cluster.runTo(650);
+    assertThat(isolated).isCompletedExceptionally();
+    assertThat(cluster.hashes()).hasSize(1);
+    assertThat(cluster.machine(1).appliedRequestCount()).isOne();
+    assertThat(cluster.durable(1))
+        .anyMatch(record -> record.index() == 2 && record.entry().term() > 1);
+    var read = cluster.propose(2, get(3));
+    cluster.until(read::isDone, 800);
+    assertThat(read).isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(2)));
+  }
+
+  @Test
+  void heartbeatCannotCommitAnUnmatchedSuffix() {
+    var cluster = new Cluster(3);
+    cluster.seed(
+        1,
+        new RaftRecord(1, id(1), 1, new Entry(1, put(1))),
+        new RaftRecord(1, id(1), 2, new Entry(1, put(2))));
+    cluster.start(1);
+    cluster.listen(2);
+
+    cluster.deliver(2, 1, new Append(2, 1, 1, 1, null, 2));
+    cluster.runTo(30);
+    assertThat(cluster.machine(1).appliedRequestCount()).isOne();
+    assertThat(cluster.durable(1)).hasSize(3);
+    assertThat(cluster.sent)
+        .anyMatch(packet -> packet.message().equals(new Appended(2, 2, 1, true)));
+
+    cluster.deliver(2, 1, new Append(2, 2, 1, 1, new Entry(2, put(3)), 2));
+    cluster.runTo(36);
+    assertThat(cluster.machine(1).appliedRequestCount()).isOne();
+    cluster.runTo(45);
+    assertThat(cluster.machine(1).appliedRequestCount()).isEqualTo(2);
+    assertThat(cluster.durable(1))
+        .last()
+        .isEqualTo(new RaftRecord(2, null, 2, new Entry(2, put(3))));
+  }
+
+  @Test
+  void doesNotCommitEarlierTermByCountingReplicas() {
+    var dropCurrentTerm = new AtomicBoolean(true);
+    var cluster =
+        new Cluster(
+            3,
+            0,
+            (source, destination, message) ->
+                dropCurrentTerm.get()
+                        && message instanceof Append append
+                        && append.entry() != null
+                        && append.entry().term() == append.term()
+                    ? List.of()
+                    : List.of(1L));
+    cluster.seed(1, new RaftRecord(1, id(1), 1, new Entry(1, put(1))));
+    cluster.startAll();
+    cluster.runTo(160);
+
+    assertThat(cluster.stored(2, put(1))).isTrue();
+    assertThat(cluster.stored(3, put(1))).isTrue();
+    for (int i = 1; i <= 3; i++) {
+      assertThat(cluster.machine(i).appliedRequestCount()).isZero();
+    }
+
+    dropCurrentTerm.set(false);
+    cluster.runTo(275);
+    assertThat(cluster.hashes()).hasSize(1);
+    assertThat(cluster.machine(1).appliedRequestCount()).isOne();
+  }
+
+  @Test
+  void failedSyncCannotAcknowledgeAProposal() {
+    var cluster = new Cluster(3);
+    cluster.startAll();
+    cluster.runTo(170);
+    cluster.network.setLinkBlocked(id(1), id(3), true);
+    cluster.nodes.get(2).disk.failNextSync();
+
+    var first = cluster.propose(1, put(1));
+    cluster.runTo(210);
+    assertThat(cluster.node(2).status().state()).isEqualTo(ProtocolRuntime.State.FAILED);
+    assertThat(cluster.stored(1, put(1))).isTrue();
+    assertThat(first).isNotDone();
+    assertThat(cluster.machine(1).appliedRequestCount()).isZero();
+
+    cluster.nodes.get(1).disk.failNextSync();
+    var second = cluster.propose(1, put(2));
+    cluster.runTo(225);
+    assertThat(cluster.node(1).status().state()).isEqualTo(ProtocolRuntime.State.FAILED);
+    assertThat(first).isCompletedExceptionally();
+    assertThat(second).isCompletedExceptionally();
+    assertThat(cluster.machine(1).appliedRequestCount()).isZero();
+  }
+
+  @Test
+  void restartsFromDurableLogAndRebuildsCachedReadResult() {
+    var cluster = new Cluster(3);
+    cluster.startAll();
+    cluster.runTo(170);
+    var original = get(2);
+    var writesAndRead =
+        List.of(
+            cluster.propose(1, put(1)), cluster.propose(1, original), cluster.propose(1, put(3)));
+    cluster.until(() -> writesAndRead.stream().allMatch(CompletableFuture::isDone), 450);
+    assertThat(writesAndRead.get(1))
+        .isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(1)));
+    cluster.runTo(500);
+    String expected = cluster.machine(1).stateHash();
+    assertThat(cluster.hashes()).containsExactly(expected);
+
+    for (int i = 1; i <= 3; i++) {
+      cluster.crash(i);
+    }
+    cluster.startAll();
+    cluster.runTo(530);
+    assertThat(cluster.machine(1).appliedRequestCount()).isZero();
+    cluster.runTo(725);
+    assertThat(cluster.hashes()).containsExactly(expected);
+    var retry = cluster.propose(1, original);
+    cluster.until(retry::isDone, 900);
+    assertThat(retry).isCompletedWithValue(new KvResult.Get(BenchmarkData.writeValue(1)));
+    assertThat(cluster.machine(1).appliedRequestCount()).isEqualTo(3);
+  }
+
+  @Test
+  void catchesUpAcrossSeededLossDuplicateAndReorderedDelivery() {
+    for (int seed = 0; seed < 24; seed++) {
+      var random = new java.util.SplittableRandom(seed);
+      var lossy = new AtomicBoolean(true);
+      int size = 3 + 2 * (seed % 3);
+      var cluster =
+          new Cluster(
+              size,
+              seed,
+              (source, destination, message) -> {
+                if (!lossy.get() || message instanceof RequestVote || message instanceof Vote) {
+                  return List.of(1L);
+                }
+                return switch (random.nextInt(5)) {
+                  case 0 -> List.of();
+                  case 1 -> List.of(19L, 1L);
+                  case 2 -> List.of(25L);
+                  default -> List.of(1L);
+                };
+              });
+      cluster.startAll();
+      cluster.runTo(200);
+      var results =
+          IntStream.rangeClosed(1, 4).mapToObj(index -> cluster.propose(1, put(index))).toList();
+      cluster.runTo(330);
+      lossy.set(false);
+      cluster.runTo(700);
+      assertThat(results)
+          .as("seed %s, %s members, last packets %s", seed, size, cluster.tail())
+          .allSatisfy(result -> assertThat(result).isCompletedWithValue(KvResult.Put.OK));
+      assertThat(cluster.hashes()).as("seed %s, %s members", seed, size).hasSize(1);
+    }
+  }
+
+  private static NodeId id(int value) {
+    return new NodeId(value);
+  }
+
+  private static RequestId request(long sequence) {
+    return new RequestId(new ClientId("test"), sequence);
+  }
+
+  private static KvCommand.Put put(long sequence) {
+    return new KvCommand.Put(request(sequence), KEY, BenchmarkData.writeValue(sequence));
+  }
+
+  private static KvCommand.Get get(long sequence) {
+    return new KvCommand.Get(request(sequence), KEY);
+  }
+
+  private record Packet(long time, int from, int to, RaftMessage message) {}
+
+  private static final class Replica {
+    private final SimulatedDisk<RaftRecord> disk;
+    private SimulatedNetwork<RaftMessage>.Endpoint endpoint;
+    private DurableStore<RaftRecord> store;
+    private KvStateMachine machine;
+    private RaftNode node;
+
+    Replica(DeterministicScheduler scheduler) {
+      disk = new SimulatedDisk<>(scheduler, 16, 2, 4);
+    }
+  }
+
+  private static final class Cluster {
+    private final List<NodeId> members;
+    private final DeterministicScheduler time;
+    private final Map<Integer, Replica> nodes = new HashMap<>();
+    private final List<Packet> sent = new ArrayList<>();
+    private final SimulatedNetwork<RaftMessage> network;
+    private final long seed;
+
+    Cluster(int size) {
+      this(size, 0, (source, destination, message) -> List.of(1L));
+    }
+
+    Cluster(int size, long seed, SimulatedNetwork.DeliveryPlan<RaftMessage> delivery) {
+      this.seed = seed;
+      time = new DeterministicScheduler(seed, 10_000);
+      members = IntStream.rangeClosed(1, size).mapToObj(RaftSimulationTest::id).toList();
+      for (NodeId member : members) {
+        nodes.put(member.value(), new Replica(time));
+      }
+      network =
+          new SimulatedNetwork<>(
+              time,
+              Set.copyOf(members),
+              (from, to, message) -> {
+                sent.add(new Packet(time.nanoTime(), from.value(), to.value(), message));
+                return delivery.delays(from, to, message);
+              });
+    }
+
+    void startAll() {
+      members.forEach(member -> start(member.value()));
+    }
+
+    void start(int value) {
+      Replica replica = nodes.get(value);
+      replica.store = replica.disk.open();
+      replica.machine = KvStateMachine.withGenesisPrefix(2);
+      replica.endpoint =
+          network.open(
+              id(value),
+              (from, message) -> {
+                var submission = replica.node.receive(from, message);
+                if (submission != Submission.ACCEPTED) {
+                  throw new RejectedExecutionException(submission.toString());
+                }
+              });
+      long election = 50 + (value - 1) * 35L;
+      replica.node =
+          new RaftNode(
+              id(value),
+              members,
+              task -> time.schedule(0, task),
+              task -> time.schedule(8, task),
+              time,
+              time.newRandomStream(),
+              new RaftNode.Timing(12, election, election + 1),
+              replica.store,
+              replica.endpoint,
+              replica.machine,
+              64);
+      replica.node.start();
+    }
+
+    void crash(int value) {
+      Replica replica = nodes.get(value);
+      replica.node.abort(new IOException("Simulated crash"));
+      replica.endpoint.close();
+      replica.disk.crash();
+    }
+
+    void seed(int value, RaftRecord... records) {
+      Replica replica = nodes.get(value);
+      var store = replica.disk.open();
+      for (RaftRecord record : records) {
+        var write = store.appendAndSync(record).toCompletableFuture();
+        runTo(time.nanoTime() + 6);
+        assertThat(write).isCompleted();
+      }
+      replica.disk.crash();
+    }
+
+    void listen(int value) {
+      network.open(id(value), (from, message) -> {});
+    }
+
+    void deliver(int from, int to, RaftMessage message) {
+      assertThat(node(to).receive(id(from), message)).isEqualTo(Submission.ACCEPTED);
+    }
+
+    void isolateFirst(boolean isolated) {
+      network.setLinkBlocked(id(1), id(2), isolated);
+      network.setLinkBlocked(id(1), id(3), isolated);
+    }
+
+    RaftNode node(int value) {
+      return nodes.get(value).node;
+    }
+
+    KvStateMachine machine(int value) {
+      return nodes.get(value).machine;
+    }
+
+    CompletableFuture<KvResult> propose(int value, KvCommand command) {
+      return node(value).propose(command).toCompletableFuture();
+    }
+
+    List<RaftRecord> durable(int value) {
+      return nodes.get(value).store.replay().toCompletableFuture().join();
+    }
+
+    boolean stored(int value, KvCommand command) {
+      return durable(value).stream()
+          .anyMatch(record -> record.entry() != null && command.equals(record.entry().command()));
+    }
+
+    List<String> hashes() {
+      return members.stream()
+          .map(member -> machine(member.value()).stateHash())
+          .distinct()
+          .toList();
+    }
+
+    void runTo(long deadline) {
+      assertThat(time.runUntil(deadline, 10_000).reachedDeadline())
+          .as("event budget at seed %s", seed)
+          .isTrue();
+    }
+
+    void until(BooleanSupplier ready, long deadline) {
+      while (!ready.getAsBoolean() && time.nanoTime() < deadline) {
+        runTo(time.nanoTime() + 1);
+      }
+      assertThat(ready.getAsBoolean())
+          .as("condition by %s, seed %s, last packets %s", deadline, seed, tail())
+          .isTrue();
+    }
+
+    List<Packet> tail() {
+      return sent.subList(Math.max(0, sent.size() - 12), sent.size());
+    }
+  }
+}

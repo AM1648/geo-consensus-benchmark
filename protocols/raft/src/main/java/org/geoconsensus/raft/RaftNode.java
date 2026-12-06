@@ -1,0 +1,617 @@
+package org.geoconsensus.raft;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.function.Consumer;
+import java.util.random.RandomGenerator;
+import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.kv.KvCommand;
+import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.runtime.ProtocolEvent;
+import org.geoconsensus.common.runtime.ProtocolRuntime;
+import org.geoconsensus.common.runtime.ProtocolRuntime.Submission;
+import org.geoconsensus.common.time.TimerScheduler;
+import org.geoconsensus.raft.RaftMessage.Append;
+import org.geoconsensus.raft.RaftMessage.Appended;
+import org.geoconsensus.raft.RaftMessage.RequestVote;
+import org.geoconsensus.raft.RaftMessage.Vote;
+import org.geoconsensus.raft.RaftRecord.Entry;
+import org.geoconsensus.statemachine.KvStateMachine;
+import org.geoconsensus.storage.DurableStore;
+import org.geoconsensus.transport.PeerTransport;
+
+/**
+ * A fixed-membership Raft core with injected asynchronous storage, timers, transport and KV
+ * execution.
+ */
+public final class RaftNode {
+  public record Timing(long heartbeatNanos, long electionMinNanos, long electionMaxNanos) {
+    public Timing {
+      if (heartbeatNanos <= 0
+          || heartbeatNanos >= electionMinNanos
+          || electionMinNanos >= electionMaxNanos) {
+        throw new IllegalArgumentException("Invalid Raft timer range");
+      }
+    }
+  }
+
+  private enum Role {
+    FOLLOWER,
+    CANDIDATE,
+    LEADER
+  }
+
+  private sealed interface Input {}
+
+  private record Peer(NodeId from, RaftMessage message) implements Input {}
+
+  private record Proposal(KvCommand command, CompletableFuture<KvResult> reply) implements Input {}
+
+  private record Timeout(long generation) implements Input {}
+
+  private sealed interface Effect {}
+
+  private record Recover() implements Effect {}
+
+  private interface DurableContinuation {
+    void resume(Consumer<Effect> emit);
+  }
+
+  private record Sync(RaftRecord record, DurableContinuation after) implements Effect {}
+
+  private record Send(NodeId destination, RaftMessage message) implements Effect {
+    Lane lane() {
+      return new Lane(destination, message.getClass());
+    }
+  }
+
+  private record Apply(int index, Entry entry) implements Effect {}
+
+  private record Lane(NodeId destination, Class<? extends RaftMessage> kind) {}
+
+  private sealed interface Result {}
+
+  private record Replayed(List<RaftRecord> records) implements Result {}
+
+  private record Applied(KvResult result, IllegalArgumentException invalid) implements Result {}
+
+  private static final class FollowerProgress {
+    private int match;
+    private int next;
+    private Append active;
+
+    FollowerProgress(int next) {
+      this.next = next;
+    }
+  }
+
+  private final NodeId id;
+  private final List<NodeId> peers;
+  private final int majority;
+  private final TimerScheduler timers;
+  private final RandomGenerator random;
+  private final Timing timing;
+  private final ProtocolRuntime<Input, Effect, Result> runtime;
+  private final Semaphore intake;
+  private final Semaphore clientSlots;
+  private final Set<CompletableFuture<KvResult>> clients = ConcurrentHashMap.newKeySet();
+
+  // All state below is owned by the protocol event loop.
+  private final List<Entry> log = new ArrayList<>();
+  private final ArrayDeque<Input> deferred = new ArrayDeque<>();
+  private final Set<NodeId> votes = new HashSet<>();
+  private final Map<NodeId, FollowerProgress> followers = new HashMap<>();
+  private final Set<Lane> sends = new HashSet<>();
+  private final Map<Integer, CompletableFuture<KvResult>> proposals = new HashMap<>();
+  private Role role = Role.FOLLOWER;
+  private long term;
+  private NodeId votedFor;
+  private int commitIndex;
+  private int lastApplied;
+  private Apply applying;
+  private Effect waiting;
+  private TimerScheduler.Timer timer;
+  private long timerGeneration;
+  private long requestId;
+
+  /**
+   * The supplied state machine starts at genesis and is owned by the execution executor after
+   * construction. As with the event loop, the execution executor must enqueue work without
+   * blocking.
+   */
+  public RaftNode(
+      NodeId id,
+      List<NodeId> members,
+      Executor eventLoop,
+      Executor execution,
+      TimerScheduler timers,
+      RandomGenerator random,
+      Timing timing,
+      DurableStore<RaftRecord> store,
+      PeerTransport<RaftMessage> transport,
+      KvStateMachine stateMachine,
+      int capacity) {
+    this.id = Objects.requireNonNull(id);
+    List<NodeId> membership = List.copyOf(members);
+    if (!membership.contains(id)
+        || Set.copyOf(membership).size() != membership.size()
+        || capacity <= 0) {
+      throw new IllegalArgumentException("Invalid Raft membership or capacity");
+    }
+    this.peers = membership.stream().filter(peer -> !peer.equals(id)).toList();
+    this.majority = membership.size() / 2 + 1;
+    this.timers = Objects.requireNonNull(timers);
+    this.random = Objects.requireNonNull(random);
+    this.timing = Objects.requireNonNull(timing);
+    Objects.requireNonNull(execution);
+    Objects.requireNonNull(store);
+    Objects.requireNonNull(transport);
+    Objects.requireNonNull(stateMachine);
+    intake = new Semaphore(capacity);
+    clientSlots = new Semaphore(capacity);
+    // Peer/client events reserve intake slots even if deferred behind disk. Timers use a spare
+    // slot.
+    runtime =
+        new ProtocolRuntime<>(
+            eventLoop,
+            this::onEvent,
+            effect ->
+                switch (effect) {
+                  case Recover ignored -> store.replay().thenApply(Replayed::new);
+                  case Sync sync -> store.appendAndSync(sync.record()).thenApply(ignored -> null);
+                  case Send send ->
+                      transport.send(send.destination(), send.message()).thenApply(ignored -> null);
+                  case Apply apply ->
+                      CompletableFuture.supplyAsync(() -> execute(stateMachine, apply), execution);
+                },
+            Math.incrementExact(capacity),
+            Math.addExact(Math.multiplyExact(peers.size(), 4), 3));
+  }
+
+  public void start() {
+    runtime.start();
+  }
+
+  public ProtocolRuntime.Status status() {
+    return runtime.status();
+  }
+
+  /** Ends this incarnation so outstanding I/O completions cannot resume it. */
+  public void abort(Throwable cause) {
+    runtime.abort(cause);
+    failClients(cause);
+  }
+
+  /** The transport maps rejection to an intake failure. */
+  public Submission receive(NodeId from, RaftMessage message) {
+    if (!peers.contains(from)) {
+      throw new IllegalArgumentException("Message from outside Raft peers: " + from);
+    }
+    return submit(new Peer(from, Objects.requireNonNull(message)));
+  }
+
+  /**
+   * Submits to the local leader. A leadership change can leave the outcome unknown. A caller can
+   * retry the same logical command, and should use an async continuation for blocking reply work.
+   */
+  public CompletionStage<KvResult> propose(KvCommand command) {
+    Objects.requireNonNull(command);
+    if (!clientSlots.tryAcquire()) {
+      return CompletableFuture.failedStage(new RejectedExecutionException("Raft proposals full"));
+    }
+    var reply = new CompletableFuture<KvResult>();
+    clients.add(reply);
+    reply.whenComplete((result, failure) -> {
+      clients.remove(reply);
+      clientSlots.release();
+    });
+    Submission submission = submit(new Proposal(command, reply));
+    if (submission != Submission.ACCEPTED) {
+      reply.completeExceptionally(new RejectedExecutionException("Raft intake: " + submission));
+    }
+    return reply.minimalCompletionStage();
+  }
+
+  private Submission submit(Input input) {
+    if (!intake.tryAcquire()) {
+      return Submission.OVERLOADED;
+    }
+    Submission submission = runtime.submit(input);
+    if (submission != Submission.ACCEPTED) {
+      intake.release();
+    }
+    return submission;
+  }
+
+  private void onEvent(ProtocolEvent<Input, Effect, Result> event, Consumer<Effect> emit) {
+    try {
+      switch (event) {
+        case ProtocolEvent.Started<Input, Effect, Result> ignored -> {
+          waiting = new Recover();
+          emit.accept(waiting);
+        }
+        case ProtocolEvent.Input<Input, Effect, Result> input -> {
+          if (waiting == null) {
+            handle(input.value(), emit);
+          } else {
+            deferred.addLast(input.value());
+          }
+        }
+        case ProtocolEvent.EffectCompleted<Input, Effect, Result> completion ->
+            completed(completion, emit);
+        case ProtocolEvent.Stopped<Input, Effect, Result> ignored ->
+            throw new IllegalStateException("Raft lifecycle ends with abort");
+      }
+    } catch (RuntimeException cause) {
+      if (timer != null) {
+        timer.cancel();
+      }
+      abort(cause);
+      throw cause;
+    }
+  }
+
+  private void failClients(Throwable cause) {
+    clients.forEach(reply -> reply.completeExceptionally(cause));
+  }
+
+  private void handle(Input input, Consumer<Effect> emit) {
+    if (!(input instanceof Timeout)) {
+      intake.release();
+    }
+    switch (input) {
+      case Timeout timeout -> {
+        if (timeout.generation() == timerGeneration) {
+          if (role == Role.LEADER) {
+            replicateAll(emit);
+            resetTimer();
+          } else {
+            startElection(emit);
+          }
+        }
+      }
+      case Peer peer -> handlePeer(peer, emit);
+      case Proposal proposal -> {
+        if (role != Role.LEADER) {
+          proposal
+              .reply()
+              .completeExceptionally(new IllegalStateException("Local node is not leader"));
+        } else {
+          int index = Math.incrementExact(log.size());
+          proposals.put(index, proposal.reply());
+          appendLocally(index, new Entry(term, proposal.command()), emit);
+        }
+      }
+    }
+  }
+
+  private void completed(
+      ProtocolEvent.EffectCompleted<Input, Effect, Result> event, Consumer<Effect> emit) {
+    if (event.effect() instanceof Send send) {
+      // The next heartbeat retries replication, whether this send reached intake or failed.
+      sends.remove(send.lane());
+      return;
+    }
+    if (event.failure() != null) {
+      throw new IllegalStateException("Raft I/O failed", event.failure());
+    }
+    if (event.effect() instanceof Apply apply) {
+      if (apply != applying || apply.index() != lastApplied + 1) {
+        throw new IllegalStateException("Unexpected Raft execution completion");
+      }
+      applying = null;
+      lastApplied = apply.index();
+      var result = (Applied) event.result();
+      var reply = proposals.remove(lastApplied);
+      if (reply != null) {
+        if (result.invalid() == null) {
+          reply.complete(result.result());
+        } else {
+          reply.completeExceptionally(result.invalid());
+        }
+      }
+      applyCommitted(emit);
+      return;
+    }
+    if (event.effect() != waiting) {
+      throw new IllegalStateException("Unexpected Raft durable completion");
+    }
+    waiting = null;
+    switch (event.effect()) {
+      case Recover ignored -> {
+        for (RaftRecord record : ((Replayed) event.result()).records()) {
+          install(record);
+        }
+        resetTimer();
+      }
+      case Sync sync -> {
+        install(sync.record());
+        sync.after().resume(emit);
+      }
+      default -> throw new IllegalStateException("Expected Raft durable effect");
+    }
+    while (waiting == null && !deferred.isEmpty()) {
+      handle(deferred.removeFirst(), emit);
+    }
+  }
+
+  private void sync(RaftRecord record, DurableContinuation after, Consumer<Effect> emit) {
+    waiting = new Sync(record, after);
+    emit.accept(waiting);
+  }
+
+  private void install(RaftRecord record) {
+    if (record.term() < term
+        || (record.term() == term && votedFor != null && !votedFor.equals(record.votedFor()))
+        || (record.votedFor() != null
+            && !record.votedFor().equals(id)
+            && !peers.contains(record.votedFor()))) {
+      throw new IllegalStateException("Invalid Raft durable term or vote");
+    }
+    if (record.entry() != null) {
+      int index = record.index();
+      if (index <= commitIndex
+          || index > log.size() + 1
+          || termAt(index - 1) > record.entry().term()) {
+        throw new IllegalStateException("Invalid Raft durable log replacement");
+      }
+      log.subList(index - 1, log.size()).clear();
+      log.add(record.entry());
+    }
+    term = record.term();
+    votedFor = record.votedFor();
+  }
+
+  private void handlePeer(Peer peer, Consumer<Effect> emit) {
+    RaftMessage message = peer.message();
+    if (message.term() > term) {
+      stepDown();
+      sync(
+          new RaftRecord(message.term(), null, 0, null),
+          next -> {
+            // A higher term alone does not reset a follower's existing election timeout.
+            handlePeer(peer, next);
+          },
+          emit);
+      return;
+    }
+    switch (message) {
+      case RequestVote request -> onVoteRequest(peer.from(), request, emit);
+      case Vote vote -> {
+        if (role == Role.CANDIDATE && vote.term() == term && vote.granted()) {
+          votes.add(peer.from());
+          tryElect(emit);
+        }
+      }
+      case Append append -> onAppend(peer.from(), append, emit);
+      case Appended reply -> onAppended(peer.from(), reply, emit);
+    }
+  }
+
+  private void startElection(Consumer<Effect> emit) {
+    role = Role.CANDIDATE;
+    votes.clear();
+    resetTimer();
+    sync(
+        new RaftRecord(Math.incrementExact(term), id, 0, null),
+        next -> {
+          votes.add(id);
+          var request = new RequestVote(term, log.size(), termAt(log.size()));
+          for (NodeId peer : peers) {
+            send(peer, request, next);
+          }
+          tryElect(next);
+        },
+        emit);
+  }
+
+  private void onVoteRequest(NodeId from, RequestVote request, Consumer<Effect> emit) {
+    long lastTerm = termAt(log.size());
+    boolean fresh =
+        request.lastTerm() > lastTerm
+            || (request.lastTerm() == lastTerm && request.lastIndex() >= log.size());
+    if (request.term() < term || !fresh || (votedFor != null && !votedFor.equals(from))) {
+      send(from, new Vote(term, false), emit);
+    } else if (votedFor == null) {
+      sync(new RaftRecord(term, from, 0, null), next -> grantVote(from, next), emit);
+    } else {
+      grantVote(from, emit);
+    }
+  }
+
+  private void grantVote(NodeId from, Consumer<Effect> emit) {
+    resetTimer();
+    send(from, new Vote(term, true), emit);
+  }
+
+  private void tryElect(Consumer<Effect> emit) {
+    if (votes.size() < majority) {
+      return;
+    }
+    role = Role.LEADER;
+    int nextIndex = Math.incrementExact(log.size());
+    for (NodeId peer : peers) {
+      followers.put(peer, new FollowerProgress(nextIndex));
+    }
+    resetTimer();
+    replicateAll(emit);
+    appendLocally(nextIndex, new Entry(term, null), emit);
+  }
+
+  private void stepDown() {
+    boolean wasLeader = role == Role.LEADER;
+    role = Role.FOLLOWER;
+    followers.clear();
+    votes.clear();
+    for (var reply : proposals.values()) {
+      reply.completeExceptionally(
+          new IllegalStateException("Raft leadership lost, outcome unknown"));
+    }
+    proposals.clear();
+    if (wasLeader) {
+      resetTimer();
+    }
+  }
+
+  private void appendLocally(int index, Entry entry, Consumer<Effect> emit) {
+    sync(
+        new RaftRecord(term, votedFor, index, entry),
+        next -> {
+          advanceCommit(next);
+          replicateAll(next);
+        },
+        emit);
+  }
+
+  private void onAppend(NodeId from, Append append, Consumer<Effect> emit) {
+    if (append.term() < term) {
+      send(from, new Appended(term, append.term(), append.requestId(), false), emit);
+      return;
+    }
+    if (role == Role.LEADER) {
+      throw new IllegalStateException("Two Raft leaders in the same term");
+    }
+    if (role == Role.CANDIDATE) {
+      stepDown();
+    }
+    resetTimer();
+    if (append.previousIndex() > log.size()
+        || termAt(append.previousIndex()) != append.previousTerm()) {
+      send(from, new Appended(term, append.term(), append.requestId(), false), emit);
+      return;
+    }
+    int matched = append.lastMatchedIndex();
+    Entry entry = append.entry();
+    if (entry != null && (matched > log.size() || termAt(matched) != entry.term())) {
+      sync(
+          new RaftRecord(term, votedFor, matched, entry),
+          next -> acknowledgeAppend(from, append, next),
+          emit);
+    } else {
+      if (entry != null && !entry.equals(log.get(matched - 1))) {
+        throw new IllegalStateException("Different Raft entries at the same index and term");
+      }
+      acknowledgeAppend(from, append, emit);
+    }
+  }
+
+  private void acknowledgeAppend(NodeId from, Append append, Consumer<Effect> emit) {
+    commitIndex = Math.max(commitIndex, Math.min(append.leaderCommit(), append.lastMatchedIndex()));
+    send(from, new Appended(term, append.term(), append.requestId(), true), emit);
+    applyCommitted(emit);
+  }
+
+  private void onAppended(NodeId from, Appended reply, Consumer<Effect> emit) {
+    if (role != Role.LEADER || reply.term() != term || reply.requestTerm() != term) {
+      return;
+    }
+    FollowerProgress progress = followers.get(from);
+    Append request = progress.active;
+    if (request == null || request.requestId() != reply.requestId()) {
+      return;
+    }
+    progress.active = null;
+    if (reply.success()) {
+      progress.match = Math.max(progress.match, request.lastMatchedIndex());
+      progress.next = Math.incrementExact(progress.match);
+      advanceCommit(emit);
+      if (progress.next <= log.size()) {
+        replicate(from, progress, emit);
+      }
+    } else {
+      progress.next = Math.max(progress.match + 1, progress.next - 1);
+      replicate(from, progress, emit);
+    }
+  }
+
+  private void advanceCommit(Consumer<Effect> emit) {
+    // The local log contains only synced records. Other match indexes come from Raft replies.
+    var replicated = new ArrayList<Integer>(peers.size() + 1);
+    replicated.add(log.size());
+    for (NodeId peer : peers) {
+      replicated.add(followers.get(peer).match);
+    }
+    replicated.sort(null);
+    int index = replicated.get(replicated.size() - majority);
+    if (index > commitIndex && termAt(index) == term) {
+      commitIndex = index;
+      applyCommitted(emit);
+    }
+  }
+
+  private void applyCommitted(Consumer<Effect> emit) {
+    if (applying == null && lastApplied < commitIndex) {
+      applying = new Apply(lastApplied + 1, log.get(lastApplied));
+      emit.accept(applying);
+    }
+  }
+
+  private static Applied execute(KvStateMachine machine, Apply apply) {
+    try {
+      KvCommand command = apply.entry().command();
+      return new Applied(command == null ? null : machine.apply(command), null);
+    } catch (IllegalArgumentException invalid) {
+      return new Applied(null, invalid);
+    }
+  }
+
+  private void replicateAll(Consumer<Effect> emit) {
+    for (NodeId peer : peers) {
+      replicate(peer, followers.get(peer), emit);
+    }
+  }
+
+  private void replicate(NodeId peer, FollowerProgress progress, Consumer<Effect> emit) {
+    if (progress.active == null) {
+      int previous = progress.next - 1;
+      Entry entry = progress.next <= log.size() ? log.get(previous) : null;
+      requestId = Math.incrementExact(requestId);
+      progress.active = new Append(term, requestId, previous, termAt(previous), entry, commitIndex);
+    }
+    send(peer, progress.active, emit);
+  }
+
+  private void send(NodeId destination, RaftMessage message, Consumer<Effect> emit) {
+    var send = new Send(destination, message);
+    // Keep at most one transport send per peer and message kind. An unanswered append is retried
+    // on a heartbeat, and a candidate without enough replies starts a new election on timeout.
+    if (sends.add(send.lane())) {
+      emit.accept(send);
+    }
+  }
+
+  private long termAt(int index) {
+    return index == 0 ? 0 : log.get(index - 1).term();
+  }
+
+  private void resetTimer() {
+    if (timer != null) {
+      timer.cancel();
+    }
+    long generation = timerGeneration = Math.incrementExact(timerGeneration);
+    long delay =
+        role == Role.LEADER
+            ? timing.heartbeatNanos()
+            : random.nextLong(timing.electionMinNanos(), timing.electionMaxNanos());
+    timer =
+        timers.schedule(
+            delay,
+            () -> {
+              if (runtime.submit(new Timeout(generation)) == Submission.OVERLOADED) {
+                abort(new RejectedExecutionException("Raft timer intake full"));
+              }
+            });
+  }
+}

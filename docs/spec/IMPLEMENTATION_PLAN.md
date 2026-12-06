@@ -19,7 +19,7 @@ PLAN-002 [G] Immediate next deliverables are the repository/build bootstrap, min
 
 PLAN-003 [F] M1–M3 may overlap to deliver the first working Raft vertical slice sooner. Build only infrastructure needed by known requirements and the next concrete consumer. Preserve shared module boundaries and simulation seams; generalize after real reuse demands it. The order below is a working backlog, not a requirement to finish every infrastructure feature before starting Raft. See [DEVELOPMENT.md](../DEVELOPMENT.md).
 
-## Current work — M1 / first Raft vertical slice
+## M1 — Shared infrastructure and first Raft integration
 
 Keep this checklist current as validated steps are committed and pushed. Split or reorder tasks when useful, retaining all milestone exit conditions.
 
@@ -32,8 +32,12 @@ Keep this checklist current as validated steps are committed and pushed. Split o
 - [x] M1-007 — Shared durable WAL, strict and opportunistic group commit, replay, sync failures and crash tests.
 - [x] M1-008 — Snapshot publication and restore utilities, retaining safety metadata; implement native Raft boundary in M2.
 - [x] M1-009 — Persistent gRPC transport, protobuf messages and message accounting, driven by concrete protocol needs.
-- [ ] M1-010 — Validate shared infrastructure with the first Raft integration; complete outstanding M1 requirements without speculative abstractions.
+- [x] M1-010 — Audit the fixed-membership Raft core and validate the shared runtime, storage, transport and KV seams with simulated elections, replication and recovery.
 
-Start the Raft audit early enough to validate runtime/storage interfaces. Bring forward a minimal simulated Raft election and command path as soon as the relevant audit and dependencies permit. Complete real durability, snapshots, recovery and all M2 gates before claiming a complete Raft implementation; M3 then delivers a runnable container benchmark with fault injection, checker and results. Later milestones retain the high-level plan above until implementation approaches them.
+## Current work — M2 / Raft
+
+- [ ] M2-001 — Encode Raft durable records for the file WAL, wire durable startup and replay, and validate recovery across process crashes.
+
+Complete real Raft transport, snapshots, recovery and the M2 correctness gates before marking Raft complete. M3 delivers the runnable container benchmark with fault injection and checker validation.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
