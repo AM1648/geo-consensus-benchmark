@@ -6,6 +6,9 @@ junit = "5.14.5"
 protobuf = "4.36.2"
 protobuf-plugin = "0.10.1"
 spotless = "8.12.0"
+snakeyaml-engine = "3.1.1"
+slf4j = "2.0.17"
+logback = "1.5.32"
 
 [libraries]
 assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
@@ -19,6 +22,10 @@ junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
 protobuf-compiler = { module = "com.google.protobuf:protoc", version.ref = "protobuf" }
+
+snakeyaml-engine = { module = "org.snakeyaml:snakeyaml-engine", version.ref = "snakeyaml-engine" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
+logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 
 [plugins]
 protobuf = { id = "com.google.protobuf", version.ref = "protobuf-plugin" }

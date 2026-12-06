@@ -50,6 +50,13 @@ public final class RaftNode {
     }
   }
 
+  /** A proposal needs a leader. After leadership loss its outcome may be unknown. */
+  public static final class LeadershipException extends IllegalStateException {
+    private LeadershipException(String message) {
+      super(message);
+    }
+  }
+
   private enum Role {
     FOLLOWER,
     CANDIDATE,
@@ -108,6 +115,7 @@ public final class RaftNode {
   private final RandomGenerator random;
   private final Timing timing;
   private final ProtocolRuntime<Input, Effect, Result> runtime;
+  private final CompletableFuture<Void> ready = new CompletableFuture<>();
   private final Semaphore intake;
   private final Semaphore clientSlots;
   private final Set<CompletableFuture<KvResult>> clients = ConcurrentHashMap.newKeySet();
@@ -186,6 +194,7 @@ public final class RaftNode {
         .termination()
         .whenComplete((ignored, failure) -> {
           if (failure != null) {
+            ready.completeExceptionally(failure);
             failClients(failure);
           }
         });
@@ -193,6 +202,14 @@ public final class RaftNode {
 
   public void start() {
     runtime.start();
+  }
+
+  public CompletionStage<Void> ready() {
+    return ready.minimalCompletionStage();
+  }
+
+  public CompletionStage<Void> termination() {
+    return runtime.termination();
   }
 
   public ProtocolRuntime.Status status() {
@@ -296,7 +313,7 @@ public final class RaftNode {
         if (role != Role.LEADER) {
           proposal
               .reply()
-              .completeExceptionally(new IllegalStateException("Local node is not leader"));
+              .completeExceptionally(new LeadershipException("Local node is not leader"));
         } else {
           int index = Math.incrementExact(log.size());
           proposals.put(index, proposal.reply());
@@ -346,6 +363,7 @@ public final class RaftNode {
           install(record);
         }
         resetTimer();
+        ready.complete(null);
       }
       case Sync sync -> {
         install(sync.record());
@@ -467,8 +485,7 @@ public final class RaftNode {
     followers.clear();
     votes.clear();
     for (var reply : proposals.values()) {
-      reply.completeExceptionally(
-          new IllegalStateException("Raft leadership lost, outcome unknown"));
+      reply.completeExceptionally(new LeadershipException("Raft leadership lost, outcome unknown"));
     }
     proposals.clear();
     if (wasLeader) {

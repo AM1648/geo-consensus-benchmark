@@ -1,8 +1,29 @@
 # Geo-Consensus Benchmark
 
 This project compares consensus protocols for a linearizable key-value register under
-geo-distributed WAN conditions. The current bootstrap provides the Java build and test
-environment. The node, client, and benchmark runner are planned.
+geo-distributed WAN conditions. The fixed-membership Raft node runs over gRPC and a file-backed WAL. The workload client and benchmark runner are planned.
+
+## Run a Raft replica
+
+Build the launcher with `./gradlew :applications:node:installDist` and run
+`applications/node/build/install/node/bin/node node.yaml`. A local single-replica
+configuration is useful for a smoke test.
+
+```yaml
+nodeId: 0
+dataDirectory: ./node-data
+seed: 202
+walMode: STRICT
+timingMs: {heartbeat: 30, electionMin: 400, electionMax: 800, peerTimeout: 250}
+limits: {intake: 48, calls: 64, messageBytes: 65536}
+members:
+  - {id: 0, region: loopback, host: '127.0.0.1', port: 18080}
+```
+
+For a cluster, give each replica its own ID, endpoint and data directory, with
+identical membership and frame limits. Preserve each data directory across a
+restart. Use distinct seeds for election jitter. The timing values above are for
+loopback tests. The gRPC KV endpoint accepts requests on the leader.
 
 ## Development
 

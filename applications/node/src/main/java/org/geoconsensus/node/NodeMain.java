@@ -1,0 +1,214 @@
+package org.geoconsensus.node;
+
+import io.grpc.Status;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.SplittableRandom;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.LongAccumulator;
+import java.util.concurrent.atomic.LongAdder;
+import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.metrics.MessageMetric;
+import org.geoconsensus.raft.RaftNode;
+import org.geoconsensus.raft.RaftPeerTransport;
+import org.geoconsensus.raft.RaftWal;
+import org.geoconsensus.statemachine.KvStateMachine;
+import org.geoconsensus.storage.FileWal;
+import org.geoconsensus.transport.grpc.GrpcKvClient;
+import org.geoconsensus.transport.grpc.GrpcServer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/** Local entry point for one fixed-membership Raft replica. */
+public final class NodeMain {
+  private static final Logger LOG = LoggerFactory.getLogger(NodeMain.class);
+
+  private NodeMain() {}
+
+  public static void main(String[] args) throws Exception {
+    if (args.length != 1) {
+      throw new IllegalArgumentException("Usage: node <node-config.yaml>");
+    }
+    var settings = NodeSettings.load(Path.of(args[0]));
+    var stop = new CompletableFuture<Void>();
+    var closed = new CompletableFuture<Void>();
+    var hook =
+        Thread.ofPlatform()
+            .name("node-shutdown")
+            .unstarted(() -> {
+              stop.complete(null);
+              closed.join();
+            });
+    Runtime.getRuntime().addShutdownHook(hook);
+    try {
+      run(settings, stop);
+    } finally {
+      closed.complete(null);
+      try {
+        Runtime.getRuntime().removeShutdownHook(hook);
+      } catch (IllegalStateException shuttingDown) {
+        // The JVM has already started the hook.
+      }
+    }
+  }
+
+  private static void run(NodeSettings settings, CompletableFuture<Void> stop) throws Exception {
+    var id = settings.local().id();
+    Files.createDirectories(settings.dataDirectory());
+    var members = settings.cluster().nodes().stream().map(NodeConfig::id).toList();
+    var peers = new HashSet<>(members);
+    peers.remove(id);
+    var node = new AtomicReference<RaftNode>();
+    var readiness = new AtomicReference<CompletableFuture<Void>>();
+    var framedBytes = new EnumMap<MessageMetric.Path, LongAdder>(MessageMetric.Path.class);
+    for (var path : MessageMetric.Path.values()) {
+      framedBytes.put(path, new LongAdder());
+    }
+    var sendsRejected = new LongAdder();
+    var syncs = new LongAdder();
+    var syncNanos = new LongAdder();
+    var walBytes = new LongAdder();
+    var walQueuePeak = new LongAccumulator(Long::max, 0);
+    var groupPeak = new LongAccumulator(Long::max, 0);
+    try (var wal =
+            FileWal.open(
+                settings.dataDirectory().resolve("raft.wal"),
+                settings.walMode(),
+                settings.intakeCapacity(),
+                sample -> {
+                  syncs.increment();
+                  syncNanos.add(sample.syncNanos());
+                  walBytes.add(sample.bytes());
+                  walQueuePeak.accumulate(sample.queueDepth());
+                  groupPeak.accumulate(sample.groupSize());
+                });
+        var eventLoop = worker("raft-events");
+        var execution = worker("raft-execution");
+        var timers =
+            new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().name("raft-timer").factory());
+        var transport =
+            new RaftPeerTransport(
+                id,
+                settings.cluster(),
+                (from, message) -> {
+                  requireReady(readiness.get());
+                  switch (node.get().receive(from, message)) {
+                    case ACCEPTED -> {}
+                    case OVERLOADED ->
+                        throw new RejectedExecutionException("Raft peer intake full");
+                    case NOT_RUNNING -> throw Status.UNAVAILABLE.asRuntimeException();
+                  }
+                },
+                settings.peerTimeout(),
+                settings.grpc(),
+                metric -> {
+                  framedBytes.get(metric.path()).add(metric.framedBytes());
+                  if (metric.kind() == MessageMetric.Kind.UNSERIALIZED_REQUEST_FAILURE) {
+                    sendsRejected.increment();
+                  }
+                })) {
+      timers.setRemoveOnCancelPolicy(true);
+      timers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+      var raft =
+          new RaftNode(
+              id,
+              members,
+              eventLoop,
+              execution,
+              (nanos, task) -> {
+                var scheduled = timers.schedule(task, nanos, TimeUnit.NANOSECONDS);
+                return () -> scheduled.cancel(false);
+              },
+              new SplittableRandom(settings.seed()).split(),
+              settings.timing(),
+              new RaftWal(wal),
+              transport,
+              KvStateMachine.withGenesis(),
+              settings.intakeCapacity());
+      node.set(raft);
+      var ready = raft.ready().toCompletableFuture();
+      readiness.set(ready);
+      var kv =
+          GrpcKvClient.binding(command -> {
+            requireReady(ready);
+            transport.validateCommandSize(command);
+            return raft.propose(command)
+                .exceptionally(failure -> {
+                  Throwable cause =
+                      failure instanceof CompletionException wrapped ? wrapped.getCause() : failure;
+                  if (cause instanceof RaftNode.LeadershipException) {
+                    throw Status.UNAVAILABLE
+                        .withDescription(cause.getMessage())
+                        .asRuntimeException();
+                  }
+                  if (cause instanceof RuntimeException runtime) {
+                    throw runtime;
+                  }
+                  throw new CompletionException(cause);
+                });
+          });
+      try (var server =
+          GrpcServer.start(
+              settings.local().peerAddress(),
+              peers,
+              settings.grpc(),
+              metric -> framedBytes.get(metric.path()).add(metric.framedBytes()),
+              List.of(transport.binding(), kv))) {
+        raft.start();
+        try {
+          CompletableFuture.anyOf(stop, ready).join();
+          if (!stop.isDone()) {
+            LOG.atInfo()
+                .addKeyValue("node", id.value())
+                .addKeyValue("port", server.port())
+                .log("raft_ready");
+          }
+          CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture()).join();
+        } finally {
+          raft.abort(new IllegalStateException("Node is closing"));
+        }
+      }
+    } finally {
+      LOG.atInfo()
+          .addKeyValue("node", id.value())
+          .addKeyValue("peerWanBytes", framedBytes.get(MessageMetric.Path.PEER_WAN).sum())
+          .addKeyValue(
+              "peerIntraRegionBytes", framedBytes.get(MessageMetric.Path.PEER_INTRA_REGION).sum())
+          .addKeyValue("clientResponseBytes", framedBytes.get(MessageMetric.Path.CLIENT).sum())
+          .addKeyValue("unserializedRequests", sendsRejected.sum())
+          .addKeyValue("walSyncs", syncs.sum())
+          .addKeyValue("walSyncNanos", syncNanos.sum())
+          .addKeyValue("walBytes", walBytes.sum())
+          .addKeyValue("walQueuePeak", walQueuePeak.get())
+          .addKeyValue("walGroupPeak", groupPeak.get())
+          .log("raft_stopped");
+    }
+  }
+
+  private static void requireReady(CompletableFuture<Void> ready) {
+    if (ready.state() != Future.State.SUCCESS) {
+      throw Status.UNAVAILABLE.withDescription("Raft is recovering").asRuntimeException();
+    }
+  }
+
+  private static ThreadPoolExecutor worker(String name) {
+    return new ThreadPoolExecutor(
+        1,
+        1,
+        0,
+        TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(1),
+        Thread.ofPlatform().name(name).factory());
+  }
+}

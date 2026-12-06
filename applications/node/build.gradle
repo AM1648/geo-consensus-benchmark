@@ -1,3 +1,20 @@
 plugins {
-    id 'java'
+    id 'application'
+}
+
+application {
+    mainClass = 'org.geoconsensus.node.NodeMain'
+}
+
+dependencies {
+    implementation project(':protocols:raft')
+    implementation libs.snakeyaml.engine
+    implementation libs.slf4j.api
+    runtimeOnly libs.logback.classic
+    testImplementation libs.assertj.core
+}
+
+tasks.named('test') {
+    dependsOn tasks.named('installDist')
+    systemProperty 'node.libDir', layout.buildDirectory.dir('install/node/lib').get().asFile
 }

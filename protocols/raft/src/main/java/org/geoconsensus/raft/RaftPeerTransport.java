@@ -7,6 +7,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.config.ClusterConfig;
+import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.metrics.MessageMetric;
 import org.geoconsensus.raft.proto.v1.Append;
 import org.geoconsensus.raft.proto.v1.Appended;
@@ -24,6 +25,7 @@ import org.geoconsensus.transport.grpc.KvWire;
 /** Protocol-owned encoding over the shared bounded unary transport. */
 public final class RaftPeerTransport implements PeerTransport<RaftMessage>, AutoCloseable {
   private final GrpcPeerTransport<Packet> transport;
+  private final int messageBytes;
 
   public RaftPeerTransport(
       NodeId local,
@@ -32,6 +34,7 @@ public final class RaftPeerTransport implements PeerTransport<RaftMessage>, Auto
       Duration timeout,
       GrpcLimits limits,
       Consumer<MessageMetric> metrics) {
+    messageBytes = limits.messageBytes();
     transport =
         new GrpcPeerTransport<>(
             local,
@@ -41,6 +44,21 @@ public final class RaftPeerTransport implements PeerTransport<RaftMessage>, Auto
             timeout,
             limits,
             metrics);
+  }
+
+  /** Rejects a command that might fit the client RPC but not a subsequent Raft append. */
+  public void validateCommandSize(KvCommand command) {
+    var largest =
+        new RaftMessage.Append(
+            Long.MAX_VALUE,
+            Long.MAX_VALUE,
+            Integer.MAX_VALUE - 1,
+            Long.MAX_VALUE,
+            new RaftRecord.Entry(Long.MAX_VALUE, command),
+            Integer.MAX_VALUE);
+    if (encode(largest).getSerializedSize() > messageBytes) {
+      throw new IllegalArgumentException("Command exceeds the Raft peer message limit");
+    }
   }
 
   public GrpcServer.Binding<Packet, Empty> binding() {

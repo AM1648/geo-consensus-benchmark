@@ -1,0 +1,135 @@
+package org.geoconsensus.node;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.RegionId;
+import org.geoconsensus.common.config.ClusterConfig;
+import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.raft.RaftNode;
+import org.geoconsensus.storage.FileWal;
+import org.geoconsensus.storage.WalRecord;
+import org.geoconsensus.transport.grpc.GrpcLimits;
+import org.snakeyaml.engine.v2.api.Load;
+import org.snakeyaml.engine.v2.api.LoadSettings;
+
+record NodeSettings(
+    NodeConfig local,
+    Path dataDirectory,
+    ClusterConfig cluster,
+    RaftNode.Timing timing,
+    Duration peerTimeout,
+    long seed,
+    FileWal.Mode walMode,
+    int intakeCapacity,
+    GrpcLimits grpc) {
+
+  static NodeSettings load(Path path) throws IOException {
+    var loader = new Load(LoadSettings.builder().build());
+    Map<?, ?> config;
+    try (var reader = Files.newBufferedReader(path)) {
+      config =
+          fields(
+              loader.loadFromReader(reader),
+              "node configuration",
+              "nodeId",
+              "dataDirectory",
+              "members",
+              "timingMs",
+              "seed",
+              "walMode",
+              "limits");
+    }
+    var id = new NodeId(integer(config, "nodeId"));
+    if (!(config.get("members") instanceof List<?> members)) {
+      throw new IllegalArgumentException("members must be a list");
+    }
+    var nodes = new ArrayList<NodeConfig>();
+    for (Object member : members) {
+      var node = fields(member, "member", "id", "region", "host", "port");
+      nodes.add(
+          new NodeConfig(
+              new NodeId(integer(node, "id")),
+              new RegionId(string(node, "region")),
+              new InetSocketAddress(string(node, "host"), integer(node, "port"))));
+    }
+    var cluster = new ClusterConfig(nodes);
+    var local =
+        cluster.nodes().stream()
+            .filter(node -> node.id().equals(id))
+            .findFirst()
+            .orElseThrow(() -> new IllegalArgumentException("nodeId is outside fixed membership"));
+    var timing =
+        fields(
+            config.get("timingMs"),
+            "timingMs",
+            "heartbeat",
+            "electionMin",
+            "electionMax",
+            "peerTimeout");
+    var limits = fields(config.get("limits"), "limits", "intake", "calls", "messageBytes");
+    int intake = integer(limits, "intake");
+    var grpc = new GrpcLimits(integer(limits, "calls"), integer(limits, "messageBytes"));
+    if (intake <= 0 || intake >= grpc.inFlightCalls()) {
+      throw new IllegalArgumentException("limits.calls must exceed positive limits.intake");
+    }
+    if (grpc.messageBytes() < 2048 || grpc.messageBytes() > WalRecord.MAX_PAYLOAD_BYTES / 4) {
+      throw new IllegalArgumentException("limits.messageBytes is outside the Raft frame bounds");
+    }
+    var peerTimeout = duration(timing, "peerTimeout");
+    return new NodeSettings(
+        local,
+        path.toAbsolutePath().getParent().resolve(string(config, "dataDirectory")).normalize(),
+        cluster,
+        new RaftNode.Timing(
+            duration(timing, "heartbeat").toNanos(),
+            duration(timing, "electionMin").toNanos(),
+            duration(timing, "electionMax").toNanos()),
+        peerTimeout,
+        number(config, "seed"),
+        FileWal.Mode.valueOf(string(config, "walMode")),
+        intake,
+        grpc);
+  }
+
+  private static Map<?, ?> fields(Object value, String label, String... names) {
+    if (!(value instanceof Map<?, ?> map) || !map.keySet().equals(Set.of(names))) {
+      throw new IllegalArgumentException(label + " requires fields " + List.of(names));
+    }
+    return map;
+  }
+
+  private static String string(Map<?, ?> map, String field) {
+    if (map.get(field) instanceof String value && !value.isBlank()) {
+      return value;
+    }
+    throw new IllegalArgumentException(field + " must be a nonblank string");
+  }
+
+  private static long number(Map<?, ?> map, String field) {
+    return switch (map.get(field)) {
+      case Integer n -> n.longValue();
+      case Long n -> n;
+      case null, default -> throw new IllegalArgumentException(field + " must be an integer");
+    };
+  }
+
+  private static int integer(Map<?, ?> map, String field) {
+    return Math.toIntExact(number(map, field));
+  }
+
+  private static Duration duration(Map<?, ?> map, String field) {
+    var duration = Duration.ofMillis(number(map, field));
+    if (duration.toNanos() <= 0) {
+      throw new IllegalArgumentException(field + " must be positive");
+    }
+    return duration;
+  }
+}
