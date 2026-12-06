@@ -101,6 +101,16 @@ public final class ProtocolRuntime<I, F, R> {
     }
   }
 
+  /**
+   * Abandons queued work. A simulated crash calls this between deliveries and closes its adapters.
+   */
+  public synchronized void abort(Throwable cause) {
+    Objects.requireNonNull(cause, "cause");
+    if (state != State.STOPPED && state != State.FAILED) {
+      fail(cause);
+    }
+  }
+
   public synchronized Status status() {
     return new Status(state, mailbox.size(), outstandingEffects, failure);
   }
@@ -152,7 +162,9 @@ public final class ProtocolRuntime<I, F, R> {
       protocol.onEvent(event, this::emit);
     } catch (RuntimeException | Error cause) {
       synchronized (this) {
-        fail(cause);
+        if (state != State.FAILED) {
+          fail(cause);
+        }
       }
       if (cause instanceof Error error) {
         throw error;
@@ -161,6 +173,9 @@ public final class ProtocolRuntime<I, F, R> {
     }
 
     synchronized (this) {
+      if (state == State.FAILED) {
+        return;
+      }
       effectOwner = null;
       deliveryPending = false;
       if (event instanceof ProtocolEvent.Stopped<?, ?, ?>) {
