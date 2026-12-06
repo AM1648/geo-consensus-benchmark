@@ -34,10 +34,16 @@ M1 accepted. The infrastructure suite passed, including file-WAL process crash r
 - [x] M1-009 — Persistent gRPC transport, protobuf messages and message accounting, driven by concrete protocol needs.
 - [x] M1-010 — Audit the fixed-membership Raft core and validate the shared runtime, storage, transport and KV seams with simulated elections, replication and recovery.
 
-## Current work — M2 / Raft
+## Next milestone — M2 / Raft
 
-- [ ] M2-001 — Encode Raft durable records for the file WAL, wire durable startup and replay, and validate recovery across process crashes.
+Deliver a fixed-membership Raft node that runs the M1 protocol core over the file WAL and real gRPC and can restart from its retained state. Follow the [Raft audit](PROTOCOL_SPEC.md#fixed-membership-raft-core-audit-m1-010) for each affected transition.
 
-Complete real Raft transport, snapshots, recovery and the M2 correctness gates before marking Raft complete. M3 delivers the runnable container benchmark with fault injection and checker validation.
+- [ ] M2-001 — Add versioned encoding for Raft term, vote and indexed log updates over `FileWal`. Recover the term, vote and log before participating. Preserve atomic suffix replacement and fail startup on invalid replay. Exercise both WAL sync modes, partial terminal records and process crashes around sync and reply.
+- [ ] M2-002 — Map Raft votes, AppendEntries and their replies to versioned peer protobuf messages. Reuse the bounded gRPC transport and message accounting. Keep transport receipts separate from durable Raft replies. Verify bounded pipelining, retransmission and stale reply handling against RAFT-001, with one entry per RPC. Address any gaps in the M1 replication path.
+- [ ] M2-003 — Wire the node entry point with validated fixed membership, a monotonic timer, separate protocol and ordered execution threads, the file WAL and gRPC. Admit requests after recovery. Exercise concurrent GET/PUT through the leader and verify client success follows durable majority commitment and execution. Surface overload and terminal I/O failures.
+- [ ] M2-004 — Finish the safe-cut and replay audit before adding local snapshots. Capture KV and dedup state at the same completed applied index, term and WAL sequence. Publish outside measurement, retain the WAL, and validate the frontier against replay on restart. Apply entries beyond the cut only after learning commitment. Verify a lagging replica catches up through AppendEntries and a retry through the leader returns the original cached result after recovery.
+- [ ] M2-005 — Run the regression build, extended deterministic simulations across 3, 5 and 7 replicas, and real multi-process loopback tests using the node entry point. Check election safety, log matching, leader completeness and current-term commit. Exercise crash/restart, partition/heal, stale or duplicate messages, interrupted writes, snapshot restore and retry after an intervening write. Preserve failing seeds and traces. Require progress under eventual synchrony with a reachable quorum and convergence when all replicas rejoin.
+
+Close M2 after its Raft audit and applicable correctness, durability, snapshot and integration checks pass under [TEST-001 through TEST-005](TESTING_SPEC.md). M3 covers follower-to-leader client forwarding and the runnable container benchmark, including WAN shaping, the workload client, fault injection and checker validation. Benchmark admission still requires the mandatory linearizability checks, at least 1,000 randomized seeds per fundamental protocol and production-topology coverage under TEST-002.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
