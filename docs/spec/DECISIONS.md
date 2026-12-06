@@ -29,7 +29,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | EPaxos* | Optimized non-thrifty form and concrete f/e proposed; verify complete recovery transition map and crash-recovery adaptations. |
 | SwiftPaxos | C2 verified; nearest-peer quorum and proxy execution completion are explicit project policies; audit against all recovery branches. |
 | WPaxos | Variable-zone local-majority quorum proof derived; validate source compatibility and implementation. Adaptive window/threshold/cooldown and balanced ownership genesis procedure require freeze. |
-| Snapshots/persistence | No full per-protocol transition/serialization audit yet. Required before coding respective protocols; no compaction in primary. |
+| Snapshots/persistence | Shared WAL v1 framing and replay are recorded in STORE-002. Each protocol still requires a transition and serialization audit before implementation. Primary experiments retain the WAL. |
 | Retry/dedup | Same-ID conflict handling is conservative safety refinement; test interaction with generalized consensus and replay. |
 | Checker | Validate indeterminate requests, clock mapping, history schema and limits; benchmark checks configurable. |
 | Timers / queue limits | Exact deterministic formulas, maximum outstanding and queue capacities pilot-determined. |
