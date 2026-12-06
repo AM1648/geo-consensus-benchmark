@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package geoconsensus.kv.v1;
+
+import "google/protobuf/empty.proto";
+
+option java_package = "org.geoconsensus.transport.proto.kv.v1";
+option java_multiple_files = true;
+
+service KvService {
+  rpc Execute(KvRequest) returns (KvResponse);
+}
+
+message KvRequest {
+  string client_id = 1;
+  uint64 sequence_number = 2;
+  string key = 3;
+  oneof operation {
+    google.protobuf.Empty get = 4;
+    bytes put_value = 5;
+  }
+}
+
+message KvResponse {
+  oneof result {
+    bytes get_value = 1;
+    google.protobuf.Empty put_ok = 2;
+  }
+}

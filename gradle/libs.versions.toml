@@ -1,14 +1,25 @@
 [versions]
 assertj = "3.27.7"
 google-java-format = "2.0.0"
+grpc = "1.86.0"
 junit = "5.14.5"
+protobuf = "4.36.2"
+protobuf-plugin = "0.10.1"
 spotless = "8.12.0"
 
 [libraries]
 assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
+grpc-bom = { module = "io.grpc:grpc-bom", version.ref = "grpc" }
+grpc-netty = { module = "io.grpc:grpc-netty-shaded" }
+grpc-protobuf = { module = "io.grpc:grpc-protobuf" }
+grpc-stub = { module = "io.grpc:grpc-stub" }
+grpc-generator = { module = "io.grpc:protoc-gen-grpc-java", version.ref = "grpc" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
+protobuf-compiler = { module = "com.google.protobuf:protoc", version.ref = "protobuf" }
 
 [plugins]
+protobuf = { id = "com.google.protobuf", version.ref = "protobuf-plugin" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }

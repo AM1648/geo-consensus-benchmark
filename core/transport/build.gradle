@@ -1,8 +1,39 @@
 plugins {
     id 'java-library'
+    alias(libs.plugins.protobuf)
 }
 
 dependencies {
     api project(':core:common')
+    api project(':core:metrics')
+    api platform(libs.grpc.bom)
+    api libs.grpc.protobuf
+    api libs.grpc.stub
+    api libs.protobuf.java
+    implementation libs.grpc.netty
     testImplementation libs.assertj.core
+}
+
+protobuf {
+    protoc {
+        artifact = libs.protobuf.compiler.get().toString()
+    }
+    plugins {
+        grpc {
+            artifact = libs.grpc.generator.get().toString()
+        }
+    }
+    generateProtoTasks {
+        all().configureEach {
+            plugins {
+                grpc {}
+            }
+        }
+    }
+}
+
+spotless {
+    java {
+        target 'src/**/*.java'
+    }
 }
