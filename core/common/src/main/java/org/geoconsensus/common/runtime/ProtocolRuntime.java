@@ -2,6 +2,7 @@ package org.geoconsensus.common.runtime;
 
 import java.util.ArrayDeque;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -45,6 +46,7 @@ public final class ProtocolRuntime<I, F, R> {
   private final int effectCapacity;
   private final ArrayDeque<ProtocolEvent<I, F, R>> mailbox = new ArrayDeque<>();
 
+  private final CompletableFuture<Void> termination = new CompletableFuture<>();
   private State state = State.NEW;
   private Throwable failure;
   private int queuedInputs;
@@ -109,6 +111,11 @@ public final class ProtocolRuntime<I, F, R> {
     if (state != State.STOPPED && state != State.FAILED) {
       fail(cause);
     }
+  }
+
+  /** Completes on stop or exceptionally on terminal failure. Inline callbacks must not block. */
+  public CompletionStage<Void> termination() {
+    return termination.minimalCompletionStage();
   }
 
   public synchronized Status status() {
@@ -180,6 +187,7 @@ public final class ProtocolRuntime<I, F, R> {
       deliveryPending = false;
       if (event instanceof ProtocolEvent.Stopped<?, ?, ?>) {
         state = State.STOPPED;
+        termination.complete(null);
         return;
       }
       scheduleDelivery();
@@ -225,5 +233,6 @@ public final class ProtocolRuntime<I, F, R> {
     outstandingEffects = 0;
     deliveryPending = false;
     effectOwner = null;
+    termination.completeExceptionally(cause);
   }
 }

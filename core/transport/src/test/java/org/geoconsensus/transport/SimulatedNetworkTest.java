@@ -29,6 +29,36 @@ class SimulatedNetworkTest {
   }
 
   @Test
+  void deliversSelfSendsLocallyAndReportsIntakeFailure() {
+    var scheduler = new DeterministicScheduler(0, 1);
+    var network =
+        new SimulatedNetwork<String>(
+            scheduler,
+            Set.of(A),
+            (from, to, m) -> {
+              throw new AssertionError("Unexpected network traffic");
+            });
+    List<String> messages = new ArrayList<>();
+    var endpoint =
+        network.open(
+            A,
+            (from, message) -> {
+              assertThat(from).isEqualTo(A);
+              if (!messages.isEmpty()) {
+                throw new RejectedExecutionException("Intake full");
+              }
+              messages.add(message);
+            });
+    assertThat(endpoint.send(A, "local").toCompletableFuture()).isCompletedWithValue(null);
+    assertThat(messages).containsExactly("local");
+    assertThatThrownBy(() -> endpoint.send(A, "full").toCompletableFuture().join())
+        .hasCauseInstanceOf(RejectedExecutionException.class);
+    endpoint.close();
+    network.open(A, (from, message) -> {});
+    assertUnavailable(endpoint.send(A, "stale"));
+  }
+
+  @Test
   void appliesBidirectionalPartitionsAndRejectsPacketsForOldEndpoints() {
     var scheduler = new DeterministicScheduler(0, 8);
     var network =

@@ -132,6 +132,24 @@ class RaftSimulationTest {
   }
 
   @Test
+  void failsPendingProposalWhenEventLoopRejectsDelivery() {
+    var cluster = new Cluster(3);
+    cluster.startAll();
+    cluster.runTo(170);
+    var result = cluster.propose(1, put(1));
+    cluster.runTo(170);
+    assertThat(result).isNotDone();
+
+    cluster.nodes.get(1).rejectDelivery = true;
+    cluster.runTo(190);
+
+    var status = cluster.node(1).status();
+    assertThat(status.failure()).isInstanceOf(RejectedExecutionException.class);
+    assertThat(result).isCompletedExceptionally();
+    assertThat(cluster.machine(1).appliedRequestCount()).isZero();
+  }
+
+  @Test
   void boundsIntakeWhileWaitingForStorage() {
     var cluster = new Cluster(3);
     cluster.start(1);
@@ -399,6 +417,7 @@ class RaftSimulationTest {
     private DurableStore<RaftRecord> store;
     private KvStateMachine machine;
     private RaftNode node;
+    private boolean rejectDelivery;
 
     Replica(DeterministicScheduler scheduler) {
       disk = new SimulatedDisk<>(scheduler, 16, 2, 4);
@@ -456,7 +475,12 @@ class RaftSimulationTest {
           new RaftNode(
               id(value),
               members,
-              task -> time.schedule(0, task),
+              task -> {
+                if (replica.rejectDelivery) {
+                  throw new RejectedExecutionException("Event loop unavailable");
+                }
+                time.schedule(0, task);
+              },
               task -> time.schedule(8, task),
               time,
               time.newRandomStream(),

@@ -21,7 +21,7 @@ PLAN-003 [F] M1–M3 may overlap to deliver the first working Raft vertical slic
 
 ## M1 — Shared infrastructure and first Raft integration
 
-Keep this checklist current as validated steps are committed and pushed. Split or reorder tasks when useful, retaining all milestone exit conditions.
+M1 accepted. The infrastructure suite passed, including file-WAL process crash recovery, snapshot and deduplication replay, and loopback gRPC accounting. The integrated Raft simulation passed the fault schedule with seeds 0–119 across 3, 5 and 7 replicas.
 
 - [x] M1-001 — Bootstrap the public GitHub repository with stable `main` and development `dev`, Apache-2.0 root LICENSE, `.gitignore`, Gradle wrapper/modules, Java 21, pinned dependencies, one minimal GitHub Actions CI workflow and README. Verify the local build and hosted CI when available.
 - [x] M1-002 — Common IDs, GET/PUT commands/results, typed configuration and validation; test identity and invalid inputs.

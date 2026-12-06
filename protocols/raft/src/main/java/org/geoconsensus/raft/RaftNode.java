@@ -178,6 +178,13 @@ public final class RaftNode {
                 },
             Math.incrementExact(capacity),
             Math.addExact(Math.multiplyExact(peers.size(), 4), 3));
+    runtime
+        .termination()
+        .whenComplete((ignored, failure) -> {
+          if (failure != null) {
+            failClients(failure);
+          }
+        });
   }
 
   public void start() {
@@ -191,7 +198,6 @@ public final class RaftNode {
   /** Ends this incarnation so outstanding I/O completions cannot resume it. */
   public void abort(Throwable cause) {
     runtime.abort(cause);
-    failClients(cause);
   }
 
   /** The transport maps rejection to an intake failure. */
@@ -258,7 +264,6 @@ public final class RaftNode {
       if (timer != null) {
         timer.cancel();
       }
-      abort(cause);
       throw cause;
     }
   }

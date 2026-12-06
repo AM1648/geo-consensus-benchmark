@@ -73,6 +73,17 @@ public final class SimulatedNetwork<M> {
     public CompletionStage<Void> send(NodeId destination, M message) {
       requireMember(destination);
       Objects.requireNonNull(message, "message");
+      if (node.equals(destination)) {
+        if (endpoints.get(node) != this) {
+          return CompletableFuture.failedStage(new IOException("Endpoint closed: " + node));
+        }
+        try {
+          receiver.accept(node, message);
+          return CompletableFuture.completedStage(null);
+        } catch (RuntimeException cause) {
+          return CompletableFuture.failedStage(cause);
+        }
+      }
       var link = Link.between(node, destination);
       var target = endpoints.get(destination);
       if (endpoints.get(node) != this || target == null || blockedLinks.contains(link)) {
