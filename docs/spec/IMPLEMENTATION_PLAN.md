@@ -28,7 +28,7 @@ Keep this checklist current as validated steps are committed and pushed. Split o
 - [x] M1-003 — Deterministic clock/scheduler, timer cancellation, seeded randomness and bounded reproducible event execution.
 - [x] M1-004 — Minimal single-threaded protocol runtime with asynchronous effects/completions, lifecycle and explicit overload behavior.
 - [x] M1-005 — Simulated transport and durable-storage seam; support reproducible failure schedules and loss of unsynchronized state.
-- [ ] M1-006 — KV state machine, deterministic genesis, deduplication and state hashes.
+- [x] M1-006 — KV state machine, deterministic genesis, deduplication and state hashes.
 - [ ] M1-007 — Shared durable WAL, strict and opportunistic group commit, replay, sync failures and crash tests.
 - [ ] M1-008 — Snapshot publication and restore utilities, retaining safety metadata; implement native Raft boundary in M2.
 - [ ] M1-009 — Persistent gRPC transport, protobuf messages and message accounting, driven by concrete protocol needs.
