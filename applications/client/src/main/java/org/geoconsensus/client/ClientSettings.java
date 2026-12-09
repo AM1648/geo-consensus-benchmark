@@ -1,0 +1,173 @@
+package org.geoconsensus.client;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.geoconsensus.common.ClientId;
+import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.RegionId;
+import org.geoconsensus.common.config.ClusterConfig;
+import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.transport.grpc.GrpcLimits;
+import org.snakeyaml.engine.v2.api.Load;
+import org.snakeyaml.engine.v2.api.LoadSettings;
+
+record ClientSettings(
+    String runId,
+    RegionId region,
+    int incarnation,
+    ClusterConfig cluster,
+    Path outputDirectory,
+    long startEpochMillis,
+    long durationNanos,
+    Workload workload,
+    int maxOutstanding,
+    int journalCapacity,
+    GrpcLimits grpc) {
+
+  record Workload(
+      long seed, double globalRate, int readPercent, Distribution distribution, Locality locality) {
+    Workload {
+      if (!Double.isFinite(globalRate) || globalRate <= 0) {
+        throw new IllegalArgumentException("globalRate must be finite and positive");
+      }
+      if (readPercent != 10 && readPercent != 50 && readPercent != 90) {
+        throw new IllegalArgumentException("readPercent must be 10, 50, or 90");
+      }
+    }
+  }
+
+  enum Distribution {
+    UNIFORM,
+    ZIPF
+  }
+
+  enum Locality {
+    GLOBAL(0),
+    LOCAL_80(80),
+    LOCAL_95(95);
+
+    final int homePercent;
+
+    Locality(int homePercent) {
+      this.homePercent = homePercent;
+    }
+  }
+
+  ClientSettings {
+    if (cluster.nodes().stream().noneMatch(node -> node.regionId().equals(region))) {
+      throw new IllegalArgumentException("The selected region has no replicas");
+    }
+    if (incarnation < 0
+        || incarnation > 65535
+        || startEpochMillis < 0
+        || durationNanos <= 0
+        || maxOutstanding <= 0
+        || journalCapacity <= 0) {
+      throw new IllegalArgumentException("Invalid incarnation, schedule, or capacity");
+    }
+    if (grpc.messageBytes() < 2048) {
+      throw new IllegalArgumentException("limits.messageBytes must fit a full register response");
+    }
+  }
+
+  ClientId clientId() {
+    return new ClientId(runId + ":" + region.value() + ":" + incarnation);
+  }
+
+  static ClientSettings load(Path path) throws IOException {
+    var loader = new Load(LoadSettings.builder().build());
+    Map<?, ?> config;
+    try (var reader = Files.newBufferedReader(path)) {
+      config =
+          fields(
+              loader.loadFromReader(reader),
+              "client configuration",
+              "runId",
+              "region",
+              "incarnation",
+              "outputDirectory",
+              "startEpochMillis",
+              "durationMs",
+              "workload",
+              "limits",
+              "members");
+    }
+    if (!(config.get("members") instanceof List<?> members)) {
+      throw new IllegalArgumentException("members must be a list");
+    }
+    var nodes = new ArrayList<NodeConfig>();
+    for (Object member : members) {
+      var node = fields(member, "member", "id", "region", "host", "port");
+      nodes.add(
+          new NodeConfig(
+              new NodeId(integer(node, "id")),
+              new RegionId(string(node, "region")),
+              new InetSocketAddress(string(node, "host"), integer(node, "port"))));
+    }
+    var workload =
+        fields(
+            config.get("workload"),
+            "workload",
+            "seed",
+            "globalRate",
+            "readPercent",
+            "distribution",
+            "locality");
+    if (!(workload.get("globalRate") instanceof Number rate)) {
+      throw new IllegalArgumentException("globalRate must be a number");
+    }
+    var limits =
+        fields(config.get("limits"), "limits", "outstanding", "journalRows", "messageBytes");
+    int outstanding = integer(limits, "outstanding");
+    return new ClientSettings(
+        string(config, "runId"),
+        new RegionId(string(config, "region")),
+        integer(config, "incarnation"),
+        new ClusterConfig(nodes),
+        path.toAbsolutePath().getParent().resolve(string(config, "outputDirectory")).normalize(),
+        number(config, "startEpochMillis"),
+        Duration.ofMillis(number(config, "durationMs")).toNanos(),
+        new Workload(
+            number(workload, "seed"),
+            rate.doubleValue(),
+            integer(workload, "readPercent"),
+            Distribution.valueOf(string(workload, "distribution")),
+            Locality.valueOf(string(workload, "locality"))),
+        outstanding,
+        integer(limits, "journalRows"),
+        new GrpcLimits(outstanding, integer(limits, "messageBytes")));
+  }
+
+  private static Map<?, ?> fields(Object value, String label, String... names) {
+    if (!(value instanceof Map<?, ?> map) || !map.keySet().equals(Set.of(names))) {
+      throw new IllegalArgumentException(label + " requires fields " + List.of(names));
+    }
+    return map;
+  }
+
+  private static String string(Map<?, ?> map, String field) {
+    if (map.get(field) instanceof String value && !value.isBlank()) {
+      return value;
+    }
+    throw new IllegalArgumentException(field + " must be a nonblank string");
+  }
+
+  private static long number(Map<?, ?> map, String field) {
+    return switch (map.get(field)) {
+      case Integer n -> n.longValue();
+      case Long n -> n;
+      case null, default -> throw new IllegalArgumentException(field + " must be an integer");
+    };
+  }
+
+  private static int integer(Map<?, ?> map, String field) {
+    return Math.toIntExact(number(map, field));
+  }
+}

@@ -1,3 +1,13 @@
 plugins {
-    id 'java'
+    id 'application'
+}
+
+application {
+    mainClass = 'org.geoconsensus.client.ClientMain'
+}
+
+dependencies {
+    implementation project(':core:transport')
+    implementation libs.snakeyaml.engine
+    testImplementation libs.assertj.core
 }

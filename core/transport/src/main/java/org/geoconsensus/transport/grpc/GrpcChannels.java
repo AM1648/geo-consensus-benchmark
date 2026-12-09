@@ -7,6 +7,7 @@ import io.grpc.CallOptions;
 import io.grpc.Channel;
 import io.grpc.ClientInterceptors;
 import io.grpc.ClientStreamTracer;
+import io.grpc.ConnectivityState;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
@@ -115,6 +116,11 @@ final class GrpcChannels implements AutoCloseable {
       attempt.onError(cause);
     }
     return attempt.completion.minimalCompletionStage();
+  }
+
+  boolean isReady(NodeId destination) {
+    var connection = connections.get(destination);
+    return connection != null && connection.channel().getState(true) == ConnectivityState.READY;
   }
 
   @Override

@@ -1,7 +1,7 @@
 # Geo-Consensus Benchmark
 
 This project compares consensus protocols for a linearizable key-value register under
-geo-distributed WAN conditions. The fixed-membership Raft node runs over gRPC and a file-backed WAL. The workload client and benchmark runner are planned.
+geo-distributed WAN conditions. The fixed-membership Raft node runs over gRPC and a file-backed WAL. A regional client generates open-loop workload and records raw results.
 
 ## Run a Raft replica
 
@@ -29,6 +29,31 @@ forwards to its known leader. During an election, retry with the same request ID
 Pass `--snapshot-on-shutdown` and stop the process gracefully outside measurement
 to publish a local snapshot. Startup restores the snapshot when present and
 replays the retained WAL.
+
+## Run a regional workload client
+
+Build with `./gradlew :applications:client:installDist` and run
+`applications/client/build/install/client/bin/client client.yaml`. For the local
+replica above, use the following configuration.
+
+```yaml
+runId: smoke
+region: loopback
+incarnation: 0
+outputDirectory: ./results/smoke
+startEpochMillis: 0
+durationMs: 2000
+workload: {seed: 21, globalRate: 45, readPercent: 50, distribution: ZIPF, locality: GLOBAL}
+limits: {outstanding: 96, journalRows: 4096, messageBytes: 65536}
+members:
+  - {id: 0, region: loopback, host: '127.0.0.1', port: 18080}
+```
+
+Include the full membership in each regional config so the clients share the
+same key pools. Set a common future `startEpochMillis` for coordinated runs,
+or use zero to start immediately. `globalRate` is divided equally across regions.
+Within a run, increase the region's `incarnation` for a restarted client and keep
+the same output directory to preserve earlier evidence.
 
 ## Development
 

@@ -1,0 +1,102 @@
+package org.geoconsensus.client;
+
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import org.geoconsensus.transport.grpc.GrpcKvClient;
+
+/** Runs one asynchronous open-loop workload in the configured region. */
+public final class ClientMain {
+  private ClientMain() {}
+
+  public static void main(String[] args) throws Exception {
+    if (args.length != 1) {
+      throw new IllegalArgumentException("Usage: client <client-config.yaml>");
+    }
+    Path config = Path.of(args[0]);
+    var settings = ClientSettings.load(config);
+    var plan = new WorkloadPlan(settings);
+    Files.createDirectories(settings.outputDirectory());
+    Path artifacts =
+        Files.createDirectory(
+            settings
+                .outputDirectory()
+                .resolve(
+                    "region-%d-client-%d".formatted(plan.regionIndex(), settings.incarnation())));
+    Files.copy(config, artifacts.resolve("config.yaml"));
+
+    long before = System.nanoTime();
+    long wall = System.currentTimeMillis();
+    long sample = before + (System.nanoTime() - before) / 2;
+    long start = settings.startEpochMillis() == 0 ? wall : settings.startEpochMillis();
+    if (start < wall) {
+      throw new IllegalArgumentException("Configured start epoch has already passed");
+    }
+    long lead = Math.multiplyExact(start - wall, MILLISECONDS.toNanos(1));
+    Math.addExact(lead, Math.addExact(settings.durationNanos(), OpenLoopClient.MAX_DRAIN));
+    long epoch = sample + lead;
+    writeMetadata(artifacts, settings, start, wall, sample, epoch);
+
+    try (var journal = new ClientJournal(artifacts, settings.journalCapacity());
+        var client =
+            new GrpcKvClient(
+                settings.region(),
+                settings.cluster(),
+                settings.grpc(),
+                metric ->
+                    journal.record(new ClientEvent.Traffic(System.nanoTime() - epoch, metric)));
+        var executor =
+            new ScheduledThreadPoolExecutor(
+                1, Thread.ofPlatform().name("client-workload").factory())) {
+      executor.setRemoveOnCancelPolicy(true);
+      executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+      plan.proxies().forEach(client::isReady);
+      var run =
+          new OpenLoopClient(
+              System::nanoTime,
+              (delay, callback) -> {
+                var timer = executor.schedule(callback, delay, NANOSECONDS);
+                return () -> timer.cancel(false);
+              },
+              plan,
+              client::execute,
+              client::isReady,
+              journal::record,
+              settings.maxOutstanding(),
+              epoch,
+              settings.durationNanos());
+      CompletableFuture.anyOf(run.start().toCompletableFuture(), journal.failure()).get();
+    }
+    System.out.println("client_complete output=" + artifacts);
+  }
+
+  private static void writeMetadata(
+      Path artifacts, ClientSettings settings, long start, long wall, long sample, long epoch)
+      throws IOException {
+    var properties = new Properties();
+    properties.setProperty("schemaVersion", "1");
+    properties.setProperty("runId", settings.runId());
+    properties.setProperty("clientId", settings.clientId().value());
+    properties.setProperty("region", settings.region().value());
+    properties.setProperty("startEpochMillis", Long.toString(start));
+    properties.setProperty("startMonotonicNanos", Long.toString(epoch));
+    properties.setProperty("clockSampleEpochMillis", Long.toString(wall));
+    properties.setProperty("clockSampleMonotonicNanos", Long.toString(sample));
+    properties.setProperty("durationNanos", Long.toString(settings.durationNanos()));
+    properties.setProperty("maxOutstanding", Integer.toString(settings.maxOutstanding()));
+    try (var output =
+        Files.newBufferedWriter(
+            artifacts.resolve("run.properties"),
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE)) {
+      properties.store(output, "Client workload timing and identity");
+    }
+  }
+}

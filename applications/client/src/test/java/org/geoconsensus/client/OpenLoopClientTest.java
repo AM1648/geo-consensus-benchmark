@@ -1,0 +1,310 @@
+package org.geoconsensus.client;
+
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.grpc.Status;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import org.geoconsensus.client.ClientEvent.Attempt;
+import org.geoconsensus.client.ClientEvent.Operation;
+import org.geoconsensus.client.ClientEvent.Outcome;
+import org.geoconsensus.client.ClientSettings.Distribution;
+import org.geoconsensus.client.ClientSettings.Locality;
+import org.geoconsensus.client.ClientSettings.Workload;
+import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.RegionId;
+import org.geoconsensus.common.config.ClusterConfig;
+import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.common.kv.BenchmarkData;
+import org.geoconsensus.common.kv.KvCommand;
+import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.time.DeterministicScheduler;
+import org.geoconsensus.transport.grpc.GrpcLimits;
+import org.junit.jupiter.api.Test;
+
+class OpenLoopClientTest {
+  private static final RegionId WEST = new RegionId("west");
+  private static final RegionId EAST = new RegionId("east");
+  private static final RegionId SOUTH = new RegionId("south");
+  private static final ClusterConfig CLUSTER =
+      new ClusterConfig(List.of(node(7, WEST), node(4, EAST), node(3, WEST), node(1, SOUTH)));
+
+  @Test
+  void offersTheSameNominalArrivalsWhileAtCapacity() {
+    var settings =
+        settings(WEST, 0, MILLISECONDS.toNanos(25), Locality.GLOBAL, Distribution.UNIFORM);
+    var expected = collect(settings);
+    assertThat(expected.size()).isGreaterThan(2);
+    var fixture = new Fixture(settings);
+    var response = new CompletableFuture<KvResult>();
+    var done =
+        fixture.start(
+            (proxy, command, timeout) -> {
+              fixture.scheduler.schedule(
+                  MILLISECONDS.toNanos(40), () -> response.complete(success(command)));
+              return response;
+            },
+            node -> true,
+            1,
+            0);
+
+    fixture.runTo(70);
+    assertThat(done).isCompleted();
+    var operations = fixture.operations();
+    assertThat(operations)
+        .hasSize(expected.size())
+        .extracting(Operation::arrival)
+        .containsExactlyInAnyOrderElementsOf(expected);
+    assertThat(operations).filteredOn(op -> op.outcome() == Outcome.SUCCESS).hasSize(1);
+    assertThat(operations)
+        .filteredOn(op -> op.outcome() == Outcome.CLIENT_CAPACITY)
+        .hasSize(expected.size() - 1)
+        .allSatisfy(op -> {
+          assertThat(op.attempts()).isZero();
+          assertThat(op.firstSendNanos()).isNull();
+        });
+  }
+
+  @Test
+  void retriesWithOneIdentityAndMovesOnlyBetweenLocalProxies() {
+    var settings = singleArrival();
+    var fixture = new Fixture(settings);
+    var commands = new ArrayList<KvCommand>();
+    var targets = new ArrayList<NodeId>();
+    var initial = new WorkloadPlan(settings).proxies().getFirst();
+    var done =
+        fixture.start(
+            (proxy, command, timeout) -> {
+              commands.add(command);
+              targets.add(proxy);
+              return switch (commands.size()) {
+                case 1 -> failure(Status.UNAVAILABLE);
+                case 2 -> failure(Status.ABORTED);
+                case 3 -> failure(Status.RESOURCE_EXHAUSTED);
+                default -> CompletableFuture.completedStage(success(command));
+              };
+            },
+            node -> commands.isEmpty() || !node.equals(initial),
+            2,
+            0);
+
+    fixture.runTo(900);
+    assertThat(done).isCompleted();
+    assertThat(commands).hasSize(4).containsOnly(commands.getFirst());
+    assertThat(targets).hasSize(4).startsWith(initial);
+    assertThat(targets.subList(1, 4))
+        .doesNotContain(initial)
+        .allMatch(id -> id.equals(new NodeId(3)) || id.equals(new NodeId(7)));
+    assertThat(fixture.attempts())
+        .hasSize(4)
+        .extracting(Attempt::sentNanos)
+        .containsExactlyElementsOf(
+            List.of(0L, 100L, 300L, 700L).stream()
+                .map(ms -> MILLISECONDS.toNanos(ms) + collect(settings).getFirst().scheduledNanos())
+                .toList());
+    assertThat(fixture.operations())
+        .singleElement()
+        .satisfies(op -> {
+          assertThat(op.outcome()).isEqualTo(Outcome.SUCCESS);
+          assertThat(op.attempts()).isEqualTo(4);
+        });
+  }
+
+  @Test
+  void clipsTheLastAttemptToTheHardDeadlineAndRetainsUncertainty() {
+    var fixture = new Fixture(singleArrival());
+    var timeouts = new ArrayList<Duration>();
+    var done =
+        fixture.start(
+            (proxy, command, timeout) -> {
+              timeouts.add(timeout);
+              var result = new CompletableFuture<KvResult>();
+              fixture.scheduler.schedule(
+                  timeout.toNanos(),
+                  () ->
+                      result.completeExceptionally(Status.DEADLINE_EXCEEDED.asRuntimeException()));
+              return result;
+            },
+            node -> true,
+            1,
+            -SECONDS.toNanos(1));
+
+    fixture.runTo(10_000);
+    assertThat(done).isCompleted();
+    assertThat(timeouts)
+        .hasSize(4)
+        .startsWith(Duration.ofSeconds(2), Duration.ofSeconds(2), Duration.ofSeconds(2));
+    assertThat(timeouts.getLast()).isLessThan(Duration.ofSeconds(2)).isGreaterThan(Duration.ZERO);
+    assertThat(fixture.operations())
+        .singleElement()
+        .satisfies(op -> {
+          assertThat(op.outcome()).isEqualTo(Outcome.INDETERMINATE);
+          assertThat(op.terminalNanos() - op.arrival().scheduledNanos())
+              .isEqualTo(SECONDS.toNanos(9));
+        });
+  }
+
+  @Test
+  void recordsALateSuccessWithoutChangingTheLogicalOutcome() {
+    var fixture = new Fixture(singleArrival());
+    var done =
+        fixture.start(
+            (proxy, command, timeout) -> {
+              var result = new CompletableFuture<KvResult>();
+              fixture.scheduler.schedule(
+                  MILLISECONDS.toNanos(9050), () -> result.complete(success(command)));
+              return result;
+            },
+            node -> true,
+            1,
+            0);
+
+    fixture.runTo(9500);
+    assertThat(done).isCompleted();
+    assertThat(fixture.operations())
+        .singleElement()
+        .extracting(Operation::outcome)
+        .isEqualTo(Outcome.INDETERMINATE);
+    assertThat(fixture.attempts())
+        .singleElement()
+        .satisfies(attempt -> {
+          assertThat(attempt.late()).isTrue();
+          assertThat(attempt.status()).isEqualTo("OK");
+        });
+  }
+
+  @Test
+  void usesReproducibleRegionalPoolsAndDistinctValueIdentities() {
+    var west = settings(WEST, 0, SECONDS.toNanos(18), Locality.LOCAL_80, Distribution.ZIPF);
+    var westPlan = collect(west);
+    assertThat(collect(west)).containsExactlyElementsOf(westPlan);
+    long local = westPlan.stream().filter(a -> a.keyIndex() >= 66_667).count();
+    assertThat((double) local / westPlan.size()).isBetween(0.75, 0.85);
+    var east = settings(EAST, 0, west.durationNanos(), Locality.LOCAL_80, Distribution.ZIPF);
+    var restarted = settings(WEST, 1, west.durationNanos(), Locality.LOCAL_80, Distribution.ZIPF);
+    var ids = new HashSet<Long>();
+    for (var settings : List.of(west, east, restarted)) {
+      var plan = new WorkloadPlan(settings);
+      for (var arrival : collect(settings)) {
+        if (arrival.writeId() != null) {
+          assertThat(ids.add(arrival.writeId())).isTrue();
+          var command = (KvCommand.Put) plan.command(arrival);
+          assertThat(BenchmarkData.valueId(command.value()))
+              .isEqualTo("write:" + arrival.writeId());
+        }
+      }
+    }
+    assertThat(west.clientId()).isNotEqualTo(restarted.clientId());
+  }
+
+  private static List<WorkloadPlan.Arrival> collect(ClientSettings settings) {
+    var generator = new WorkloadPlan(settings);
+    var arrivals = new ArrayList<WorkloadPlan.Arrival>();
+    for (var arrival = generator.next(); arrival != null; arrival = generator.next()) {
+      arrivals.add(arrival);
+    }
+    return arrivals;
+  }
+
+  private static ClientSettings singleArrival() {
+    var longRun =
+        settings(WEST, 0, MILLISECONDS.toNanos(100), Locality.GLOBAL, Distribution.UNIFORM);
+    long cutoff = collect(longRun).get(1).scheduledNanos();
+    return settings(WEST, 0, cutoff, Locality.GLOBAL, Distribution.UNIFORM);
+  }
+
+  private static CompletableFuture<KvResult> failure(Status status) {
+    return CompletableFuture.failedFuture(status.asRuntimeException());
+  }
+
+  private static KvResult success(KvCommand command) {
+    return command instanceof KvCommand.Get
+        ? new KvResult.Get(BenchmarkData.initialValue(0))
+        : KvResult.Put.OK;
+  }
+
+  private static NodeConfig node(int id, RegionId region) {
+    return new NodeConfig(
+        new NodeId(id),
+        region,
+        new InetSocketAddress(InetAddress.getLoopbackAddress(), 18000 + id));
+  }
+
+  private static ClientSettings settings(
+      RegionId region,
+      int incarnation,
+      long duration,
+      Locality locality,
+      Distribution distribution) {
+    return new ClientSettings(
+        "fixture",
+        region,
+        incarnation,
+        CLUSTER,
+        Path.of("."),
+        0,
+        duration,
+        new Workload(21, 3000, 50, distribution, locality),
+        8,
+        4096,
+        new GrpcLimits(8, 65536));
+  }
+
+  private static final class Fixture {
+    private final DeterministicScheduler scheduler = new DeterministicScheduler(0, 4096);
+    private final List<ClientEvent> events = new ArrayList<>();
+    private final ClientSettings settings;
+
+    Fixture(ClientSettings settings) {
+      this.settings = settings;
+    }
+
+    CompletableFuture<Void> start(
+        OpenLoopClient.Send send,
+        java.util.function.Predicate<NodeId> ready,
+        int capacity,
+        long epoch) {
+      return new OpenLoopClient(
+              scheduler,
+              scheduler,
+              new WorkloadPlan(settings),
+              send,
+              ready,
+              events::add,
+              capacity,
+              epoch,
+              settings.durationNanos())
+          .start()
+          .toCompletableFuture();
+    }
+
+    List<Operation> operations() {
+      return events.stream()
+          .filter(Operation.class::isInstance)
+          .map(Operation.class::cast)
+          .toList();
+    }
+
+    List<Attempt> attempts() {
+      return events.stream()
+          .filter(Attempt.class::isInstance)
+          .map(Attempt.class::cast)
+          .filter(a -> Objects.nonNull(a.completedNanos()))
+          .toList();
+    }
+
+    void runTo(long millis) {
+      assertThat(scheduler.runUntil(MILLISECONDS.toNanos(millis), 20_000).reachedDeadline())
+          .isTrue();
+    }
+  }
+}

@@ -49,5 +49,6 @@ M3 covers follower-to-leader client forwarding and the runnable container benchm
 ## Current work — M3 / Raft benchmark vertical slice
 
 - [x] M3-001 — Forward GET and PUT from the receiving Raft replica to the current leader. Preserve request identity and return the leader's committed, applied result. Verify one-hop routing, retry through a follower after failover, and separate peer traffic accounting.
+- [x] M3-002 — Run the regional Java open-loop workload client with seeded arrivals, key locality and distributions, bounded requests, and deadline-aware retries. Record operation, attempt and traffic evidence. Validate the packaged client against Raft across a process crash and restart.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

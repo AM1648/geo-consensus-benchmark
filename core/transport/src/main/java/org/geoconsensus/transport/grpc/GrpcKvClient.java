@@ -35,6 +35,11 @@ public final class GrpcKvClient implements AutoCloseable {
         .thenApply(reply -> KvWire.decodeReply(reply, command));
   }
 
+  /** Checks transport reachability and starts connecting an idle local channel. */
+  public boolean isReady(NodeId destination) {
+    return channels.isReady(destination);
+  }
+
   /** Supplies the ordered protocol path. Resolve success only after durable execution. */
   public static GrpcServer.Binding<KvRequest, KvResponse> binding(
       Function<KvCommand, CompletionStage<KvResult>> submit) {

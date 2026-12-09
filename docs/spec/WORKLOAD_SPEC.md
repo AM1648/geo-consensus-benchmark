@@ -14,6 +14,20 @@ KV-001 [F] Replicated state-machine deduplication retains full logical request I
 
 KV-002 [F] Reply success only after durable protocol commitment and safe execution, or safe retrieval of the same previously executed result. GET returns actual observed value; PUT returns OK. No requirement that all replicas execute before response. Failures never treated as successful latency samples.
 
+The regional CLI uses connection readiness to prefer reachable local replicas and continues making
+bounded attempts when every local channel is disconnected. It derives request and write identities
+from the region, client incarnation and arrival sequence. A resumed client uses the next incarnation
+in the same run artifact directory. ZIPF uses the discrete rank weights within each region's pool.
+
+The raw client directory contains the config, clock sample and epoch in `run.properties`,
+`operations.csv`, `attempts.csv` and `traffic.csv`. Nanosecond timestamps are relative to the
+configured start. One operations row covers each scheduled arrival, including capacity rejection.
+Attempt rows record both submission and completion and flag completions observed after the logical
+deadline. An indeterminate operation's terminal timestamp is the client's local cutoff. It remains
+pending for correctness analysis. Traffic rows record outbound application frame sizes. A bounded
+writer queue keeps file I/O off the scheduler. Losing evidence through queue overflow or file I/O
+fails the client process.
+
 ## Calibration
 
 CAL-001 [F/P] For each required (protocol, topology, mix, distribution, locality) run closed-loop per-region concurrency sweep 8,16,32,64,128,256,512,1024; warmup 10 s and measurement 30 s per step, plateau when two successive increases improve throughput by less than 5%; 60 s confirmation. Reaching cap without plateau gives lower bound, not proven saturation. Use identical resource profile; fresh state for each independent run. Capture achieved throughput and saturation limitations.
