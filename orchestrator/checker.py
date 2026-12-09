@@ -185,9 +185,19 @@ def check_records(records, *, seconds=10, max_states=100_000, max_operations=409
 
 
 def checked_clock(directory):
-    evidence = json.loads((directory / "env.json").read_text()).get("clockBracketsNs", [])
-    return len(evidence) >= 2 and all(samples and all(lo <= nano <= hi for lo, nano, hi in samples)
-                                      for samples in evidence)
+    environment = json.loads((directory / "env.json").read_text())
+    evidence = environment.get("clockBracketsNs", [])
+    if len(evidence) < 2 or not all(samples and all(lo <= nano <= hi for lo, nano, hi in samples)
+                                    for samples in evidence):
+        return False
+    # The observed JVMs also have to agree with the shared launch epoch. This is a startup
+    # sanity check on the wall-time mapping, not a tolerance applied to operation ordering.
+    for path in directory.glob("client-*/results/region-*-client-*/run.properties"):
+        client = properties(path)
+        if (int(client["startEpochMillis"]) != environment["startEpochMillis"]
+                or abs(int(client["startMonotonicNanos"]) - environment["startMonoNs"]) > 5_000_000):
+            return False
+    return True
 
 
 def check_run(directory, *, enabled=True, seconds=10, max_states=100_000, max_operations=4096):

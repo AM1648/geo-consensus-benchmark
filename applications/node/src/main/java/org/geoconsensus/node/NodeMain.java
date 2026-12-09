@@ -1,6 +1,8 @@
 package org.geoconsensus.node;
 
 import io.grpc.Status;
+import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -205,8 +207,10 @@ public final class NodeMain {
           }
           var termination = CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture());
           if ("1".equals(System.getenv("BENCH_PROGRESS"))) {
+            var collectors = ManagementFactory.getGarbageCollectorMXBeans();
             while (true) {
               var progress = raft.progress();
+              Runtime memory = Runtime.getRuntime();
               LOG.atInfo()
                   .addKeyValue("mono", System.nanoTime())
                   .addKeyValue("incarnation", incarnation)
@@ -235,6 +239,13 @@ public final class NodeMain {
                   .addKeyValue("walBytes", walBytes.sum())
                   .addKeyValue("walQueuePeak", walQueuePeak.get())
                   .addKeyValue("walGroupPeak", groupPeak.get())
+                  .addKeyValue("heapUsedBytes", memory.totalMemory() - memory.freeMemory())
+                  .addKeyValue(
+                      "gcCollections",
+                      collectors.stream().mapToLong(c -> c.getCollectionCount()).sum())
+                  .addKeyValue(
+                      "gcMillis", collectors.stream().mapToLong(c -> c.getCollectionTime()).sum())
+                  .addKeyValue("cpuThrottledMicros", cpuThrottledMicros())
                   .log("raft_progress");
               try {
                 termination.get(1, TimeUnit.SECONDS);
@@ -268,6 +279,18 @@ public final class NodeMain {
           .addKeyValue("walQueuePeak", walQueuePeak.get())
           .addKeyValue("walGroupPeak", groupPeak.get())
           .log("raft_stopped");
+    }
+  }
+
+  private static long cpuThrottledMicros() {
+    try (var statistics = Files.lines(Path.of("/sys/fs/cgroup/cpu.stat"))) {
+      return statistics
+          .filter(line -> line.startsWith("throttled_usec "))
+          .mapToLong(line -> Long.parseLong(line.substring("throttled_usec ".length())))
+          .findFirst()
+          .orElse(-1);
+    } catch (IOException | java.io.UncheckedIOException | NumberFormatException unavailable) {
+      return -1;
     }
   }
 

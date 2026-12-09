@@ -126,13 +126,18 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
         json_write(artifact / "measurements.json", rows)
         return entry
 
-    concurrency, plateau, sampled = sweep(
-        lambda c: step("closed-loop-sweep", c)["measurement"]["completionThroughputPerSecond"])
-    confirmation = step("closed-loop-confirmation", concurrency)
-    initial = confirmation["measurement"]["completionThroughputPerSecond"]
-    best, upper, observed = validate_rates(initial, policy,
-                                          lambda rate: step("open-loop-validation", rate=rate)["validation"]["pass"])
-    json_write(artifact / "capacity.json", {"status": "VALIDATED" if best is not None else "BLOCKED",
-               "sustainableOfferedRate": best, "failedUpperBound": upper, "observedPlateau": plateau,
-               "closedLoopIsLowerBound": not plateau, "sweep": sampled, "openValidation": observed})
+    try:
+        concurrency, plateau, sampled = sweep(
+            lambda c: step("closed-loop-sweep", c)["measurement"]["completionThroughputPerSecond"])
+        confirmation = step("closed-loop-confirmation", concurrency)
+        initial = confirmation["measurement"]["completionThroughputPerSecond"]
+        best, upper, observed = validate_rates(initial, policy,
+                                              lambda rate: step("open-loop-validation", rate=rate)["validation"]["pass"])
+        json_write(artifact / "capacity.json", {"status": "VALIDATED" if best is not None else "BLOCKED",
+                   "sustainableOfferedRate": best, "failedUpperBound": upper, "observedPlateau": plateau,
+                   "closedLoopIsLowerBound": not plateau, "sweep": sampled, "openValidation": observed})
+    except RuntimeError as failure:
+        json_write(artifact / "capacity.json", {"status": "BLOCKED", "reason": str(failure),
+                   "sustainableOfferedRate": None})
+        raise
     return artifact

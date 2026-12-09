@@ -53,8 +53,12 @@ M3 covers follower-to-leader client forwarding and the runnable container benchm
 - [x] M3-003 — Acquire a 30-day seven-region IPv4 Atlas mesh, preserve source data and hashes, and record T1–T4 region assignments.
 - [x] M3-004 — Run the Compose baseline with fixed replica addresses, persistent data directories, startup shaping, regional clients, an epoch barrier, and peer RTT and common-clock preflight.
 - [x] M3-005 — Validate the history adapter and the bounded register checker on overlapping and indeterminate operations and on a real Raft smoke history. Retain the compressed history and per-run summaries.
-- [ ] M3-006 — Complete crash, restart, partition and current-leader fault smoke validation with retained evidence.
+- [x] M3-006 — Run the measured-WAN Compose smoke baseline, node crash, regional crash, regional partition and current-leader crash. Each history passed checking. The shortened windows can right-censor catch-up.
 - [x] M3-007 — Implement and test closed-loop capacity sweep, open-loop rate validation, and Parquet export. The production calibration runs depend on M3-008.
-- [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope.
+- [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. The available 3-CPU, 6-GiB LXC workspace passes smoke runs. The production T1 calibration stopped before node startup because the workspace is virtualized and the requested CPU, memory and disk envelope exceeds its capacity.
+
+M3 remains open at M3-008. The Raft smoke suite uses three replicas and shortened fault windows.
+Production-topology smoke runs, comprehensive qdisc validation and calibration evidence require the
+physical benchmark host.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

@@ -10,7 +10,7 @@
     {
       "config": "raft-smoke.json",
       "fault": {"kind": "region-crash", "region": "western-europe"},
-      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 26}
+      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 40}
     },
     {
       "config": "raft-smoke.json",

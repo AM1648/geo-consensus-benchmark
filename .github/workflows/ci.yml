@@ -22,3 +22,18 @@ jobs:
           java-version: '21'
       - run: ./gradlew --no-daemon build
       - run: python3 -m unittest discover -s orchestrator -p 'test_*.py'
+      - name: Annotate failed Java tests
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for report in Path(".").glob("**/build/test-results/test/TEST-*.xml"):
+              for case in ET.parse(report).iter("testcase"):
+                  failure = case.find("failure")
+                  if failure is not None:
+                      message = f"{case.get('classname')}.{case.get('name')}: {failure.get('message')}"
+                      escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                      print(f"::error::{escaped}")
+          PY

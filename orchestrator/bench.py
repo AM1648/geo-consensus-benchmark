@@ -394,7 +394,10 @@ def inject(compose, plan, epoch_s):
 @contextmanager
 def host_lock():
     with Path("/tmp/geo-consensus-benchmark.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as failure:
+            raise RuntimeError("Another local benchmark holds the host lock") from failure
         yield
 
 
