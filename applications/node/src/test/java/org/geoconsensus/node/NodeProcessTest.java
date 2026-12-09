@@ -28,6 +28,7 @@ import org.geoconsensus.common.config.NodeConfig;
 import org.geoconsensus.common.kv.BenchmarkData;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.raft.RaftPeerTransport;
 import org.geoconsensus.raft.RaftWal;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.storage.WalRecord;
@@ -76,9 +77,13 @@ class NodeProcessTest {
               .filter(id -> !id.equals(leader))
               .findFirst()
               .orElseThrow();
-      assertThatThrownBy(() -> await(cluster.execute(follower, cluster.read())))
+      var put = new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(17));
+      assertThatThrownBy(() -> await(cluster.direct(follower, put)))
           .satisfies(cause ->
-              assertThat(Status.fromThrowable(cause).getCode()).isEqualTo(Status.Code.UNAVAILABLE));
+              assertThat(Status.fromThrowable(cause).getCode()).isEqualTo(Status.Code.ABORTED));
+      assertThat(cluster.awaitProxy(follower, put)).isEqualTo(KvResult.Put.OK);
+      assertThat(await(cluster.execute(follower, cluster.read())))
+          .isEqualTo(new KvResult.Get(put.value()));
     }
   }
 
@@ -153,12 +158,13 @@ class NodeProcessTest {
       assertThatThrownBy(() -> await(cluster.execute(survivor, minorityWrite)))
           .satisfies(cause ->
               assertThat(Status.fromThrowable(cause).getCode())
-                  .isIn(Status.Code.UNAVAILABLE, Status.Code.DEADLINE_EXCEEDED));
+                  .isIn(
+                      Status.Code.ABORTED, Status.Code.UNAVAILABLE, Status.Code.DEADLINE_EXCEEDED));
 
       cluster.start(originalLeader);
       var recoveredLeader = cluster.leader();
       assertThat(recoveredLeader).isEqualTo(survivor);
-      assertThat(await(cluster.execute(recoveredLeader, cached)))
+      assertThat(cluster.awaitProxy(originalLeader, cached))
           .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(1)));
       assertThat(await(cluster.execute(recoveredLeader, cluster.read())))
           .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
@@ -264,6 +270,7 @@ class NodeProcessTest {
     private final List<NodeConfig> members;
     private final Process[] processes;
     private final GrpcKvClient client;
+    private final List<RaftPeerTransport> probes;
     private final AtomicLong sequence = new AtomicLong();
 
     Cluster(Path directory, int size) throws IOException {
@@ -287,9 +294,21 @@ class NodeProcessTest {
       }
       members = List.copyOf(addresses);
       processes = new Process[size];
-      client =
-          new GrpcKvClient(
-              REGION, new ClusterConfig(members), new GrpcLimits(64, 65536), ignored -> {});
+      var config = new ClusterConfig(members);
+      var limits = new GrpcLimits(64, 65536);
+      client = new GrpcKvClient(REGION, config, limits, ignored -> {});
+      probes =
+          members.stream()
+              .limit(2)
+              .map(source ->
+                  new RaftPeerTransport(
+                      source.id(),
+                      config,
+                      (from, message) -> {},
+                      RPC_TIMEOUT,
+                      limits,
+                      ignored -> {}))
+              .toList();
     }
 
     void startAll() throws IOException {
@@ -381,6 +400,37 @@ class NodeProcessTest {
       return client.execute(node, command, RPC_TIMEOUT);
     }
 
+    CompletionStage<KvResult> direct(NodeId target, KvCommand command) {
+      if (members.size() == 1) {
+        return execute(target, command);
+      }
+      // The internal RPC can only propose locally, allowing these tests to identify the leader.
+      return probes
+          .get(target.equals(members.getFirst().id()) ? 1 : 0)
+          .forward(target, command, RPC_TIMEOUT);
+    }
+
+    KvResult awaitProxy(NodeId target, KvCommand command) throws Exception {
+      long limit = System.nanoTime() + SECONDS.toNanos(10);
+      while (true) {
+        try {
+          return await(execute(target, command));
+        } catch (ExecutionException unavailable) {
+          if (!retryable(unavailable) || System.nanoTime() >= limit) {
+            throw unavailable;
+          }
+          Thread.sleep(25);
+        }
+      }
+    }
+
+    private static boolean retryable(ExecutionException unavailable) {
+      return switch (Status.fromThrowable(unavailable).getCode()) {
+        case ABORTED, UNAVAILABLE, DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED -> true;
+        default -> false;
+      };
+    }
+
     NodeId leader() throws Exception {
       long limit = System.nanoTime() + SECONDS.toNanos(16);
       while (System.nanoTime() < limit) {
@@ -390,13 +440,10 @@ class NodeProcessTest {
             continue;
           }
           try {
-            await(execute(member.id(), read()));
+            await(direct(member.id(), read()));
             return member.id();
           } catch (ExecutionException unavailable) {
-            var code = Status.fromThrowable(unavailable).getCode();
-            if (code != Status.Code.UNAVAILABLE
-                && code != Status.Code.DEADLINE_EXCEEDED
-                && code != Status.Code.RESOURCE_EXHAUSTED) {
+            if (!retryable(unavailable)) {
               throw unavailable;
             }
           }
@@ -416,6 +463,7 @@ class NodeProcessTest {
     @Override
     public void close() throws InterruptedException {
       client.close();
+      probes.forEach(RaftPeerTransport::close);
       for (Process process : processes) {
         if (process != null && process.isAlive()) {
           process.destroyForcibly();

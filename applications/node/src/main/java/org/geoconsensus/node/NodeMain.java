@@ -3,13 +3,14 @@ package org.geoconsensus.node;
 import io.grpc.Status;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.EnumMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.SplittableRandom;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -18,7 +19,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.common.kv.KvCommand;
+import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.runtime.ProtocolRuntime.State;
 import org.geoconsensus.metrics.MessageMetric;
 import org.geoconsensus.raft.RaftNode;
 import org.geoconsensus.raft.RaftPeerTransport;
@@ -33,6 +39,7 @@ import org.slf4j.LoggerFactory;
 /** Local entry point for one fixed-membership Raft replica. */
 public final class NodeMain {
   private static final Logger LOG = LoggerFactory.getLogger(NodeMain.class);
+  private static final Duration FORWARD_TIMEOUT = Duration.ofSeconds(2);
 
   private NodeMain() {}
 
@@ -71,8 +78,6 @@ public final class NodeMain {
     Files.createDirectories(settings.dataDirectory());
     Path snapshot = settings.dataDirectory().resolve("raft.snapshot");
     var members = settings.cluster().nodes().stream().map(NodeConfig::id).toList();
-    var peers = new HashSet<>(members);
-    peers.remove(id);
     var node = new AtomicReference<RaftNode>();
     var readiness = new AtomicReference<CompletableFuture<Void>>();
     var framedBytes = new EnumMap<MessageMetric.Path, LongAdder>(MessageMetric.Path.class);
@@ -80,6 +85,13 @@ public final class NodeMain {
       framedBytes.put(path, new LongAdder());
     }
     var sendsRejected = new LongAdder();
+    Consumer<MessageMetric> metrics =
+        metric -> {
+          framedBytes.get(metric.path()).add(metric.framedBytes());
+          if (metric.kind() == MessageMetric.Kind.UNSERIALIZED_REQUEST_FAILURE) {
+            sendsRejected.increment();
+          }
+        };
     var syncs = new LongAdder();
     var syncNanos = new LongAdder();
     var walBytes = new LongAdder();
@@ -116,12 +128,7 @@ public final class NodeMain {
                 },
                 settings.peerTimeout(),
                 settings.grpc(),
-                metric -> {
-                  framedBytes.get(metric.path()).add(metric.framedBytes());
-                  if (metric.kind() == MessageMetric.Kind.UNSERIALIZED_REQUEST_FAILURE) {
-                    sendsRejected.increment();
-                  }
-                })) {
+                metrics)) {
       timers.setRemoveOnCancelPolicy(true);
       timers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
       var raft =
@@ -143,35 +150,40 @@ public final class NodeMain {
       node.set(raft);
       var ready = raft.ready().toCompletableFuture();
       readiness.set(ready);
-      var kv =
-          GrpcKvClient.binding(command -> {
+      Consumer<KvCommand> admit =
+          command -> {
             requireReady(ready);
-            if (stop.isDone()) {
-              throw Status.UNAVAILABLE.withDescription("Node is closing").asRuntimeException();
+            if (stop.isDone() || raft.status().state() == State.FAILED) {
+              throw Status.ABORTED.withDescription("Node is closing").asRuntimeException();
             }
             transport.validateCommandSize(command);
-            return raft.propose(command)
-                .exceptionally(failure -> {
-                  Throwable cause =
-                      failure instanceof CompletionException wrapped ? wrapped.getCause() : failure;
-                  if (cause instanceof RaftNode.LeadershipException) {
-                    throw Status.UNAVAILABLE
-                        .withDescription(cause.getMessage())
-                        .asRuntimeException();
-                  }
-                  if (cause instanceof RuntimeException runtime) {
-                    throw runtime;
-                  }
-                  throw new CompletionException(cause);
-                });
+          };
+      Function<KvCommand, CompletionStage<KvResult>> local =
+          command -> {
+            admit.accept(command);
+            return submitToLeader(raft, command);
+          };
+      var kv =
+          GrpcKvClient.binding(command -> {
+            var leader = raft.leaderHint();
+            if (id.equals(leader)) {
+              return local.apply(command);
+            }
+            admit.accept(command);
+            if (leader == null) {
+              return CompletableFuture.failedStage(
+                  Status.ABORTED.withDescription("Raft leader is unknown").asRuntimeException());
+            }
+            return transport.forward(leader, command, FORWARD_TIMEOUT);
           });
       try (var server =
           GrpcServer.start(
-              settings.local().peerAddress(),
-              peers,
+              settings.local(),
+              settings.cluster(),
               settings.grpc(),
-              metric -> framedBytes.get(metric.path()).add(metric.framedBytes()),
-              List.of(transport.binding(), kv))) {
+              settings.intakeCapacity(),
+              metrics,
+              List.of(transport.binding(), transport.forwardBinding(local), kv))) {
         raft.start();
         try {
           CompletableFuture.anyOf(stop, ready).join();
@@ -205,6 +217,27 @@ public final class NodeMain {
           .addKeyValue("walGroupPeak", groupPeak.get())
           .log("raft_stopped");
     }
+  }
+
+  private static CompletionStage<KvResult> submitToLeader(RaftNode raft, KvCommand command) {
+    return raft.propose(command)
+        .exceptionally(failure -> {
+          Throwable cause =
+              failure instanceof CompletionException wrapped ? wrapped.getCause() : failure;
+          if (cause instanceof RaftNode.LeadershipException leadership) {
+            Status status = leadership.outcomeUnknown() ? Status.UNAVAILABLE : Status.ABORTED;
+            throw status.withDescription(cause.getMessage()).asRuntimeException();
+          }
+          if (raft.status().state() == State.FAILED) {
+            throw Status.UNAVAILABLE
+                .withDescription("Raft stopped, outcome unknown")
+                .asRuntimeException();
+          }
+          if (cause instanceof RuntimeException runtime) {
+            throw runtime;
+          }
+          throw new CompletionException(cause);
+        });
   }
 
   private static void requireReady(CompletableFuture<Void> ready) {

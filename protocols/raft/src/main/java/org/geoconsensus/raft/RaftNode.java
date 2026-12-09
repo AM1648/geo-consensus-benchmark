@@ -55,8 +55,15 @@ public final class RaftNode {
 
   /** A proposal needs a leader. After leadership loss its outcome may be unknown. */
   public static final class LeadershipException extends IllegalStateException {
-    private LeadershipException(String message) {
+    private final boolean outcomeUnknown;
+
+    private LeadershipException(String message, boolean outcomeUnknown) {
       super(message);
+      this.outcomeUnknown = outcomeUnknown;
+    }
+
+    public boolean outcomeUnknown() {
+      return outcomeUnknown;
     }
   }
 
@@ -129,6 +136,9 @@ public final class RaftNode {
   private final Semaphore snapshotSlot = new Semaphore(1);
   private final RaftSnapshot.Frontier restored;
   private final Set<CompletableFuture<?>> waiters = ConcurrentHashMap.newKeySet();
+
+  // The event loop publishes this routing hint to the RPC handlers.
+  private volatile NodeId leaderHint;
 
   // All state below is owned by the protocol event loop.
   private final List<Entry> log = new ArrayList<>();
@@ -282,6 +292,11 @@ public final class RaftNode {
     return submit(new Peer(from, Objects.requireNonNull(message)));
   }
 
+  /** Advisory leader ID based on this term's AppendEntries or a successful local election. */
+  public NodeId leaderHint() {
+    return leaderHint;
+  }
+
   /**
    * Submits to the local leader. A leadership change can leave the outcome unknown. A caller can
    * retry the same logical command, and should use an async continuation for blocking reply work.
@@ -390,7 +405,7 @@ public final class RaftNode {
         if (role != Role.LEADER) {
           proposal
               .reply()
-              .completeExceptionally(new LeadershipException("Local node is not leader"));
+              .completeExceptionally(new LeadershipException("Local node is not leader", false));
         } else {
           int index = Math.incrementExact(log.size());
           proposals.put(index, proposal.reply());
@@ -535,6 +550,7 @@ public final class RaftNode {
 
   private void startElection(Consumer<Effect> emit) {
     role = Role.CANDIDATE;
+    leaderHint = null;
     votes.clear();
     resetTimer();
     sync(
@@ -574,6 +590,7 @@ public final class RaftNode {
       return;
     }
     role = Role.LEADER;
+    leaderHint = id;
     int nextIndex = Math.incrementExact(log.size());
     for (NodeId peer : peers) {
       followers.put(peer, new FollowerProgress(nextIndex));
@@ -586,10 +603,12 @@ public final class RaftNode {
   private void stepDown() {
     boolean wasLeader = role == Role.LEADER;
     role = Role.FOLLOWER;
+    leaderHint = null;
     followers.clear();
     votes.clear();
     for (var reply : proposals.values()) {
-      reply.completeExceptionally(new LeadershipException("Raft leadership lost, outcome unknown"));
+      reply.completeExceptionally(
+          new LeadershipException("Raft leadership lost, outcome unknown", true));
     }
     proposals.clear();
     if (wasLeader) {
@@ -618,6 +637,7 @@ public final class RaftNode {
     if (role == Role.CANDIDATE) {
       stepDown();
     }
+    leaderHint = from;
     resetTimer();
     if (append.previousIndex() > log.size()
         || termAt(append.previousIndex()) != append.previousTerm()) {

@@ -6,8 +6,10 @@ import java.nio.charset.StandardCharsets;
 import org.geoconsensus.common.ClientId;
 import org.geoconsensus.common.RequestId;
 import org.geoconsensus.common.kv.KvCommand;
+import org.geoconsensus.common.kv.KvResult;
 import org.geoconsensus.common.kv.KvValue;
 import org.geoconsensus.transport.proto.kv.v1.KvRequest;
+import org.geoconsensus.transport.proto.kv.v1.KvResponse;
 
 /** The shared wire representation of an ordered register command. */
 public final class KvWire {
@@ -34,6 +36,24 @@ public final class KvWire {
           new KvCommand.Put(id, request.getKey(), new KvValue(request.getPutValue().toByteArray()));
       case OPERATION_NOT_SET -> throw new IllegalArgumentException("Missing register operation");
     };
+  }
+
+  public static KvResponse encodeReply(KvResult result) {
+    var reply = KvResponse.newBuilder();
+    return switch (result) {
+      case KvResult.Get get -> reply.setGetValue(ByteString.copyFrom(get.value().bytes())).build();
+      case KvResult.Put ignored -> reply.setPutOk(Empty.getDefaultInstance()).build();
+    };
+  }
+
+  public static KvResult decodeReply(KvResponse reply, KvCommand command) {
+    if (reply.hasGetValue() && command instanceof KvCommand.Get) {
+      return new KvResult.Get(new KvValue(reply.getGetValue().toByteArray()));
+    }
+    if (reply.hasPutOk() && command instanceof KvCommand.Put) {
+      return KvResult.Put.OK;
+    }
+    throw new IllegalArgumentException("Unexpected register response");
   }
 
   private static String checkedString(String value) {

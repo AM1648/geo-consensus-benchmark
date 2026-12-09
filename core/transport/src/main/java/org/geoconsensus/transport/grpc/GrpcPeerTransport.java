@@ -78,6 +78,12 @@ public final class GrpcPeerTransport<M extends MessageLite>
     return channels.unary(destination, method, message, timeout).thenApply(ignored -> null);
   }
 
+  /** Sends a directed request with an application response over the existing peer channels. */
+  public <Q extends MessageLite, R extends MessageLite> CompletionStage<R> request(
+      NodeId destination, MethodDescriptor<Q, R> method, Q message, Duration deadline) {
+    return channels.unary(destination, method, message, deadline);
+  }
+
   public GrpcServer.Binding<M, Empty> binding() {
     return GrpcServer.peer(method, inbox);
   }

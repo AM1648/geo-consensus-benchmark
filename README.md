@@ -23,7 +23,8 @@ members:
 For a cluster, give each replica its own ID, endpoint and data directory, with
 identical membership and frame limits. Preserve each data directory across a
 restart. Use distinct seeds for election jitter. The timing values above are for
-loopback tests. The gRPC KV endpoint accepts requests on the leader.
+loopback tests. The gRPC KV endpoint accepts requests on any ready replica and
+forwards to its known leader. During an election, retry with the same request ID.
 
 Pass `--snapshot-on-shutdown` and stop the process gracefully outside measurement
 to publish a local snapshot. Startup restores the snapshot when present and

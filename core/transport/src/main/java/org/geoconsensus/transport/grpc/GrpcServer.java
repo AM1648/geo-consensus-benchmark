@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -28,9 +29,13 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.config.ClusterConfig;
+import org.geoconsensus.common.config.NodeConfig;
 import org.geoconsensus.metrics.MessageMetric;
 import org.geoconsensus.metrics.MessageMetric.Kind;
 import org.geoconsensus.metrics.MessageMetric.Path;
@@ -47,18 +52,37 @@ public final class GrpcServer implements AutoCloseable {
   /** Binds one protocol-owned message per RPC. The empty receipt represents transport intake. */
   public static <M extends MessageLite> Binding<M, Empty> peer(
       MethodDescriptor<M, Empty> method, BiConsumer<NodeId, M> inbox) {
-    return new Binding<>(
+    return peerBinding(
         method,
-        message -> {
-          var sender = PEER.get();
-          if (sender == null) {
-            return CompletableFuture.failedStage(
-                Status.INVALID_ARGUMENT.withDescription("Unknown peer").asRuntimeException());
-          }
+        (sender, message) -> {
           inbox.accept(sender, message);
           return CompletableFuture.completedStage(Empty.getDefaultInstance());
         },
-        true);
+        BindingKind.PEER_RECEIPT);
+  }
+
+  /** Binds a peer RPC that returns an application response. */
+  public static <Q extends MessageLite, R extends MessageLite> Binding<Q, R> peerRequest(
+      MethodDescriptor<Q, R> method, Function<Q, CompletionStage<R>> handler) {
+    Objects.requireNonNull(handler, "handler");
+    return peerBinding(
+        method, (sender, request) -> handler.apply(request), BindingKind.PEER_REQUEST);
+  }
+
+  private static <Q extends MessageLite, R extends MessageLite> Binding<Q, R> peerBinding(
+      MethodDescriptor<Q, R> method,
+      BiFunction<NodeId, Q, CompletionStage<R>> handler,
+      BindingKind kind) {
+    return new Binding<>(
+        method,
+        request -> {
+          var sender = PEER.get();
+          return sender == null
+              ? CompletableFuture.failedStage(
+                  Status.INVALID_ARGUMENT.withDescription("Unknown peer").asRuntimeException())
+              : handler.apply(sender, request);
+        },
+        kind);
   }
 
   public static GrpcServer start(
@@ -68,9 +92,54 @@ public final class GrpcServer implements AutoCloseable {
       Consumer<MessageMetric> metrics,
       List<Binding<?, ?>> bindings)
       throws IOException {
-    var peers = Set.copyOf(allowedPeers);
+    return start(
+        address,
+        allowedPeers.stream()
+            .collect(
+                Collectors.toUnmodifiableMap(
+                    Function.identity(), ignored -> Path.PEER_INTRA_REGION)),
+        limits,
+        limits.inFlightCalls(),
+        metrics,
+        bindings);
+  }
+
+  /** Reserves inbound capacity for protocol receipts while commands wait for commitment. */
+  public static GrpcServer start(
+      NodeConfig local,
+      ClusterConfig cluster,
+      GrpcLimits limits,
+      int commandCalls,
+      Consumer<MessageMetric> metrics,
+      List<Binding<?, ?>> bindings)
+      throws IOException {
+    var peers =
+        cluster.nodes().stream()
+            .filter(member -> !member.id().equals(local.id()))
+            .collect(
+                Collectors.toUnmodifiableMap(
+                    NodeConfig::id,
+                    member ->
+                        member.regionId().equals(local.regionId())
+                            ? Path.PEER_INTRA_REGION
+                            : Path.PEER_WAN));
+    return start(local.peerAddress(), peers, limits, commandCalls, metrics, bindings);
+  }
+
+  static GrpcServer start(
+      InetSocketAddress address,
+      Map<NodeId, Path> peers,
+      GrpcLimits limits,
+      int commandCalls,
+      Consumer<MessageMetric> metrics,
+      List<Binding<?, ?>> bindings)
+      throws IOException {
+    if (commandCalls <= 0 || commandCalls > limits.inFlightCalls()) {
+      throw new IllegalArgumentException("Invalid gRPC command call limit");
+    }
     Objects.requireNonNull(metrics, "metrics");
     var slots = new Semaphore(limits.inFlightCalls());
+    var commandSlots = new Semaphore(commandCalls);
     var builder =
         NettyServerBuilder.forAddress(address)
             .directExecutor()
@@ -85,7 +154,7 @@ public final class GrpcServer implements AutoCloseable {
       }
       services
           .computeIfAbsent(binding.method.getServiceName(), ServerServiceDefinition::builder)
-          .addMethod(binding.bind(slots, limits));
+          .addMethod(binding.bind(slots, commandSlots, limits));
     }
     services.values().forEach(service -> builder.addService(service.build()));
     builder.addStreamTracerFactory(
@@ -96,19 +165,23 @@ public final class GrpcServer implements AutoCloseable {
             if (binding == null) {
               return new ServerStreamTracer() {};
             }
-            if (binding.peer) {
-              var sender = knownSender(headers, peers);
-              return new ServerStreamTracer() {
-                @Override
-                public Context filterContext(Context context) {
-                  return sender == null ? context : context.withValue(PEER, sender);
-                }
-              };
-            }
+            var sender =
+                binding.kind == BindingKind.CLIENT ? null : knownSender(headers, peers.keySet());
+            Path path =
+                binding.kind == BindingKind.CLIENT
+                    ? Path.CLIENT
+                    : (sender == null ? null : peers.get(sender));
             return new ServerStreamTracer() {
               @Override
+              public Context filterContext(Context context) {
+                return sender == null ? context : context.withValue(PEER, sender);
+              }
+
+              @Override
               public void outboundMessageSent(int sequence, long wireBytes, long payloadBytes) {
-                metrics.accept(new MessageMetric(Path.CLIENT, Kind.RESPONSE, payloadBytes));
+                if (path != null && binding.kind != BindingKind.PEER_RECEIPT) {
+                  metrics.accept(new MessageMetric(path, Kind.RESPONSE, payloadBytes));
+                }
               }
             };
           }
@@ -136,49 +209,81 @@ public final class GrpcServer implements AutoCloseable {
     }
   }
 
+  enum BindingKind {
+    CLIENT,
+    PEER_RECEIPT,
+    PEER_REQUEST
+  }
+
   public static final class Binding<Q extends MessageLite, R extends MessageLite> {
     private final MethodDescriptor<Q, R> method;
     private final Function<Q, CompletionStage<R>> handler;
-    private final boolean peer;
+    private final BindingKind kind;
 
-    Binding(MethodDescriptor<Q, R> method, Function<Q, CompletionStage<R>> handler, boolean peer) {
+    Binding(
+        MethodDescriptor<Q, R> method, Function<Q, CompletionStage<R>> handler, BindingKind kind) {
       if (method.getType() != MethodDescriptor.MethodType.UNARY) {
         throw new IllegalArgumentException("gRPC bindings must be unary");
       }
       this.method = method;
       this.handler = Objects.requireNonNull(handler, "handler");
-      this.peer = peer;
+      this.kind = kind;
     }
 
-    private ServerMethodDefinition<Q, R> bind(Semaphore slots, GrpcLimits limits) {
+    private ServerMethodDefinition<Q, R> bind(
+        Semaphore slots, Semaphore commandSlots, GrpcLimits limits) {
       return ServerMethodDefinition.create(
           method,
           ServerCalls.asyncUnaryCall(
-              (request, observer) -> call(request, observer, slots, limits)));
+              (request, observer) -> call(request, observer, slots, commandSlots, limits)));
     }
 
-    private void call(Q request, StreamObserver<R> observer, Semaphore slots, GrpcLimits limits) {
-      if (!slots.tryAcquire()) {
-        observer.onError(
-            Status.RESOURCE_EXHAUSTED
-                .withDescription("Inbound gRPC call limit")
-                .asRuntimeException());
+    private void call(
+        Q request,
+        StreamObserver<R> observer,
+        Semaphore slots,
+        Semaphore commandSlots,
+        GrpcLimits limits) {
+      boolean command = kind != BindingKind.PEER_RECEIPT;
+      if (command && !commandSlots.tryAcquire()) {
+        reject(observer);
         return;
       }
+      if (!slots.tryAcquire()) {
+        if (command) {
+          commandSlots.release();
+        }
+        reject(observer);
+        return;
+      }
+      Runnable release =
+          () -> {
+            slots.release();
+            if (command) {
+              commandSlots.release();
+            }
+          };
       try {
         var stage = Objects.requireNonNull(handler.apply(request), "RPC completion stage");
-        stage.whenComplete((reply, failure) -> finish(reply, failure, observer, slots, limits));
+        stage.whenComplete((reply, failure) -> finish(reply, failure, observer, release, limits));
       } catch (RuntimeException cause) {
-        slots.release();
+        release.run();
         observer.onError(status(cause));
       }
+    }
+
+    private static void reject(StreamObserver<?> observer) {
+      observer.onError(
+          Status.RESOURCE_EXHAUSTED
+              .withDescription("Inbound gRPC call limit")
+              .asRuntimeException());
     }
 
     private void finish(
         R reply,
         Throwable failure,
         StreamObserver<R> observer,
-        Semaphore slots,
+        Runnable release,
         GrpcLimits limits) {
       try {
         if (observer instanceof ServerCallStreamObserver<R> stream && stream.isCancelled()) {
@@ -199,7 +304,7 @@ public final class GrpcServer implements AutoCloseable {
           observer.onCompleted();
         }
       } finally {
-        slots.release();
+        release.run();
       }
     }
   }

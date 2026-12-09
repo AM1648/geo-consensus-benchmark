@@ -10,6 +10,7 @@ option java_multiple_files = true;
 
 service RaftPeer {
   rpc Deliver(Packet) returns (google.protobuf.Empty);
+  rpc Forward(geoconsensus.kv.v1.KvRequest) returns (geoconsensus.kv.v1.KvResponse);
 }
 
 message Packet {

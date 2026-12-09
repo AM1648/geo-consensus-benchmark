@@ -20,6 +20,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -266,6 +267,62 @@ class GrpcTransportTest {
         .extracting(MessageMetric::kind)
         .containsExactly(Kind.REQUEST, Kind.REQUEST, Kind.UNSERIALIZED_REQUEST_FAILURE);
     assertThat(List.copyOf(metrics).get(1).framedBytes()).isEqualTo(5);
+  }
+
+  @Test
+  void countsForwardedPeerRepliesAndReservesCapacityForReplication() throws Exception {
+    var limits = new GrpcLimits(2, 8_192);
+    var metrics = new ConcurrentLinkedQueue<MessageMetric>();
+    var receipts = new ConcurrentLinkedQueue<NodeId>();
+    var entered = new CompletableFuture<StringValue>();
+    var result = new CompletableFuture<StringValue>();
+    var forward =
+        MethodDescriptor.<StringValue, StringValue>newBuilder()
+            .setType(MethodDescriptor.MethodType.UNARY)
+            .setFullMethodName("geoconsensus.test.v1.Peer/Forward")
+            .setRequestMarshaller(ProtoUtils.marshaller(StringValue.getDefaultInstance()))
+            .setResponseMarshaller(ProtoUtils.marshaller(StringValue.getDefaultInstance()))
+            .build();
+    try (var server =
+            GrpcServer.start(
+                address(0),
+                Map.of(A, Path.PEER_WAN),
+                limits,
+                1,
+                metrics::add,
+                List.of(
+                    GrpcServer.peerRequest(
+                        forward,
+                        request -> {
+                          entered.complete(request);
+                          return result;
+                        }),
+                    GrpcServer.peer(PEER, (from, value) -> receipts.add(from))));
+        var transport =
+            new GrpcPeerTransport<>(
+                A,
+                cluster(node(A, WEST, 1), node(B, EAST, server.port())),
+                PEER,
+                (sender, value) -> {},
+                TIMEOUT,
+                limits,
+                metrics::add)) {
+      var request = StringValue.of("command");
+      var accepted = transport.request(B, forward, request, TIMEOUT);
+      assertThat(await(entered)).isEqualTo(request);
+      assertStatus(transport.request(B, forward, request, TIMEOUT), Status.Code.RESOURCE_EXHAUSTED);
+      await(transport.send(B, StringValue.of("replication")));
+      assertThat(receipts).containsExactly(A);
+      assertThat(accepted.toCompletableFuture()).isNotDone();
+      var reply = StringValue.of("committed");
+      result.complete(reply);
+      assertThat(await(accepted)).isEqualTo(reply);
+      assertThat(metrics.stream().filter(metric -> metric.kind() == Kind.RESPONSE))
+          .containsExactly(
+              new MessageMetric(Path.PEER_WAN, Kind.RESPONSE, reply.getSerializedSize()));
+    } finally {
+      result.cancel(false);
+    }
   }
 
   private static GrpcServer startPeer(

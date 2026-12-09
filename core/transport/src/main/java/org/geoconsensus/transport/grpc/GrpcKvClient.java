@@ -1,7 +1,5 @@
 package org.geoconsensus.transport.grpc;
 
-import com.google.protobuf.ByteString;
-import com.google.protobuf.Empty;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
@@ -12,7 +10,6 @@ import org.geoconsensus.common.RegionId;
 import org.geoconsensus.common.config.ClusterConfig;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
-import org.geoconsensus.common.kv.KvValue;
 import org.geoconsensus.metrics.MessageMetric;
 import org.geoconsensus.transport.proto.kv.v1.KvRequest;
 import org.geoconsensus.transport.proto.kv.v1.KvResponse;
@@ -35,7 +32,7 @@ public final class GrpcKvClient implements AutoCloseable {
       NodeId destination, KvCommand command, Duration timeout) {
     return channels
         .unary(destination, KvServiceGrpc.getExecuteMethod(), KvWire.encode(command), timeout)
-        .thenApply(reply -> decodeReply(reply, command));
+        .thenApply(reply -> KvWire.decodeReply(reply, command));
   }
 
   /** Supplies the ordered protocol path. Resolve success only after durable execution. */
@@ -44,26 +41,8 @@ public final class GrpcKvClient implements AutoCloseable {
     Objects.requireNonNull(submit, "submit");
     return new GrpcServer.Binding<>(
         KvServiceGrpc.getExecuteMethod(),
-        request -> submit.apply(KvWire.decode(request)).thenApply(GrpcKvClient::encodeReply),
-        false);
-  }
-
-  private static KvResponse encodeReply(KvResult result) {
-    var reply = KvResponse.newBuilder();
-    return switch (result) {
-      case KvResult.Get get -> reply.setGetValue(ByteString.copyFrom(get.value().bytes())).build();
-      case KvResult.Put ignored -> reply.setPutOk(Empty.getDefaultInstance()).build();
-    };
-  }
-
-  private static KvResult decodeReply(KvResponse reply, KvCommand command) {
-    if (reply.hasGetValue() && command instanceof KvCommand.Get) {
-      return new KvResult.Get(new KvValue(reply.getGetValue().toByteArray()));
-    }
-    if (reply.hasPutOk() && command instanceof KvCommand.Put) {
-      return KvResult.Put.OK;
-    }
-    throw new IllegalArgumentException("Unexpected register response");
+        request -> submit.apply(KvWire.decode(request)).thenApply(KvWire::encodeReply),
+        GrpcServer.BindingKind.CLIENT);
   }
 
   @Override

@@ -46,4 +46,8 @@ M2 accepted. The fixed-membership node runs over the file WAL and gRPC with loca
 
 M3 covers follower-to-leader client forwarding and the runnable container benchmark, including WAN shaping, the workload client, fault injection and checker validation. Benchmark admission still requires the mandatory linearizability checks, at least 1,000 randomized seeds per fundamental protocol and production-topology coverage under [TEST-002](TESTING_SPEC.md).
 
+## Current work — M3 / Raft benchmark vertical slice
+
+- [x] M3-001 — Forward GET and PUT from the receiving Raft replica to the current leader. Preserve request identity and return the leader's committed, applied result. Verify one-hop routing, retry through a follower after failover, and separate peer traffic accounting.
+
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

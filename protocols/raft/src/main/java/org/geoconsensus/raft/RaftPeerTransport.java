@@ -5,9 +5,11 @@ import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.config.ClusterConfig;
 import org.geoconsensus.common.kv.KvCommand;
+import org.geoconsensus.common.kv.KvResult;
 import org.geoconsensus.metrics.MessageMetric;
 import org.geoconsensus.raft.proto.v1.Append;
 import org.geoconsensus.raft.proto.v1.Appended;
@@ -21,6 +23,8 @@ import org.geoconsensus.transport.grpc.GrpcLimits;
 import org.geoconsensus.transport.grpc.GrpcPeerTransport;
 import org.geoconsensus.transport.grpc.GrpcServer;
 import org.geoconsensus.transport.grpc.KvWire;
+import org.geoconsensus.transport.proto.kv.v1.KvRequest;
+import org.geoconsensus.transport.proto.kv.v1.KvResponse;
 
 /** Protocol-owned encoding over the shared bounded unary transport. */
 public final class RaftPeerTransport implements PeerTransport<RaftMessage>, AutoCloseable {
@@ -63,6 +67,20 @@ public final class RaftPeerTransport implements PeerTransport<RaftMessage>, Auto
 
   public GrpcServer.Binding<Packet, Empty> binding() {
     return transport.binding();
+  }
+
+  public CompletionStage<KvResult> forward(NodeId leader, KvCommand command, Duration timeout) {
+    return transport
+        .request(leader, RaftPeerGrpc.getForwardMethod(), KvWire.encode(command), timeout)
+        .thenApply(reply -> KvWire.decodeReply(reply, command));
+  }
+
+  /** The handler submits locally, so an outdated routing hint cannot create a forwarding loop. */
+  public GrpcServer.Binding<KvRequest, KvResponse> forwardBinding(
+      Function<KvCommand, CompletionStage<KvResult>> submitLocal) {
+    return GrpcServer.peerRequest(
+        RaftPeerGrpc.getForwardMethod(),
+        request -> submitLocal.apply(KvWire.decode(request)).thenApply(KvWire::encodeReply));
   }
 
   @Override
