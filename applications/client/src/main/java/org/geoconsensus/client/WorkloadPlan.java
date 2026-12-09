@@ -97,6 +97,10 @@ final class WorkloadPlan {
     if (!(elapsedNanos < settings.durationNanos())) {
       return null;
     }
+    return at((long) elapsedNanos);
+  }
+
+  Arrival at(long scheduledNanos) {
     int pool = choosePool();
     int size = poolSize(pool);
     boolean read = operations.nextInt(100) < settings.workload().readPercent();
@@ -104,12 +108,7 @@ final class WorkloadPlan {
     sequence = Math.incrementExact(sequence);
     Long writeId = read ? null : writeId(ordinal);
     return new Arrival(
-        (long) elapsedNanos,
-        ordinal,
-        poolStart(pool) + rank(size),
-        read,
-        values.nextLong(),
-        writeId);
+        scheduledNanos, ordinal, poolStart(pool) + rank(size), read, values.nextLong(), writeId);
   }
 
   KvCommand command(Arrival arrival) {

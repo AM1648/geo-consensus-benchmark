@@ -22,7 +22,7 @@ import org.geoconsensus.common.time.MonotonicClock;
 import org.geoconsensus.common.time.TimerScheduler;
 
 /** Owns arrival, timeout and retry state on a single scheduler thread. */
-final class OpenLoopClient {
+final class RegionalClient {
   private static final long ATTEMPT_TIMEOUT = SECONDS.toNanos(2);
   private static final long LOGICAL_TIMEOUT = SECONDS.toNanos(9);
   static final long MAX_DRAIN = SECONDS.toNanos(10);
@@ -40,6 +40,7 @@ final class OpenLoopClient {
   private final Predicate<NodeId> ready;
   private final Consumer<ClientEvent> history;
   private final int capacity;
+  private final int closedLoopConcurrency;
   private final long epoch;
   private final long duration;
   private final List<NodeId> proxies;
@@ -49,7 +50,7 @@ final class OpenLoopClient {
   private boolean allArrivalsDispatched;
   private boolean windowEnded;
 
-  OpenLoopClient(
+  RegionalClient(
       MonotonicClock clock,
       TimerScheduler timers,
       WorkloadPlan plan,
@@ -59,6 +60,20 @@ final class OpenLoopClient {
       int capacity,
       long epoch,
       long duration) {
+    this(clock, timers, plan, send, ready, history, capacity, epoch, duration, 0);
+  }
+
+  RegionalClient(
+      MonotonicClock clock,
+      TimerScheduler timers,
+      WorkloadPlan plan,
+      Send send,
+      Predicate<NodeId> ready,
+      Consumer<ClientEvent> history,
+      int capacity,
+      long epoch,
+      long duration,
+      int closedLoopConcurrency) {
     this.clock = clock;
     this.timers = timers;
     this.plan = plan;
@@ -66,6 +81,7 @@ final class OpenLoopClient {
     this.ready = ready;
     this.history = history;
     this.capacity = capacity;
+    this.closedLoopConcurrency = closedLoopConcurrency;
     this.epoch = epoch;
     this.duration = duration;
     proxies = plan.proxies();
@@ -89,7 +105,18 @@ final class OpenLoopClient {
                 }
                 done.complete(null);
               });
-          scheduleArrival();
+          if (closedLoopConcurrency == 0) {
+            scheduleArrival();
+          } else {
+            allArrivalsDispatched = true;
+            at(
+                0,
+                () -> {
+                  for (int i = 0; i < closedLoopConcurrency; i++) {
+                    issueClosedLoop();
+                  }
+                });
+          }
         });
     return done.minimalCompletionStage();
   }
@@ -106,6 +133,20 @@ final class OpenLoopClient {
             dispatch(next);
             scheduleArrival();
           });
+    }
+  }
+
+  private void issueClosedLoop() {
+    long now = elapsed();
+    if (now < duration) {
+      dispatch(plan.at(now));
+    }
+  }
+
+  private void release(Pending pending) {
+    active.remove(pending);
+    if (closedLoopConcurrency > 0 && !windowEnded && elapsed() < duration) {
+      schedule(0, this::issueClosedLoop);
     }
   }
 
@@ -173,7 +214,7 @@ final class OpenLoopClient {
             result));
     pending.inFlight = false;
     if (pending.terminal) {
-      active.remove(pending);
+      release(pending);
       completeWhenDrained();
       return;
     }
@@ -259,7 +300,7 @@ final class OpenLoopClient {
     }
     pending.terminal = true;
     if (!pending.inFlight) {
-      active.remove(pending);
+      release(pending);
     }
     history.accept(
         new ClientEvent.Operation(

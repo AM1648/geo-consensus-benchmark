@@ -77,6 +77,26 @@ history and `python3 -m orchestrator.bench report <attempt-dir>` to rebuild its
 summary. A suite JSON lists config paths in `runs` and an explicit
 `maxInfrastructureAttempts` for `run-suite` and `resume`.
 
+Run the shortened crash and partition cases with
+`python3 -m orchestrator.bench run-suite configurations/experiments/raft-smoke-suite.json`.
+These runs use the smoke topology. Production runs use the T1–T4 membership and
+the experiment timings in the specs.
+
+The T1 pilot configuration illustrates the production resource settings. Inspect
+the host before launching it.
+
+```sh
+python3 -m orchestrator.bench inspect-host configurations/experiments/raft-t1-pilot.json
+python3 -m orchestrator.bench calibrate configurations/experiments/raft-t1-pilot.json \
+  --policy configurations/experiments/pilot-calibration-policy.json
+```
+
+Calibration runs fresh state at each concurrency and offered rate. It keeps the
+closed-loop sweep and confirmation separate from the open-loop validation, and
+records the highest passing offered rate and the observed failing bound.
+For Parquet export, install `orchestrator/requirements-report.txt` in a Python
+environment and pass `--parquet` to `report`.
+
 ## Development
 
 Install a Java 21 JDK. The Gradle Wrapper downloads the pinned Gradle distribution on

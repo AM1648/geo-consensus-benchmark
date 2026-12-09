@@ -1,0 +1,14 @@
+{
+  "image": "geoconsensus:local",
+  "topology": "T1",
+  "subnet": "10.76.0.0/24",
+  "minimumFreeDiskBytes": 10737418240,
+  "fault": {"kind": "none"},
+  "queuePackets": 100000,
+  "ceilingMbit": 10000,
+  "workload": {"seed": 21, "globalRate": 50, "readPercent": 50, "distribution": "ZIPF", "locality": "GLOBAL"},
+  "nodeResources": {"cpu": 0.75, "activeProcessors": 1, "heapMiB": 256, "memoryMiB": 448},
+  "clientResources": {"cpu": 0.5, "activeProcessors": 1, "heapMiB": 192, "memoryMiB": 320},
+  "nodeLimits": {"intake": 256, "calls": 384, "messageBytes": 65536},
+  "clientLimits": {"outstanding": 1024, "journalRows": 65536, "messageBytes": 65536}
+}

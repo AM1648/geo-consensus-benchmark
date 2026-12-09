@@ -26,6 +26,7 @@ import org.geoconsensus.common.kv.KvResult;
 import org.geoconsensus.common.runtime.ProtocolEvent;
 import org.geoconsensus.common.runtime.ProtocolRuntime;
 import org.geoconsensus.common.runtime.ProtocolRuntime.Submission;
+import org.geoconsensus.common.time.MonotonicClock;
 import org.geoconsensus.common.time.TimerScheduler;
 import org.geoconsensus.raft.RaftMessage.Append;
 import org.geoconsensus.raft.RaftMessage.Appended;
@@ -54,7 +55,16 @@ public final class RaftNode {
   }
 
   /** Local progress at an event-loop boundary. This view does not participate in consensus. */
-  public record Progress(long term, NodeId leader, int committed, int applied, int lastIndex) {}
+  public record Progress(
+      long term,
+      NodeId leader,
+      int committed,
+      int applied,
+      int lastIndex,
+      long proposalCommitCount,
+      long proposalCommitNanos,
+      long commitExecutionCount,
+      long commitExecutionNanos) {}
 
   /** A proposal needs a leader. After leadership loss its outcome may be unknown. */
   public static final class LeadershipException extends IllegalStateException {
@@ -115,6 +125,17 @@ public final class RaftNode {
 
   private record Applied(KvResult result, IllegalArgumentException invalid) implements Result {}
 
+  private static final class PendingProposal {
+    private final CompletableFuture<KvResult> reply;
+    private final long proposed;
+    private long committed;
+
+    PendingProposal(CompletableFuture<KvResult> reply, long proposed) {
+      this.reply = reply;
+      this.proposed = proposed;
+    }
+  }
+
   private static final class FollowerProgress {
     private int match;
     private int next;
@@ -130,6 +151,7 @@ public final class RaftNode {
   private final List<NodeId> peers;
   private final int majority;
   private final TimerScheduler timers;
+  private final MonotonicClock clock;
   private final RandomGenerator random;
   private final Timing timing;
   private final ProtocolRuntime<Input, Effect, Result> runtime;
@@ -142,7 +164,7 @@ public final class RaftNode {
 
   // The event loop publishes this routing hint to the RPC handlers.
   private volatile NodeId leaderHint;
-  private volatile Progress progress = new Progress(0, null, 0, 0, 0);
+  private volatile Progress progress = new Progress(0, null, 0, 0, 0, 0, 0, 0, 0);
 
   // All state below is owned by the protocol event loop.
   private final List<Entry> log = new ArrayList<>();
@@ -150,12 +172,16 @@ public final class RaftNode {
   private final Set<NodeId> votes = new HashSet<>();
   private final Map<NodeId, FollowerProgress> followers = new HashMap<>();
   private final Map<Lane, Set<RaftMessage>> sends = new HashMap<>();
-  private final Map<Integer, CompletableFuture<KvResult>> proposals = new HashMap<>();
+  private final Map<Integer, PendingProposal> proposals = new HashMap<>();
   private Role role = Role.FOLLOWER;
   private long term;
   private NodeId votedFor;
   private int commitIndex;
   private int lastApplied;
+  private long proposalCommitCount;
+  private long proposalCommitNanos;
+  private long commitExecutionCount;
+  private long commitExecutionNanos;
   private Apply applying;
   private long walSequence;
   private SnapshotRequest snapshotRequest;
@@ -209,6 +235,34 @@ public final class RaftNode {
       PeerTransport<RaftMessage> transport,
       RaftSnapshot.Restored recovery,
       int capacity) {
+    this(
+        id,
+        members,
+        eventLoop,
+        execution,
+        timers,
+        random,
+        timing,
+        store,
+        transport,
+        recovery,
+        capacity,
+        System::nanoTime);
+  }
+
+  public RaftNode(
+      NodeId id,
+      List<NodeId> members,
+      Executor eventLoop,
+      Executor execution,
+      TimerScheduler timers,
+      RandomGenerator random,
+      Timing timing,
+      DurableStore<RaftRecord> store,
+      PeerTransport<RaftMessage> transport,
+      RaftSnapshot.Restored recovery,
+      int capacity,
+      MonotonicClock clock) {
     this.id = Objects.requireNonNull(id);
     List<NodeId> membership = List.copyOf(members);
     if (!membership.contains(id)
@@ -219,6 +273,7 @@ public final class RaftNode {
     this.peers = membership.stream().filter(peer -> !peer.equals(id)).toList();
     this.majority = membership.size() / 2 + 1;
     this.timers = Objects.requireNonNull(timers);
+    this.clock = Objects.requireNonNull(clock);
     this.random = Objects.requireNonNull(random);
     this.timing = Objects.requireNonNull(timing);
     Objects.requireNonNull(execution);
@@ -383,7 +438,17 @@ public final class RaftNode {
           || last.committed() != commitIndex
           || last.applied() != lastApplied
           || last.lastIndex() != log.size()) {
-        progress = new Progress(term, leaderHint, commitIndex, lastApplied, log.size());
+        progress =
+            new Progress(
+                term,
+                leaderHint,
+                commitIndex,
+                lastApplied,
+                log.size(),
+                proposalCommitCount,
+                proposalCommitNanos,
+                commitExecutionCount,
+                commitExecutionNanos);
       }
     } catch (RuntimeException cause) {
       if (timer != null) {
@@ -424,7 +489,7 @@ public final class RaftNode {
               .completeExceptionally(new LeadershipException("Local node is not leader", false));
         } else {
           int index = Math.incrementExact(log.size());
-          proposals.put(index, proposal.reply());
+          proposals.put(index, new PendingProposal(proposal.reply(), clock.nanoTime()));
           appendLocally(index, new Entry(term, proposal.command()), emit);
         }
       }
@@ -463,12 +528,14 @@ public final class RaftNode {
       applying = null;
       lastApplied = apply.index();
       var result = (Applied) event.result();
-      var reply = proposals.remove(lastApplied);
-      if (reply != null) {
+      var proposal = proposals.remove(lastApplied);
+      if (proposal != null) {
+        commitExecutionCount++;
+        commitExecutionNanos += clock.nanoTime() - proposal.committed;
         if (result.invalid() == null) {
-          reply.complete(result.result());
+          proposal.reply.complete(result.result());
         } else {
-          reply.completeExceptionally(result.invalid());
+          proposal.reply.completeExceptionally(result.invalid());
         }
       }
       applyCommitted(emit);
@@ -622,8 +689,8 @@ public final class RaftNode {
     leaderHint = null;
     followers.clear();
     votes.clear();
-    for (var reply : proposals.values()) {
-      reply.completeExceptionally(
+    for (var proposal : proposals.values()) {
+      proposal.reply.completeExceptionally(
           new LeadershipException("Raft leadership lost, outcome unknown", true));
     }
     proposals.clear();
@@ -717,6 +784,15 @@ public final class RaftNode {
     replicated.sort(null);
     int index = replicated.get(replicated.size() - majority);
     if (index > commitIndex && termAt(index) == term) {
+      long now = clock.nanoTime();
+      for (int position = commitIndex + 1; position <= index; position++) {
+        var proposal = proposals.get(position);
+        if (proposal != null) {
+          proposal.committed = now;
+          proposalCommitCount++;
+          proposalCommitNanos += now - proposal.proposed;
+        }
+      }
       commitIndex = index;
       applyCommitted(emit);
     }

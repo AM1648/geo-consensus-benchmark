@@ -25,7 +25,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Item | Status and resolution |
 |---|---|
 | Network data | Seven IPv4 Atlas anchors and T1–T4 assignment recorded for the 2026-11-08 through 2026-12-08 UTC window. The versioned manifest records both directions, sample counts, source URLs and raw hashes. Netem and production host validation remain open. |
-| Physical host | Hardware not provided; derive fixed limits and headroom from inspection/pilot. |
+| Physical host | The available LXC workspace has 3 CPU cores, 6 GiB RAM and an 8.6 GiB free ZFS workspace at inspection. It ran three-replica smoke tests. The T1 pilot profile is over its CPU, memory and disk envelope. Production qualification requires the physical benchmark host. |
 | EPaxos* | Optimized non-thrifty form and concrete f/e proposed; verify complete recovery transition map and crash-recovery adaptations. |
 | SwiftPaxos | C2 verified; nearest-peer quorum and proxy execution completion are explicit project policies; audit against all recovery branches. |
 | WPaxos | Variable-zone local-majority quorum proof derived; validate source compatibility and implementation. Adaptive window/threshold/cooldown and balanced ownership genesis procedure require freeze. |

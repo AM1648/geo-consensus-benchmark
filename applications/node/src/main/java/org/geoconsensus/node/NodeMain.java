@@ -216,6 +216,10 @@ public final class NodeMain {
                   .addKeyValue("commit", progress.committed())
                   .addKeyValue("applied", progress.applied())
                   .addKeyValue("lastIndex", progress.lastIndex())
+                  .addKeyValue("proposalCommitCount", progress.proposalCommitCount())
+                  .addKeyValue("proposalCommitNanos", progress.proposalCommitNanos())
+                  .addKeyValue("commitExecutionCount", progress.commitExecutionCount())
+                  .addKeyValue("commitExecutionNanos", progress.commitExecutionNanos())
                   .addKeyValue("wanBytes", framedBytes.get(MessageMetric.Path.PEER_WAN).sum())
                   .addKeyValue(
                       "intraBytes", framedBytes.get(MessageMetric.Path.PEER_INTRA_REGION).sum())

@@ -54,8 +54,9 @@ def profile(raw):
 
 
 class Plan:
-    def __init__(self, path):
+    def __init__(self, path, overrides=None):
         self.config = json.loads(path.read_text())
+        self.config.update(overrides or {})
         self.network_path = (path.parent / self.config.get("networkManifest", str(NETWORK))).resolve()
         manifest = json.loads(self.network_path.read_text()) if self.network_path.exists() else {}
         topology = self.config["topology"]
@@ -101,6 +102,21 @@ class Plan:
         else:
             self.timeline = ({"warmup": 10, "measureEnd": 70} if self.kind == "none"
                              else {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120})
+        self.closed_loop = self.config.get("closedLoopConcurrency", 0) if self.smoke else 0
+        if not 0 <= self.closed_loop <= self.config["clientLimits"]["outstanding"]:
+            raise ValueError("Invalid closed-loop smoke concurrency")
+        if "calibration" in self.config:
+            calibration = self.config["calibration"]
+            phase = calibration["phase"]
+            if self.smoke or self.kind != "none":
+                raise ValueError("Use a production topology without an injected fault for calibration")
+            if phase in ("closed-loop-sweep", "closed-loop-confirmation"):
+                self.closed_loop = calibration["concurrency"]
+                if self.closed_loop not in (8, 16, 32, 64, 128, 256, 512, 1024):
+                    raise ValueError("Invalid closed-loop calibration concurrency")
+            elif phase != "open-loop-validation":
+                raise ValueError(f"Invalid calibration stage: {phase}")
+            self.timeline = {"warmup": 10, "measureEnd": 40 if phase == "closed-loop-sweep" else 70}
         if not 0 <= self.timeline["warmup"] < self.timeline["measureEnd"]:
             raise ValueError("Invalid warmup or measurement end")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
@@ -156,7 +172,8 @@ def render(plan, directory, epoch_ms=0):
         json_write(local / "client.json", {"runId": directory.parent.name, "region": region, "incarnation": 0,
                    "outputDirectory": "/results", "startEpochMillis": epoch_ms,
                    "durationMs": round(plan.timeline["measureEnd"] * 1000), "workload": plan.config["workload"],
-                   "limits": plan.config["clientLimits"], "members": plan.members})
+                   "limits": plan.config["clientLimits"], "members": plan.members,
+                   "closedLoopConcurrency": plan.closed_loop})
         service = service_limits(plan.client_resources)
         service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
         service.update(image=plan.image, entrypoint=["/opt/geo/client/bin/client", "/config/client.json"],
@@ -195,8 +212,15 @@ def host_evidence(plan, root):
     cap = Path("/sys/fs/cgroup/memory.max")
     if cap.exists() and cap.read_text().strip() != "max":
         memory = min(memory, int(cap.read_text()) // (1024 * 1024))
-    resources = {"cpus": len(os.sched_getaffinity(0)), "memoryMiB": memory,
-                 "freeDiskBytes": os.statvfs(root).f_bavail * os.statvfs(root).f_frsize}
+    cpu = len(os.sched_getaffinity(0))
+    quota = Path("/sys/fs/cgroup/cpu.max")
+    if quota.exists():
+        allowance, period = quota.read_text().split()
+        if allowance != "max":
+            cpu = min(cpu, int(allowance) / int(period))
+    resources = {"cpus": cpu, "memoryMiB": memory,
+                 "freeDiskBytes": os.statvfs(root).f_bavail * os.statvfs(root).f_frsize,
+                 "vmstatBefore": capture("vmstat", "-s"), "lscpu": capture("lscpu", "-J")}
     v = command("systemd-detect-virt", check=False).stdout.strip()
     needed_cpu = (len(plan.members) * plan.node_resources["cpu"]
                   + len(plan.regions) * plan.client_resources["cpu"])
@@ -296,9 +320,17 @@ def qdiscs(compose, plan, members):
         raw = compose.node(member, "tc", "-s", "-j", "qdisc", "show", "dev", "eth0").stdout
         stats = json.loads(raw)
         filters = json.loads(compose.node(member, "tc", "-j", "filter", "show", "dev", "eth0").stdout)
+        expected = {(f"1:{peer['id'] + 10}", int(ipaddress.IPv4Address(peer["host"])))
+                    for peer in plan.members if peer != member}
+        routes = set()
+        for rule in filters:
+            options = rule.get("options", {})
+            match = options.get("match", {})
+            if ("flowid" in options and match.get("mask") == "ffffffff" and match.get("off") == 16):
+                routes.add((options["flowid"], int(match["value"], 16)))
         if (sum(q["kind"] == "netem" for q in stats) != len(plan.members) - 1
                 or sum(q["kind"] == "pfifo" for q in stats) != len(plan.members) - 1
-                or sum("flowid" in f.get("options", {}) for f in filters) != len(plan.members) - 1):
+                or routes != expected or any(f.get("pref") == 1 for f in filters)):
             raise RuntimeError(f"Node {member['id']} qdisc or destination filter mismatch")
         evidence[str(member["id"])] = {"qdiscs": stats, "filters": filters,
              "seedSupported": compose.node(member, "cat", "/run/geo/netem-seed-supported").stdout.strip() == "1"}
@@ -490,8 +522,11 @@ def run_suite(path, results, resume=False):
     maximum = plan["maxInfrastructureAttempts"]
     if type(maximum) is not int or maximum < 1:
         raise ValueError("Suite requires an explicit positive infrastructure attempt budget")
-    for config in plan["runs"]:
-        run_plan = Plan((path.parent / config).resolve())
+    for entry in plan["runs"]:
+        if isinstance(entry, str):
+            entry = {"config": entry}
+        run_plan = Plan((path.parent / entry["config"]).resolve(),
+                        {key: value for key, value in entry.items() if key != "config"})
         run_id, _ = identify(run_plan)
         base = results.resolve() / "runs" / run_id
         attempts = sorted(base.glob("attempt-*/status.json"))
@@ -515,25 +550,54 @@ def run_suite(path, results, resume=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("validate", "run", "run-suite", "resume"):
+    for name in ("validate", "inspect-host", "run", "run-suite", "resume", "calibrate"):
         sub = commands.add_parser(name)
         sub.add_argument("config", type=Path)
         sub.add_argument("--results", type=Path, default=ROOT / "results")
+        if name == "calibrate":
+            sub.add_argument("--policy", type=Path, required=True)
     for name in ("check", "report"):
-        commands.add_parser(name).add_argument("attempt", type=Path)
+        sub = commands.add_parser(name)
+        sub.add_argument("attempt", type=Path)
+        if name == "report":
+            sub.add_argument("--parquet", action="store_true")
     args = parser.parse_args()
     if args.action == "check":
         result = check_run(args.attempt)
+        status_path = args.attempt / "status.json"
+        status = json.loads(status_path.read_text())
+        status["correctness"] = result["status"]
+        if result["status"] == "FAIL":
+            status["status"] = "PROTOCOL_FAILED"
+            effective = json.loads((args.attempt / "config.json").read_text())
+            quarantine = args.attempt.resolve().parents[2] / "raft-quarantine"
+            quarantine.mkdir(exist_ok=True)
+            json_write(quarantine / (effective["image"]["id"].removeprefix("sha256:") + ".json"),
+                       {"image": effective["image"], "attempt": str(args.attempt)})
+        json_write(status_path, status)
         print(json.dumps(result, indent=2))
         if result["status"] != "PASS":
             raise SystemExit(1)
     elif args.action == "report":
         print(json.dumps(write_report(args.attempt), indent=2))
+        if args.parquet:
+            from orchestrator.report import write_parquet
+            write_parquet(args.attempt)
     elif args.action in ("run-suite", "resume"):
         run_suite(args.config, args.results, args.action == "resume")
+    elif args.action == "calibrate":
+        from orchestrator.calibration import calibrate
+        print(calibrate(args.config, args.policy, args.results, run, Plan, json_write))
     elif args.action == "validate":
         plan = Plan(args.config)
         print(json.dumps(plan.effective(plan.image), indent=2))
+    elif args.action == "inspect-host":
+        plan = Plan(args.config)
+        args.results.mkdir(parents=True, exist_ok=True)
+        evidence = host_evidence(plan, args.results)
+        print(json.dumps(evidence, indent=2))
+        if not plan.smoke and evidence["physicalQualificationBlockers"]:
+            raise SystemExit(1)
     else:
         print(run(Plan(args.config), args.results))
 

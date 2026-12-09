@@ -183,6 +183,42 @@ class OpenLoopClientTest {
   }
 
   @Test
+  void closedLoopReplacesFinishedOperationsWithoutPoissonArrivals() {
+    var settings =
+        settings(WEST, 0, MILLISECONDS.toNanos(25), Locality.GLOBAL, Distribution.UNIFORM);
+    var fixture = new Fixture(settings);
+    var closedLoop =
+        new RegionalClient(
+            fixture.scheduler,
+            fixture.scheduler,
+            new WorkloadPlan(settings),
+            (proxy, command, timeout) -> {
+              var reply = new CompletableFuture<KvResult>();
+              fixture.scheduler.schedule(
+                  MILLISECONDS.toNanos(5), () -> reply.complete(success(command)));
+              return reply;
+            },
+            node -> true,
+            fixture.events::add,
+            4,
+            0,
+            settings.durationNanos(),
+            3);
+    var finished = closedLoop.start().toCompletableFuture();
+    fixture.runTo(26);
+    assertThat(finished).isCompleted();
+    assertThat(fixture.operations()).hasSize(15).allMatch(op -> op.outcome() == Outcome.SUCCESS);
+    assertThat(fixture.attempts())
+        .extracting(Attempt::sentNanos)
+        .containsExactlyElementsOf(
+            java.util.stream.LongStream.of(0, 5, 10, 15, 20)
+                .boxed()
+                .flatMap(ms -> java.util.stream.Stream.of(ms, ms, ms))
+                .map(MILLISECONDS::toNanos)
+                .toList());
+  }
+
+  @Test
   void usesReproducibleRegionalPoolsAndDistinctValueIdentities() {
     var west = settings(WEST, 0, SECONDS.toNanos(18), Locality.LOCAL_80, Distribution.ZIPF);
     var westPlan = collect(west);
@@ -256,7 +292,8 @@ class OpenLoopClientTest {
         new Workload(21, 3000, 50, distribution, locality),
         8,
         4096,
-        new GrpcLimits(8, 65536));
+        new GrpcLimits(8, 65536),
+        0);
   }
 
   private static final class Fixture {
@@ -269,11 +306,11 @@ class OpenLoopClientTest {
     }
 
     CompletableFuture<Void> start(
-        OpenLoopClient.Send send,
+        RegionalClient.Send send,
         java.util.function.Predicate<NodeId> ready,
         int capacity,
         long epoch) {
-      return new OpenLoopClient(
+      return new RegionalClient(
               scheduler,
               scheduler,
               new WorkloadPlan(settings),

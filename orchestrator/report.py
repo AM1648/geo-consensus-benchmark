@@ -93,7 +93,8 @@ def traffic(directory, start, stop, successes):
     result = Counter()
     coverage = []
     fields = ("wanBytes", "intraBytes", "clientBytes", "wanMessages", "intraMessages", "clientMessages",
-              "unsent", "walSyncs", "walSyncNanos", "walBytes")
+              "unsent", "walSyncs", "walSyncNanos", "walBytes", "proposalCommitCount",
+              "proposalCommitNanos", "commitExecutionCount", "commitExecutionNanos")
     for (node, incarnation), samples in groups.items():
         covered = sorted((s for s in samples if start <= s["mono"] - epoch < stop),
                          key=lambda s: s["mono"])
@@ -103,7 +104,7 @@ def traffic(directory, start, stop, successes):
         coverage.append({"node": node, "incarnation": incarnation, "startNs": first["mono"] - epoch,
                          "endNs": last["mono"] - epoch})
         for field in fields:
-            result[field] += max(0, last[field] - first[field])
+            result[field] += max(0, last.get(field, 0) - first.get(field, 0))
     return {"clientRequestBytes": client_bytes, "clientRequests": client_messages,
             "sampledNodeCounters": dict(result), "sampleCoverage": coverage,
             "sampledPeerBytesPerSuccess": ((result["wanBytes"] + result["intraBytes"]) / successes
@@ -156,3 +157,33 @@ def write_report(directory):
         temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
         temporary.replace(target)
     return result
+
+
+def write_parquet(directory):
+    """Export mergeable 1-second buckets and per-run arrival cohorts with explicit types."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    summary, buckets = summarize(directory)
+    schema_metadata = {b"schema_version": b"1", b"latency_histogram_unit": b"microseconds",
+                       b"run_id": directory.parent.name.encode(),
+                       b"attempt_id": directory.name.encode()}
+    i64 = pa.int64()
+    counts = pa.map_(pa.string(), i64)
+    series = pa.schema([("region", pa.string()), ("operation", pa.string()), ("second", i64),
+                        ("offered", i64), ("successesFromCohort", i64), ("completions", i64),
+                        ("retries", i64), ("failures", counts),
+                        ("latencyHistogramUs", pa.map_(i64, i64))], metadata=schema_metadata)
+    cohorts = pa.schema([("region", pa.string()), ("operation", pa.string()), ("offered", i64),
+                         ("offeredPerSecond", pa.float64()), ("successes", i64),
+                         ("arrivalGoodputPerSecond", pa.float64()),
+                         ("completionThroughputPerSecond", pa.float64()), ("outcomes", counts),
+                         ("retryAttempts", i64), ("schedulerP99LagNs", i64),
+                         ("latency", pa.struct([("p50Ns", i64), ("p95Ns", i64), ("p99Ns", i64)]))],
+                        metadata=schema_metadata)
+    for name, rows, schema in (("metrics.parquet", buckets, series),
+                               ("cohorts.parquet", summary["cohorts"], cohorts)):
+        target = directory / name
+        temporary = target.with_suffix(".tmp")
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), temporary, compression="zstd")
+        temporary.replace(target)

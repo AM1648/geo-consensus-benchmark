@@ -21,3 +21,4 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: ./gradlew --no-daemon build
+      - run: python3 -m unittest discover -s orchestrator -p 'test_*.py'

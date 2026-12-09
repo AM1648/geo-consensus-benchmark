@@ -1,0 +1,26 @@
+{
+  "maxInfrastructureAttempts": 3,
+  "runs": [
+    "raft-smoke.json",
+    {
+      "config": "raft-smoke.json",
+      "fault": {"kind": "node-crash", "node": 1},
+      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 26}
+    },
+    {
+      "config": "raft-smoke.json",
+      "fault": {"kind": "region-crash", "region": "western-europe"},
+      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 26}
+    },
+    {
+      "config": "raft-smoke.json",
+      "fault": {"kind": "region-partition", "region": "east-asia"},
+      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 26}
+    },
+    {
+      "config": "raft-smoke.json",
+      "fault": {"kind": "leader-crash"},
+      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 26}
+    }
+  ]
+}

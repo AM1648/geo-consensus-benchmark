@@ -1,0 +1,30 @@
+import unittest
+
+from orchestrator.calibration import CONCURRENCY, criteria, sweep, validate_rates
+
+
+class CalibrationTests(unittest.TestCase):
+    def test_sweep_requires_two_consecutive_small_improvements(self):
+        measurements = iter([100, 125, 128, 129])
+        limit, plateau, samples = sweep(lambda c: next(measurements))
+        self.assertEqual(limit, 64)
+        self.assertTrue(plateau)
+        self.assertEqual(len(samples), 4)
+
+    def test_incomplete_saturation_produces_a_lower_bound(self):
+        limit, plateau, samples = sweep(lambda concurrency: concurrency)
+        self.assertEqual(limit, CONCURRENCY[-1])
+        self.assertFalse(plateau)
+        self.assertEqual(len(samples), len(CONCURRENCY))
+
+    def test_open_loop_records_failure_and_validated_lower_bound(self):
+        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
+        best, upper, observations = validate_rates(100, policy, lambda rate: rate <= 92)
+        self.assertEqual((best, upper), (90, 100))
+        self.assertEqual([x["offeredRate"] for x in observations], [100, 90])
+
+    def test_any_client_capacity_rejection_fails(self):
+        summary = {"cohorts": [{"operation": "all", "region": "all", "offered": 1000, "successes": 999,
+                                "arrivalGoodputPerSecond": 100, "outcomes": {"CLIENT_CAPACITY": 1},
+                                "schedulerP99LagNs": 100}]}
+        self.assertFalse(criteria(summary, 100, 0, 0)["pass"])

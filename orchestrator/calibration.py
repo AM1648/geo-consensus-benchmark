@@ -1,0 +1,138 @@
+"""Run the specified closed-loop sweep and validate an open-loop offered rate."""
+import csv
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import statistics
+
+
+CONCURRENCY = (8, 16, 32, 64, 128, 256, 512, 1024)
+
+
+def backlog_growth(attempt, timeline):
+    begin, end = timeline["warmup"], timeline["measureEnd"]
+    grid = list(range(math.ceil(begin), math.ceil(end)))
+    if len(grid) < 2:
+        return 0
+    events = []
+    for path in attempt.glob("client-*/results/region-*-client-*/operations.csv"):
+        with path.open(newline="") as stream:
+            for row in csv.DictReader(stream):
+                if row["first_send_ns"]:
+                    events.append((int(row["first_send_ns"]), 1))
+                    events.append((int(row["terminal_ns"]), -1))
+    events.sort()
+    count = cursor = 0
+    samples = []
+    for second in grid:
+        while cursor < len(events) and events[cursor][0] <= second * 1_000_000_000:
+            count += events[cursor][1]
+            cursor += 1
+        samples.append(count)
+    return statistics.linear_regression(grid, samples).slope
+
+
+def criteria(summary, offered_rate, growth, growth_limit):
+    population = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
+    details = {"successRate": population["successes"] / population["offered"],
+               "arrivalGoodputPerSecond": population["arrivalGoodputPerSecond"],
+               "clientCapacityRejects": population["outcomes"].get("CLIENT_CAPACITY", 0),
+               "schedulerP99LagNs": population["schedulerP99LagNs"], "outstandingSlopePerSecond": growth}
+    details["pass"] = (details["successRate"] >= .99 and details["arrivalGoodputPerSecond"] >= .99 * offered_rate
+                       and details["clientCapacityRejects"] == 0 and details["schedulerP99LagNs"] <= 5_000_000
+                       and growth <= growth_limit)
+    return details
+
+
+def sweep(measure):
+    below = 0
+    last = None
+    samples = []
+    for concurrency in CONCURRENCY:
+        rate = measure(concurrency)
+        samples.append({"concurrencyPerRegion": concurrency, "completionThroughputPerSecond": rate})
+        below = below + 1 if last and (rate / last - 1) < .05 else 0
+        if below == 2:
+            return concurrency, True, samples
+        last = rate
+    return CONCURRENCY[-1], False, samples
+
+
+def validate_rates(start, policy, measure):
+    best = None
+    fails = []
+    observations = []
+    rate = min(policy["maximumRate"], math.floor(start))
+    for _ in range(policy["maxOpenTrials"]):
+        if rate < policy["minimumRate"]:
+            break
+        passed = measure(rate)
+        observations.append({"offeredRate": rate, "pass": passed})
+        if passed:
+            best = rate
+            higher = min(policy["maximumRate"], max(rate + 1, math.ceil(rate * policy["growthFactor"])))
+            if higher == rate or any(failed <= higher for failed in fails):
+                break
+            rate = higher
+        else:
+            fails.append(rate)
+            if best is not None:
+                break
+            rate = min(rate - 1, math.floor(.9 * rate))
+    upper = min((rate for rate in fails if best is None or rate > best), default=None)
+    return best, upper, observations
+
+
+def calibrate(config_path, policy_path, results, run, plan_type, json_write):
+    base = plan_type(config_path)
+    policy = json.loads(policy_path.read_text())
+    required = {"minimumRate", "maximumRate", "maxOpenTrials", "growthFactor", "maxBacklogGrowthPerSecond"}
+    if (set(policy) != required or not 1 <= policy["minimumRate"] <= policy["maximumRate"]
+            or type(policy["maxOpenTrials"]) is not int or policy["maxOpenTrials"] < 1
+            or not math.isfinite(policy["growthFactor"]) or policy["growthFactor"] <= 1
+            or not math.isfinite(policy["maxBacklogGrowthPerSecond"]) or policy["maxBacklogGrowthPerSecond"] < 0):
+        raise ValueError(f"Supply a valid pilot policy with {sorted(required)}")
+    if base.kind != "none" or base.smoke:
+        raise ValueError("Calibration requires a qualified production topology without an injected fault")
+    if base.config["clientLimits"]["outstanding"] < CONCURRENCY[-1]:
+        raise ValueError("Use one fixed client outstanding cap covering the complete closed-loop sweep")
+    root = results.resolve() / "calibration"
+    root.mkdir(parents=True, exist_ok=True)
+    artifact = root / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    artifact.mkdir()
+    json_write(artifact / "policy.json", policy)
+    rows = []
+
+    def step(stage, concurrency=None, rate=None):
+        config = dict(base.config, networkManifest=str(base.network_path), checkHistory=False)
+        config["calibration"] = {"phase": stage, "stepIndex": len(rows)}
+        if concurrency:
+            config["calibration"]["concurrency"] = concurrency
+        if rate:
+            config["workload"] = dict(config["workload"], globalRate=rate)
+        path = artifact / f"step-{len(rows):02d}.json"
+        json_write(path, config)
+        plan = plan_type(path)
+        attempt = run(plan, results)
+        summary = json.loads((attempt / "summary.json").read_text())
+        stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
+        entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,
+                 "offeredRate": rate, "measurement": stats}
+        if rate:
+            entry["validation"] = criteria(summary, rate, backlog_growth(attempt, plan.timeline),
+                                           policy["maxBacklogGrowthPerSecond"])
+        rows.append(entry)
+        json_write(artifact / "measurements.json", rows)
+        return entry
+
+    concurrency, plateau, sampled = sweep(
+        lambda c: step("closed-loop-sweep", c)["measurement"]["completionThroughputPerSecond"])
+    confirmation = step("closed-loop-confirmation", concurrency)
+    initial = confirmation["measurement"]["completionThroughputPerSecond"]
+    best, upper, observed = validate_rates(initial, policy,
+                                          lambda rate: step("open-loop-validation", rate=rate)["validation"]["pass"])
+    json_write(artifact / "capacity.json", {"status": "VALIDATED" if best is not None else "BLOCKED",
+               "sustainableOfferedRate": best, "failedUpperBound": upper, "observedPlateau": plateau,
+               "closedLoopIsLowerBound": not plateau, "sweep": sampled, "openValidation": observed})
+    return artifact

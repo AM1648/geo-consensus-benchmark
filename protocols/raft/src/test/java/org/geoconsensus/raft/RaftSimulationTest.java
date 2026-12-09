@@ -218,6 +218,11 @@ class RaftSimulationTest {
     assertThat(result).isCompletedWithValue(KvResult.Put.OK);
     assertThat(cluster.machine(1).appliedRequestCount()).isOne();
     cluster.runTo(300);
+    var timing = cluster.node(1).progress();
+    assertThat(timing.proposalCommitCount()).isOne();
+    assertThat(timing.commitExecutionCount()).isOne();
+    assertThat(timing.proposalCommitNanos()).isPositive();
+    assertThat(timing.commitExecutionNanos()).isPositive();
     assertThat(cluster.hashes()).hasSize(1);
   }
 
@@ -645,7 +650,8 @@ class RaftSimulationTest {
               replica.store,
               replica.endpoint,
               restored,
-              64);
+              64,
+              time);
       replica.node.start();
     }
 

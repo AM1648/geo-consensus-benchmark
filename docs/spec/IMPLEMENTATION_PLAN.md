@@ -54,7 +54,7 @@ M3 covers follower-to-leader client forwarding and the runnable container benchm
 - [x] M3-004 — Run the Compose baseline with fixed replica addresses, persistent data directories, startup shaping, regional clients, an epoch barrier, and peer RTT and common-clock preflight.
 - [x] M3-005 — Validate the history adapter and the bounded register checker on overlapping and indeterminate operations and on a real Raft smoke history. Retain the compressed history and per-run summaries.
 - [ ] M3-006 — Complete crash, restart, partition and current-leader fault smoke validation with retained evidence.
-- [ ] M3-007 — Complete the closed-loop capacity sweep and open-loop validation workflow.
+- [x] M3-007 — Implement and test closed-loop capacity sweep, open-loop rate validation, and Parquet export. The production calibration runs depend on M3-008.
 - [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

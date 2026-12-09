@@ -42,4 +42,10 @@ WAN-004 [F/P] Comprehensive validation once per frozen network configuration usi
 
 TIME-001 [F/P] Topology-aware deterministic timer derivation, common policies for comparable mechanisms, seeded random election jitter, protocol-specific constraints from papers. Freeze values and formulas before primary runs; no tuning per measured winner. Candidate starting rule: D=max configured RTT plus conservative jitter margin, heartbeat at bounded fraction of D, election timeout multiple of D, recovery/retransmission timeout sufficient for required rounds and storage. Pilot must check stable no-fault elections and actual progress; no fixed 150–300 ms WAN timeout. Exact formulas, storage margin, transfer cooldown and retransmission backoff remain gates. Use monotonic time; same host clock origin for cross-process timestamps must be verified, not assumed from Java nanoTime semantics.
 
+The Raft runner derives candidate smoke and pilot timers from the maximum configured RTT plus four
+RTT standard deviations, with a 60 ms floor. Heartbeat is half that budget, election jitter spans
+five to nine budgets, and peer RPC timeout is two budgets plus 100 ms. These values require pilot
+validation on the benchmark host. The Compose smoke runner brackets two JVM clocks against host
+monotonic samples. It releases a shared start epoch after every client has initialized.
+
 ORCH-001 [F] Python CLI: validate, calibrate, run, run-suite, resume, check, report. Lifecycle: validate configs/quorums; create directories/network; start nodes with shaping; verify preflight and genesis/leadership readiness; start clients at shared epoch; warmup; measurement and faults; stop new arrivals; drain; collect artifacts; configured correctness check; cleanup. Immutable run/attempt IDs; resumable plan, atomic status transitions and artifact writes. Infrastructure failures retried by explicit attempt policy, retained as evidence. Protocol safety failure quarantines protocol, does not get discarded or rerun into a pass. Log collection outside measurement where possible, record overhead.

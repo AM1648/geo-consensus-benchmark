@@ -29,7 +29,8 @@ record ClientSettings(
     Workload workload,
     int maxOutstanding,
     int journalCapacity,
-    GrpcLimits grpc) {
+    GrpcLimits grpc,
+    int closedLoopConcurrency) {
 
   record Workload(
       long seed, double globalRate, int readPercent, Distribution distribution, Locality locality) {
@@ -69,7 +70,9 @@ record ClientSettings(
         || startEpochMillis < 0
         || durationNanos <= 0
         || maxOutstanding <= 0
-        || journalCapacity <= 0) {
+        || journalCapacity <= 0
+        || closedLoopConcurrency < 0
+        || closedLoopConcurrency > maxOutstanding) {
       throw new IllegalArgumentException("Invalid incarnation, schedule, or capacity");
     }
     if (grpc.messageBytes() < 2048) {
@@ -89,6 +92,7 @@ record ClientSettings(
           fields(
               loader.loadFromReader(reader),
               "client configuration",
+              Set.of("closedLoopConcurrency"),
               "runId",
               "region",
               "incarnation",
@@ -142,14 +146,24 @@ record ClientSettings(
             Locality.valueOf(string(workload, "locality"))),
         outstanding,
         integer(limits, "journalRows"),
-        new GrpcLimits(outstanding, integer(limits, "messageBytes")));
+        new GrpcLimits(outstanding, integer(limits, "messageBytes")),
+        config.containsKey("closedLoopConcurrency") ? integer(config, "closedLoopConcurrency") : 0);
   }
 
   private static Map<?, ?> fields(Object value, String label, String... names) {
-    if (!(value instanceof Map<?, ?> map) || !map.keySet().equals(Set.of(names))) {
-      throw new IllegalArgumentException(label + " requires fields " + List.of(names));
+    return fields(value, label, Set.of(), names);
+  }
+
+  private static Map<?, ?> fields(
+      Object value, String label, Set<String> optional, String... names) {
+    if (value instanceof Map<?, ?> map) {
+      var required = new java.util.HashSet<>(map.keySet());
+      required.removeAll(optional);
+      if (required.equals(Set.of(names))) {
+        return map;
+      }
     }
-    return map;
+    throw new IllegalArgumentException(label + " requires fields " + List.of(names));
   }
 
   private static String string(Map<?, ?> map, String field) {

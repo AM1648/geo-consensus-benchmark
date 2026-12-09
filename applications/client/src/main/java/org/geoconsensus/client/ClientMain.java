@@ -69,13 +69,13 @@ public final class ClientMain {
         throw new IllegalArgumentException("Configured start epoch has already passed");
       }
       long lead = Math.multiplyExact(start - wall, MILLISECONDS.toNanos(1));
-      Math.addExact(lead, Math.addExact(settings.durationNanos(), OpenLoopClient.MAX_DRAIN));
+      Math.addExact(lead, Math.addExact(settings.durationNanos(), RegionalClient.MAX_DRAIN));
       long epoch = sample + lead;
       writeMetadata(artifacts, settings, start, wall, sample, epoch);
 
       epochReference.set(epoch);
       var run =
-          new OpenLoopClient(
+          new RegionalClient(
               System::nanoTime,
               (delay, callback) -> {
                 var timer = executor.schedule(callback, delay, NANOSECONDS);
@@ -87,7 +87,8 @@ public final class ClientMain {
               journal::record,
               settings.maxOutstanding(),
               epoch,
-              settings.durationNanos());
+              settings.durationNanos(),
+              settings.closedLoopConcurrency());
       CompletableFuture.anyOf(run.start().toCompletableFuture(), journal.failure()).get();
     }
     System.out.println("client_complete output=" + artifacts);
