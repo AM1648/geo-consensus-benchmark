@@ -24,7 +24,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 
 | Item | Status and resolution |
 |---|---|
-| Network data | Not downloaded; freeze seven-region anchors, 30-day window, RTT matrix, raw samples/provenance and topology mapping. |
+| Network data | Seven IPv4 Atlas anchors and T1–T4 assignment recorded for the 2026-11-08 through 2026-12-08 UTC window. The versioned manifest records both directions, sample counts, source URLs and raw hashes. Netem and production host validation remain open. |
 | Physical host | Hardware not provided; derive fixed limits and headroom from inspection/pilot. |
 | EPaxos* | Optimized non-thrifty form and concrete f/e proposed; verify complete recovery transition map and crash-recovery adaptations. |
 | SwiftPaxos | C2 verified; nearest-peer quorum and proxy execution completion are explicit project policies; audit against all recovery branches. |

@@ -1,0 +1,721 @@
+{
+  "schemaVersion": 1,
+  "addressFamily": 4,
+  "startUtc": "2026-11-08T00:00:00Z",
+  "stopUtc": "2026-12-08T00:00:00Z",
+  "minimumRepliesPerDirection": 1000,
+  "selection": "Long-running IPv4 mesh anchors in the seven approved candidate regions.",
+  "aggregation": "Pooled packet samples equally weighted. Missing records excluded, explicit timeouts count as loss; no RTT trimming. Population RTT standard deviation.",
+  "anchors": {
+    "us-east": {
+      "anchor": 1838,
+      "probe": 6585,
+      "measurement": 22453852,
+      "city": "Ashburn",
+      "ipv4": "192.73.253.2",
+      "fqdn": "us-abn-as36236.anchors.atlas.ripe.net",
+      "intervalSeconds": 240,
+      "resultsUrl": "https://atlas.ripe.net/api/v2/measurements/22453852/results/?start=1794096000&stop=1796688000&probe_ids=7043%2C6969%2C6425%2C7166%2C7326%2C6410",
+      "rawFile": "us-east.json.gz",
+      "rawJsonSha256": "dcf2088c09bc41f86be3ceaa5ac0ec037fdfe25168c93e1fa3bbe23f7492ad8b"
+    },
+    "us-west": {
+      "anchor": 2904,
+      "probe": 7043,
+      "measurement": 33009405,
+      "city": "Seattle",
+      "ipv4": "205.201.63.22",
+      "fqdn": "us-sea-as395823.anchors.atlas.ripe.net",
+      "intervalSeconds": 240,
+      "resultsUrl": "https://atlas.ripe.net/api/v2/measurements/33009405/results/?start=1794096000&stop=1796688000&probe_ids=6585%2C6969%2C6425%2C7166%2C7326%2C6410",
+      "rawFile": "us-west.json.gz",
+      "rawJsonSha256": "e100203cc62bb5d061b8adc2e6cd7ef209ada9bbf76cfad3acc67e961fcafc22"
+    },
+    "western-europe": {
+      "anchor": 2737,
+      "probe": 6969,
+      "measurement": 29560020,
+      "city": "Amsterdam",
+      "ipv4": "188.166.44.91",
+      "fqdn": "nl-ams-as14061.anchors.atlas.ripe.net",
+      "intervalSeconds": 240,
+      "resultsUrl": "https://atlas.ripe.net/api/v2/measurements/29560020/results/?start=1794096000&stop=1796688000&probe_ids=6585%2C7043%2C6425%2C7166%2C7326%2C6410",
+      "rawFile": "western-europe.json.gz",
+      "rawJsonSha256": "9ea3d2dede483291a6b1d8eb2b5ee34713a2b397fc2e91ce160c6d1d9c7e0951"
+    },
+    "east-asia": {
+      "anchor": 1475,
+      "probe": 6425,
+      "measurement": 88535118,
+      "city": "Tokyo",
+      "ipv4": "202.214.97.16",
+      "fqdn": "jp-tyo-as2497.anchors.atlas.ripe.net",
+      "intervalSeconds": 240,
+      "resultsUrl": "https://atlas.ripe.net/api/v2/measurements/88535118/results/?start=1794096000&stop=1796688000&probe_ids=6585%2C7043%2C6969%2C7166%2C7326%2C6410",
+      "rawFile": "east-asia.json.gz",
+      "rawJsonSha256": "521d8602e911ee124cfc631c6479d788ffbfb96c7dc80d8f982ac738bacc82ba"
+    },
+    "southeast-asia": {
+      "anchor": 3256,
+      "probe": 7166,
+      "measurement": 48495047,
+      "city": "Singapore",
+      "ipv4": "103.69.212.8",
+      "fqdn": "sg-sin-as132337.anchors.atlas.ripe.net",
+      "intervalSeconds": 240,
+      "resultsUrl": "https://atlas.ripe.net/api/v2/measurements/48495047/results/?start=1794096000&stop=1796688000&probe_ids=6585%2C7043%2C6969%2C6425%2C7326%2C6410",
+      "rawFile": "southeast-asia.json.gz",
+      "rawJsonSha256": "691a5875c41ea3a9bba6b2bff1c46da999d959e1ae6dfccd7cb4bb88c548c877"
+    },
+    "australia": {
+      "anchor": 3744,
+      "probe": 7326,
+      "measurement": 68453928,
+      "city": "Sydney",
+      "ipv4": "203.41.0.43",
+      "fqdn": "au-syd-as1221.anchors.atlas.ripe.net",
+      "intervalSeconds": 240,
+      "resultsUrl": "https://atlas.ripe.net/api/v2/measurements/68453928/results/?start=1794096000&stop=1796688000&probe_ids=6585%2C7043%2C6969%2C6425%2C7166%2C6410",
+      "rawFile": "australia.json.gz",
+      "rawJsonSha256": "92b5ddc47c890421d5acd260d780785afd0900358052550937b1fd25fc83f9aa"
+    },
+    "south-america": {
+      "anchor": 1454,
+      "probe": 6410,
+      "measurement": 17142952,
+      "city": "Sao Paulo",
+      "ipv4": "200.160.6.19",
+      "fqdn": "br-sao-as22548.anchors.atlas.ripe.net",
+      "intervalSeconds": 240,
+      "resultsUrl": "https://atlas.ripe.net/api/v2/measurements/17142952/results/?start=1794096000&stop=1796688000&probe_ids=6585%2C7043%2C6969%2C6425%2C7166%2C7326",
+      "rawFile": "south-america.json.gz",
+      "rawJsonSha256": "25582d25917d4a3475e6a29c5c70a7f97a6a4c987c7086528f44d81a76b9774d"
+    }
+  },
+  "topologies": {
+    "T1": {
+      "us-east": 5,
+      "us-west": 5,
+      "western-europe": 5,
+      "east-asia": 5,
+      "south-america": 5
+    },
+    "T2": {
+      "us-east": 3,
+      "us-west": 3,
+      "western-europe": 3,
+      "east-asia": 3,
+      "southeast-asia": 3,
+      "australia": 3,
+      "south-america": 3
+    },
+    "T3": {
+      "western-europe": 7,
+      "east-asia": 7,
+      "south-america": 7
+    },
+    "T4": {
+      "us-east": 5,
+      "us-west": 3,
+      "western-europe": 7,
+      "east-asia": 7,
+      "south-america": 3
+    }
+  },
+  "intraRegion": {
+    "origin": "WAN-002 estimate",
+    "rttMs": 1,
+    "rttStddevMs": 0.1,
+    "roundTripLoss": 0.0001
+  },
+  "links": [
+    {
+      "regions": [
+        "us-east",
+        "us-west"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 59.736509,
+      "rttStddevMs": 8.103166244992737,
+      "roundTripLoss": 0.0,
+      "transmitted": 64096,
+      "replies": 64096,
+      "directions": {
+        "us-east->us-west": {
+          "rttMs": 59.737985,
+          "rttStddevMs": 2.6268551717238635,
+          "transmitted": 32027,
+          "replies": 32027,
+          "roundTripLoss": 0.0
+        },
+        "us-west->us-east": {
+          "rttMs": 59.734563,
+          "rttStddevMs": 11.1507009505291,
+          "transmitted": 32069,
+          "replies": 32069,
+          "roundTripLoss": 0.0
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-east",
+        "western-europe"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 83.51187999999999,
+      "rttStddevMs": 6.371808424442731,
+      "roundTripLoss": 0.00014102383302783128,
+      "transmitted": 63819,
+      "replies": 63810,
+      "directions": {
+        "us-east->western-europe": {
+          "rttMs": 83.4979985,
+          "rttStddevMs": 7.49177323983692,
+          "transmitted": 31914,
+          "replies": 31906,
+          "roundTripLoss": 0.00025067368552988967
+        },
+        "western-europe->us-east": {
+          "rttMs": 83.5215145,
+          "rttStddevMs": 5.005381834872008,
+          "transmitted": 31905,
+          "replies": 31904,
+          "roundTripLoss": 3.13430496787781e-05
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-east",
+        "east-asia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 150.87860799999999,
+      "rttStddevMs": 16.171244452694896,
+      "roundTripLoss": 0.00020291257589710732,
+      "transmitted": 64067,
+      "replies": 64054,
+      "directions": {
+        "us-east->east-asia": {
+          "rttMs": 150.9099075,
+          "rttStddevMs": 17.3572533377136,
+          "transmitted": 32096,
+          "replies": 32090,
+          "roundTripLoss": 0.00018693918245260566
+        },
+        "east-asia->us-east": {
+          "rttMs": 150.8618495,
+          "rttStddevMs": 14.885527719089236,
+          "transmitted": 31971,
+          "replies": 31964,
+          "roundTripLoss": 0.0002189484220074256
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-east",
+        "southeast-asia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 225.6663255,
+      "rttStddevMs": 20.554504676044814,
+      "roundTripLoss": 0.00021808891796737395,
+      "transmitted": 64194,
+      "replies": 64180,
+      "directions": {
+        "us-east->southeast-asia": {
+          "rttMs": 225.635806,
+          "rttStddevMs": 27.96874032947833,
+          "transmitted": 32100,
+          "replies": 32096,
+          "roundTripLoss": 0.000124610591900276
+        },
+        "southeast-asia->us-east": {
+          "rttMs": 225.7049745,
+          "rttStddevMs": 7.905576947539893,
+          "transmitted": 32094,
+          "replies": 32084,
+          "roundTripLoss": 0.0003115847198853494
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-east",
+        "australia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 236.527351,
+      "rttStddevMs": 10.449939834643903,
+      "roundTripLoss": 0.0002030869212023001,
+      "transmitted": 64012,
+      "replies": 63999,
+      "directions": {
+        "us-east->australia": {
+          "rttMs": 236.5293925,
+          "rttStddevMs": 13.925397718025613,
+          "transmitted": 31978,
+          "replies": 31970,
+          "roundTripLoss": 0.0002501719932453961
+        },
+        "australia->us-east": {
+          "rttMs": 236.52515,
+          "rttStddevMs": 4.961768537647668,
+          "transmitted": 32034,
+          "replies": 32029,
+          "roundTripLoss": 0.0001560841605794394
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-east",
+        "south-america"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 126.0385,
+      "rttStddevMs": 30.365718571203313,
+      "roundTripLoss": 6.248437890532532e-05,
+      "transmitted": 64016,
+      "replies": 64012,
+      "directions": {
+        "us-east->south-america": {
+          "rttMs": 126.00915,
+          "rttStddevMs": 15.362988219495845,
+          "transmitted": 32045,
+          "replies": 32043,
+          "roundTripLoss": 6.241223279768171e-05
+        },
+        "south-america->us-east": {
+          "rttMs": 126.075277,
+          "rttStddevMs": 40.11844916088783,
+          "transmitted": 31971,
+          "replies": 31969,
+          "roundTripLoss": 6.255669200216918e-05
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-west",
+        "western-europe"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 132.37269600000002,
+      "rttStddevMs": 3.40982069918322,
+      "roundTripLoss": 0.00012534469791924963,
+      "transmitted": 63824,
+      "replies": 63816,
+      "directions": {
+        "us-west->western-europe": {
+          "rttMs": 132.315699,
+          "rttStddevMs": 3.278903676134191,
+          "transmitted": 31931,
+          "replies": 31929,
+          "roundTripLoss": 6.263505684134252e-05
+        },
+        "western-europe->us-west": {
+          "rttMs": 132.430589,
+          "rttStddevMs": 3.5350344774620455,
+          "transmitted": 31893,
+          "replies": 31887,
+          "roundTripLoss": 0.0001881290565327598
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-west",
+        "east-asia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 107.16218,
+      "rttStddevMs": 6.20461360242207,
+      "roundTripLoss": 7.794718298881342e-05,
+      "transmitted": 64146,
+      "replies": 64141,
+      "directions": {
+        "us-west->east-asia": {
+          "rttMs": 107.138669,
+          "rttStddevMs": 8.442346172644346,
+          "transmitted": 32205,
+          "replies": 32201,
+          "roundTripLoss": 0.00012420431609994065
+        },
+        "east-asia->us-west": {
+          "rttMs": 107.184238,
+          "rttStddevMs": 2.3349695153236425,
+          "transmitted": 31941,
+          "replies": 31940,
+          "roundTripLoss": 3.1307723615370264e-05
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-west",
+        "southeast-asia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 229.456908,
+      "rttStddevMs": 20.261367822540752,
+      "roundTripLoss": 0.0002800815348468211,
+      "transmitted": 64267,
+      "replies": 64249,
+      "directions": {
+        "us-west->southeast-asia": {
+          "rttMs": 229.4023085,
+          "rttStddevMs": 20.060027929008516,
+          "transmitted": 32196,
+          "replies": 32186,
+          "roundTripLoss": 0.0003105975897627067
+        },
+        "southeast-asia->us-west": {
+          "rttMs": 229.529254,
+          "rttStddevMs": 20.4610939777164,
+          "transmitted": 32071,
+          "replies": 32063,
+          "roundTripLoss": 0.0002494465404883073
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-west",
+        "australia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 242.302189,
+      "rttStddevMs": 3.576612644032228,
+      "roundTripLoss": 0.0009686894569089777,
+      "transmitted": 64004,
+      "replies": 63942,
+      "directions": {
+        "us-west->australia": {
+          "rttMs": 242.309434,
+          "rttStddevMs": 3.4801547847084136,
+          "transmitted": 32058,
+          "replies": 32022,
+          "roundTripLoss": 0.001122964626614209
+        },
+        "australia->us-west": {
+          "rttMs": 242.29693500000002,
+          "rttStddevMs": 3.6706004442585902,
+          "transmitted": 31946,
+          "replies": 31920,
+          "roundTripLoss": 0.000813873411381727
+        }
+      }
+    },
+    {
+      "regions": [
+        "us-west",
+        "south-america"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 175.463557,
+      "rttStddevMs": 47.61386873624147,
+      "roundTripLoss": 9.37661160511638e-05,
+      "transmitted": 63989,
+      "replies": 63983,
+      "directions": {
+        "us-west->south-america": {
+          "rttMs": 174.956709,
+          "rttStddevMs": 16.795254034724177,
+          "transmitted": 32044,
+          "replies": 32041,
+          "roundTripLoss": 9.362127075274174e-05
+        },
+        "south-america->us-west": {
+          "rttMs": 176.21402849999998,
+          "rttStddevMs": 65.24954553519736,
+          "transmitted": 31945,
+          "replies": 31942,
+          "roundTripLoss": 9.391141023629146e-05
+        }
+      }
+    },
+    {
+      "regions": [
+        "western-europe",
+        "east-asia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 240.28375649999998,
+      "rttStddevMs": 10.048039119355794,
+      "roundTripLoss": 0.00017216822400656362,
+      "transmitted": 63891,
+      "replies": 63880,
+      "directions": {
+        "western-europe->east-asia": {
+          "rttMs": 240.302425,
+          "rttStddevMs": 9.66591355897301,
+          "transmitted": 32030,
+          "replies": 32027,
+          "roundTripLoss": 9.366219169526513e-05
+        },
+        "east-asia->western-europe": {
+          "rttMs": 240.264548,
+          "rttStddevMs": 10.418015839148167,
+          "transmitted": 31861,
+          "replies": 31853,
+          "roundTripLoss": 0.0002510906751200803
+        }
+      }
+    },
+    {
+      "regions": [
+        "western-europe",
+        "southeast-asia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 161.821436,
+      "rttStddevMs": 10.085119128803768,
+      "roundTripLoss": 0.000421875000000016,
+      "transmitted": 64000,
+      "replies": 63973,
+      "directions": {
+        "western-europe->southeast-asia": {
+          "rttMs": 161.79551,
+          "rttStddevMs": 9.947629710455436,
+          "transmitted": 32004,
+          "replies": 31993,
+          "roundTripLoss": 0.0003437070366204553
+        },
+        "southeast-asia->western-europe": {
+          "rttMs": 161.8489265,
+          "rttStddevMs": 10.219956959451949,
+          "transmitted": 31996,
+          "replies": 31980,
+          "roundTripLoss": 0.0005000625078134258
+        }
+      }
+    },
+    {
+      "regions": [
+        "western-europe",
+        "australia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 299.89524,
+      "rttStddevMs": 7.131142800720897,
+      "roundTripLoss": 0.0003444442704827466,
+      "transmitted": 63871,
+      "replies": 63849,
+      "directions": {
+        "western-europe->australia": {
+          "rttMs": 299.96399,
+          "rttStddevMs": 6.909135833080114,
+          "transmitted": 31944,
+          "replies": 31935,
+          "roundTripLoss": 0.0002817430503381235
+        },
+        "australia->western-europe": {
+          "rttMs": 299.8273145,
+          "rttStddevMs": 7.346500100837872,
+          "transmitted": 31927,
+          "replies": 31914,
+          "roundTripLoss": 0.00040717887681274156
+        }
+      }
+    },
+    {
+      "regions": [
+        "western-europe",
+        "south-america"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 187.55925000000002,
+      "rttStddevMs": 22.596717087006525,
+      "roundTripLoss": 0.0001254351030135492,
+      "transmitted": 63778,
+      "replies": 63770,
+      "directions": {
+        "western-europe->south-america": {
+          "rttMs": 187.483171,
+          "rttStddevMs": 3.738764596949128,
+          "transmitted": 31921,
+          "replies": 31914,
+          "roundTripLoss": 0.00021929137558351908
+        },
+        "south-america->western-europe": {
+          "rttMs": 187.6585895,
+          "rttStddevMs": 31.748286569797333,
+          "transmitted": 31857,
+          "replies": 31856,
+          "roundTripLoss": 3.139027529275307e-05
+        }
+      }
+    },
+    {
+      "regions": [
+        "east-asia",
+        "southeast-asia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 224.677016,
+      "rttStddevMs": 46.28368984168883,
+      "roundTripLoss": 4.664251620822846e-05,
+      "transmitted": 64319,
+      "replies": 64316,
+      "directions": {
+        "east-asia->southeast-asia": {
+          "rttMs": 224.687845,
+          "rttStddevMs": 46.32465235849603,
+          "transmitted": 32119,
+          "replies": 32119,
+          "roundTripLoss": 0.0
+        },
+        "southeast-asia->east-asia": {
+          "rttMs": 224.666729,
+          "rttStddevMs": 46.2427852458412,
+          "transmitted": 32200,
+          "replies": 32197,
+          "roundTripLoss": 9.316770186340584e-05
+        }
+      }
+    },
+    {
+      "regions": [
+        "east-asia",
+        "australia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 137.253691,
+      "rttStddevMs": 5.132126487046115,
+      "roundTripLoss": 4.674134895532589e-05,
+      "transmitted": 64183,
+      "replies": 64180,
+      "directions": {
+        "east-asia->australia": {
+          "rttMs": 137.28455,
+          "rttStddevMs": 5.369030378817636,
+          "transmitted": 32009,
+          "replies": 32009,
+          "roundTripLoss": 0.0
+        },
+        "australia->east-asia": {
+          "rttMs": 137.226049,
+          "rttStddevMs": 4.884899638152208,
+          "transmitted": 32174,
+          "replies": 32171,
+          "roundTripLoss": 9.32429912351429e-05
+        }
+      }
+    },
+    {
+      "regions": [
+        "east-asia",
+        "south-america"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 285.832692,
+      "rttStddevMs": 46.7247001288814,
+      "roundTripLoss": 0.00012486537951272858,
+      "transmitted": 64069,
+      "replies": 64061,
+      "directions": {
+        "east-asia->south-america": {
+          "rttMs": 285.7468945,
+          "rttStddevMs": 7.91082238949026,
+          "transmitted": 31968,
+          "replies": 31964,
+          "roundTripLoss": 0.00012512512512508067
+        },
+        "south-america->east-asia": {
+          "rttMs": 285.936419,
+          "rttStddevMs": 65.52984041068359,
+          "transmitted": 32101,
+          "replies": 32097,
+          "roundTripLoss": 0.00012460671007130664
+        }
+      }
+    },
+    {
+      "regions": [
+        "southeast-asia",
+        "australia"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 286.8597125,
+      "rttStddevMs": 55.06516205985594,
+      "roundTripLoss": 0.0002178310253617699,
+      "transmitted": 64270,
+      "replies": 64256,
+      "directions": {
+        "southeast-asia->australia": {
+          "rttMs": 286.929096,
+          "rttStddevMs": 55.31450944644905,
+          "transmitted": 32131,
+          "replies": 32123,
+          "roundTripLoss": 0.00024898073511558927
+        },
+        "australia->southeast-asia": {
+          "rttMs": 286.779874,
+          "rttStddevMs": 54.81446072238827,
+          "transmitted": 32139,
+          "replies": 32133,
+          "roundTripLoss": 0.00018668906935503937
+        }
+      }
+    },
+    {
+      "regions": [
+        "southeast-asia",
+        "south-america"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 353.8020375,
+      "rttStddevMs": 75.6216081052113,
+      "roundTripLoss": 0.0023911854340861183,
+      "transmitted": 63985,
+      "replies": 63832,
+      "directions": {
+        "southeast-asia->south-america": {
+          "rttMs": 353.71598700000004,
+          "rttStddevMs": 21.084535040708015,
+          "transmitted": 31991,
+          "replies": 31912,
+          "roundTripLoss": 0.0024694445312744007
+        },
+        "south-america->southeast-asia": {
+          "rttMs": 353.886593,
+          "rttStddevMs": 104.82880997854804,
+          "transmitted": 31994,
+          "replies": 31920,
+          "roundTripLoss": 0.0023129336750640217
+        }
+      }
+    },
+    {
+      "regions": [
+        "australia",
+        "south-america"
+      ],
+      "origin": "RIPE Atlas anchor mesh",
+      "rttMs": 376.016211,
+      "rttStddevMs": 43.35397753700939,
+      "roundTripLoss": 0.0003123487060955332,
+      "transmitted": 64031,
+      "replies": 64011,
+      "directions": {
+        "australia->south-america": {
+          "rttMs": 375.948304,
+          "rttStddevMs": 7.7668254259084835,
+          "transmitted": 32039,
+          "replies": 32030,
+          "roundTripLoss": 0.0002809076438090585
+        },
+        "south-america->australia": {
+          "rttMs": 376.075111,
+          "rttStddevMs": 60.80632951828807,
+          "transmitted": 31992,
+          "replies": 31981,
+          "roundTripLoss": 0.000343835958989791
+        }
+      }
+    }
+  ]
+}

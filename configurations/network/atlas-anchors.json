@@ -1,0 +1,20 @@
+{
+  "startUtc": "2026-11-08T00:00:00Z",
+  "stopUtc": "2026-12-08T00:00:00Z",
+  "minimumRepliesPerDirection": 1000,
+  "anchors": {
+    "us-east": {"anchor": 1838, "probe": 6585, "measurement": 22453852},
+    "us-west": {"anchor": 2904, "probe": 7043, "measurement": 33009405},
+    "western-europe": {"anchor": 2737, "probe": 6969, "measurement": 29560020},
+    "east-asia": {"anchor": 1475, "probe": 6425, "measurement": 88535118},
+    "southeast-asia": {"anchor": 3256, "probe": 7166, "measurement": 48495047},
+    "australia": {"anchor": 3744, "probe": 7326, "measurement": 68453928},
+    "south-america": {"anchor": 1454, "probe": 6410, "measurement": 17142952}
+  },
+  "topologies": {
+    "T1": {"us-east": 5, "us-west": 5, "western-europe": 5, "east-asia": 5, "south-america": 5},
+    "T2": {"us-east": 3, "us-west": 3, "western-europe": 3, "east-asia": 3, "southeast-asia": 3, "australia": 3, "south-america": 3},
+    "T3": {"western-europe": 7, "east-asia": 7, "south-america": 7},
+    "T4": {"us-east": 5, "us-west": 3, "western-europe": 7, "east-asia": 7, "south-america": 3}
+  }
+}
