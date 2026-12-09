@@ -55,6 +55,28 @@ or use zero to start immediately. `globalRate` is divided equally across regions
 Within a run, increase the region's `incarnation` for a restarted client and keep
 the same output directory to preserve earlier evidence.
 
+## Run the Docker Compose smoke test
+
+Build both launchers and the shared image on Linux with Docker Compose installed.
+
+```sh
+./gradlew :applications:node:installDist :applications:client:installDist
+docker build --build-arg BUILD_COMMIT="$(git rev-parse HEAD)" -t geoconsensus:local -f deployment/Dockerfile .
+python3 -m orchestrator.bench validate configurations/experiments/raft-smoke.json
+python3 -m orchestrator.bench run configurations/experiments/raft-smoke.json
+```
+
+The smoke topology uses three replicas and three regional clients with measured
+WAN shaping. Each attempt retains configuration, clock and qdisc evidence, raw
+client CSVs, sampled node progress, and a summary under `results/runs`. The client
+start barrier lets all JVMs initialize before the shared start. The runner uses
+`zstd` to archive full histories when checking is enabled.
+
+Use `python3 -m orchestrator.bench check <attempt-dir>` to check a collected
+history and `python3 -m orchestrator.bench report <attempt-dir>` to rebuild its
+summary. A suite JSON lists config paths in `runs` and an explicit
+`maxInfrastructureAttempts` for `run-suite` and `resume`.
+
 ## Development
 
 Install a Java 21 JDK. The Gradle Wrapper downloads the pinned Gradle distribution on

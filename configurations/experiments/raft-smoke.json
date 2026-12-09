@@ -1,0 +1,50 @@
+{
+  "image": "geoconsensus:local",
+  "topology": "SMOKE",
+  "regions": [
+    "western-europe",
+    "east-asia",
+    "australia"
+  ],
+  "subnet": "10.76.0.0/24",
+  "debugNetwork": false,
+  "fault": {
+    "kind": "none"
+  },
+  "timelineSeconds": {
+    "warmup": 3,
+    "measureEnd": 13
+  },
+  "queuePackets": 100000,
+  "ceilingMbit": 10000,
+  "walMode": "GROUP_COMMIT",
+  "workload": {
+    "seed": 21,
+    "globalRate": 9,
+    "readPercent": 50,
+    "distribution": "ZIPF",
+    "locality": "GLOBAL"
+  },
+  "nodeResources": {
+    "cpu": 0.55,
+    "activeProcessors": 1,
+    "heapMiB": 256,
+    "memoryMiB": 416
+  },
+  "clientResources": {
+    "cpu": 0.3,
+    "activeProcessors": 1,
+    "heapMiB": 96,
+    "memoryMiB": 192
+  },
+  "nodeLimits": {
+    "intake": 48,
+    "calls": 64,
+    "messageBytes": 65536
+  },
+  "clientLimits": {
+    "outstanding": 64,
+    "journalRows": 4096,
+    "messageBytes": 65536
+  }
+}

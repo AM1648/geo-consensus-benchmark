@@ -1,0 +1,158 @@
+"""Summarize arrival-cohort outcomes and completion throughput from raw Raft client evidence."""
+from collections import Counter, defaultdict
+import csv
+import json
+import math
+from pathlib import Path
+
+
+SECOND = 1_000_000_000
+
+
+def percentile(values, fraction):
+    if not values:
+        return None
+    return sorted(values)[math.ceil(len(values) * fraction) - 1]
+
+
+def latency(values):
+    return {f"p{int(p * 100)}Ns": percentile(values, p) for p in (.50, .95, .99)}
+
+
+def summarize(directory):
+    effective = json.loads((directory / "config.json").read_text())
+    timeline = effective["timelineSeconds"]
+    start, stop = (round(timeline[key] * SECOND) for key in ("warmup", "measureEnd"))
+    window = (stop - start) / SECOND
+    cohorts = defaultdict(list)
+    seconds = defaultdict(lambda: {"offered": 0, "successesFromCohort": 0,
+                                  "completions": 0, "retries": 0, "failures": Counter(),
+                                  "latencyHistogramUs": Counter()})
+    completions = defaultdict(list)
+    for client in sorted(directory.glob("client-*/results/region-*-client-*")):
+        region = json.loads((client / "config.yaml").read_text())["region"]
+        with (client / "operations.csv").open(newline="") as stream:
+            for row in csv.DictReader(stream):
+                scheduled = int(row["scheduled_ns"])
+                done = int(row["terminal_ns"])
+                success = row["outcome"] == "SUCCESS"
+                ns = int(row["latency_ns"]) if success else None
+                attempts = int(row["attempts"])
+                category = row["operation"]
+                for r, op in (("all", "all"), (region, "all"), (region, category), ("all", category)):
+                    bucket = seconds[(r, op, scheduled // SECOND)]
+                    bucket["offered"] += 1
+                    bucket["retries"] += max(0, attempts - 1)
+                    if success:
+                        bucket["successesFromCohort"] += 1
+                        bucket["latencyHistogramUs"][(ns + 999) // 1000] += 1
+                        seconds[(r, op, done // SECOND)]["completions"] += 1
+                    else:
+                        bucket["failures"][row["outcome"]] += 1
+                    if start <= scheduled < stop:
+                        cohorts[(r, op)].append((row, ns))
+                    if success:
+                        completions[(r, op)].append((done, ns))
+    if not cohorts:
+        raise ValueError("No workload arrivals in the measurement window")
+    measurement = []
+    for (region, op), rows in sorted(cohorts.items()):
+        successful = [ns for _, ns in rows if ns is not None]
+        attempts = [int(row["attempts"]) for row, _ in rows]
+        completed = sum(start <= t < stop for t, _ in completions[(region, op)])
+        outcomes = Counter(row["outcome"] for row, _ in rows)
+        measurement.append({"region": region, "operation": op, "offered": len(rows),
+                            "offeredPerSecond": len(rows) / window, "successes": len(successful),
+                            "arrivalGoodputPerSecond": len(successful) / window,
+                            "completionThroughputPerSecond": completed / window,
+                            "outcomes": outcomes, "retryAttempts": sum(max(0, n-1) for n in attempts),
+                            "schedulerP99LagNs": percentile([int(row["scheduler_lag_ns"]) for row, _ in rows], .99),
+                            "latency": latency(successful)})
+    result = {"schemaVersion": 1, "measurementSeconds": window, "cohorts": measurement,
+              "recovery": recovery(timeline, completions, directory),
+              "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
+                                                               if row["region"] == row["operation"] == "all"))}
+    buckets = [{"region": r, "operation": op, "second": second, **row}
+               for (r, op, second), row in sorted(seconds.items())]
+    return result, buckets
+
+
+def traffic(directory, start, stop, successes):
+    client_bytes = client_messages = 0
+    for client in directory.glob("client-*/results/region-*-client-*"):
+        with (client / "traffic.csv").open(newline="") as stream:
+            for event in csv.DictReader(stream):
+                if start <= int(event["observed_ns"]) < stop and event["kind"] == "REQUEST":
+                    client_bytes += int(event["framed_bytes"])
+                    client_messages += 1
+    epoch = json.loads((directory / "env.json").read_text())["startMonoNs"]
+    rows = json.loads((directory / "node-progress.json").read_text())
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(row["node"], row.get("incarnation", 0))].append(row)
+    result = Counter()
+    coverage = []
+    fields = ("wanBytes", "intraBytes", "clientBytes", "wanMessages", "intraMessages", "clientMessages",
+              "unsent", "walSyncs", "walSyncNanos", "walBytes")
+    for (node, incarnation), samples in groups.items():
+        covered = sorted((s for s in samples if start <= s["mono"] - epoch < stop),
+                         key=lambda s: s["mono"])
+        if len(covered) < 2:
+            continue
+        first, last = covered[0], covered[-1]
+        coverage.append({"node": node, "incarnation": incarnation, "startNs": first["mono"] - epoch,
+                         "endNs": last["mono"] - epoch})
+        for field in fields:
+            result[field] += max(0, last[field] - first[field])
+    return {"clientRequestBytes": client_bytes, "clientRequests": client_messages,
+            "sampledNodeCounters": dict(result), "sampleCoverage": coverage,
+            "sampledPeerBytesPerSuccess": ((result["wanBytes"] + result["intraBytes"]) / successes
+                                            if successes and coverage else None)}
+
+
+def recovery(timeline, completions, directory):
+    path = directory / "fault.json"
+    if not path.exists():
+        return None
+    fault = json.loads(path.read_text())
+    if timeline.get("inject") != 40:
+        return {"status": "NOT_APPLICABLE", "reason": "smoke timeline",
+                "catchUpMonoNs": fault.get("catchUp")}
+    epoch = json.loads((directory / "env.json").read_text())["startMonoNs"]
+    rows = {}
+    for (region, kind), values in completions.items():
+        if kind != "all":
+            continue
+        reference = [ns for t, ns in values if 20 * SECOND <= t < 40 * SECOND]
+        if not reference:
+            rows[region] = {"status": "UNDEFINED_BASELINE"}
+            continue
+        minimum = .90 * len(reference) / 20
+        maximum = 1.10 * percentile(reference, .95)
+        onset = None
+        for second in range(40, round(timeline["measureEnd"]) + 1):
+            sample = [ns for t, ns in values if (second - 10) * SECOND <= t < second * SECOND]
+            if sample and len(sample) / 10 >= minimum and percentile(sample, .95) <= maximum:
+                onset = second if onset is None else onset
+                if second - onset >= 10:
+                    end = epoch + second * SECOND
+                    rows[region] = {"status": "CONFIRMED", "onsetSeconds": onset,
+                                    "confirmedSeconds": second,
+                                    "sinceInjectionNs": max(0, end - fault["injectMonoNs"]),
+                                    "sinceHealNs": max(0, end - fault["healMonoNs"])}
+                    break
+            else:
+                onset = None
+        if region not in rows:
+            rows[region] = {"status": "CENSORED", "throughSeconds": timeline["measureEnd"]}
+    return {"regions": rows, "catchUpMonoNs": fault.get("catchUp")}
+
+
+def write_report(directory):
+    result, buckets = summarize(directory)
+    for name, value in (("summary.json", result), ("timeseries.json", buckets)):
+        target = directory / name
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+        temporary.replace(target)
+    return result

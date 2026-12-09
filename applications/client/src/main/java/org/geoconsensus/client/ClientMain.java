@@ -3,13 +3,16 @@ package org.geoconsensus.client;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicLong;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 
 /** Runs one asynchronous open-loop workload in the configured region. */
@@ -17,6 +20,14 @@ public final class ClientMain {
   private ClientMain() {}
 
   public static void main(String[] args) throws Exception {
+    if (args.length == 1 && args[0].equals("--clock")) {
+      try (var input = new BufferedReader(new InputStreamReader(System.in))) {
+        while (input.readLine() != null) {
+          System.out.println(System.nanoTime());
+        }
+      }
+      return;
+    }
     if (args.length != 1) {
       throw new IllegalArgumentException("Usage: client <client-config.yaml>");
     }
@@ -32,18 +43,7 @@ public final class ClientMain {
                     "region-%d-client-%d".formatted(plan.regionIndex(), settings.incarnation())));
     Files.copy(config, artifacts.resolve("config.yaml"));
 
-    long before = System.nanoTime();
-    long wall = System.currentTimeMillis();
-    long sample = before + (System.nanoTime() - before) / 2;
-    long start = settings.startEpochMillis() == 0 ? wall : settings.startEpochMillis();
-    if (start < wall) {
-      throw new IllegalArgumentException("Configured start epoch has already passed");
-    }
-    long lead = Math.multiplyExact(start - wall, MILLISECONDS.toNanos(1));
-    Math.addExact(lead, Math.addExact(settings.durationNanos(), OpenLoopClient.MAX_DRAIN));
-    long epoch = sample + lead;
-    writeMetadata(artifacts, settings, start, wall, sample, epoch);
-
+    var epochReference = new AtomicLong();
     try (var journal = new ClientJournal(artifacts, settings.journalCapacity());
         var client =
             new GrpcKvClient(
@@ -51,13 +51,29 @@ public final class ClientMain {
                 settings.cluster(),
                 settings.grpc(),
                 metric ->
-                    journal.record(new ClientEvent.Traffic(System.nanoTime() - epoch, metric)));
+                    journal.record(
+                        new ClientEvent.Traffic(
+                            System.nanoTime() - epochReference.get(), metric)));
         var executor =
             new ScheduledThreadPoolExecutor(
                 1, Thread.ofPlatform().name("client-workload").factory())) {
       executor.setRemoveOnCancelPolicy(true);
       executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
       plan.proxies().forEach(client::isReady);
+      long requestedStart = coordinatedStart(artifacts, settings.startEpochMillis());
+      long before = System.nanoTime();
+      long wall = System.currentTimeMillis();
+      long sample = before + (System.nanoTime() - before) / 2;
+      long start = requestedStart == 0 ? wall : requestedStart;
+      if (start < wall) {
+        throw new IllegalArgumentException("Configured start epoch has already passed");
+      }
+      long lead = Math.multiplyExact(start - wall, MILLISECONDS.toNanos(1));
+      Math.addExact(lead, Math.addExact(settings.durationNanos(), OpenLoopClient.MAX_DRAIN));
+      long epoch = sample + lead;
+      writeMetadata(artifacts, settings, start, wall, sample, epoch);
+
+      epochReference.set(epoch);
       var run =
           new OpenLoopClient(
               System::nanoTime,
@@ -75,6 +91,27 @@ public final class ClientMain {
       CompletableFuture.anyOf(run.start().toCompletableFuture(), journal.failure()).get();
     }
     System.out.println("client_complete output=" + artifacts);
+  }
+
+  private static long coordinatedStart(Path artifacts, long configured)
+      throws IOException, InterruptedException {
+    String gate = System.getenv("BENCH_START_FILE");
+    if (gate == null) {
+      return configured;
+    }
+    if (configured != 0) {
+      throw new IllegalArgumentException("The coordinated start file supplies the epoch");
+    }
+    var startPath = Path.of(gate);
+    Files.createFile(artifacts.resolve("ready"));
+    long limit = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(2);
+    while (Files.notExists(startPath)) {
+      if (System.nanoTime() - limit >= 0) {
+        throw new IllegalStateException("Timed out waiting for the coordinated start");
+      }
+      Thread.sleep(25);
+    }
+    return Long.parseLong(Files.readString(startPath).strip());
   }
 
   private static void writeMetadata(

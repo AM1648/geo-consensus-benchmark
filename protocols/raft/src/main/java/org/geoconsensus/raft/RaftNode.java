@@ -53,6 +53,9 @@ public final class RaftNode {
     }
   }
 
+  /** Local progress at an event-loop boundary. This view does not participate in consensus. */
+  public record Progress(long term, NodeId leader, int committed, int applied, int lastIndex) {}
+
   /** A proposal needs a leader. After leadership loss its outcome may be unknown. */
   public static final class LeadershipException extends IllegalStateException {
     private final boolean outcomeUnknown;
@@ -139,6 +142,7 @@ public final class RaftNode {
 
   // The event loop publishes this routing hint to the RPC handlers.
   private volatile NodeId leaderHint;
+  private volatile Progress progress = new Progress(0, null, 0, 0, 0);
 
   // All state below is owned by the protocol event loop.
   private final List<Entry> log = new ArrayList<>();
@@ -292,6 +296,10 @@ public final class RaftNode {
     return submit(new Peer(from, Objects.requireNonNull(message)));
   }
 
+  public Progress progress() {
+    return progress;
+  }
+
   /** Advisory leader ID based on this term's AppendEntries or a successful local election. */
   public NodeId leaderHint() {
     return leaderHint;
@@ -368,6 +376,14 @@ public final class RaftNode {
             completed(completion, emit);
         case ProtocolEvent.Stopped<Input, Effect, Result> ignored ->
             throw new IllegalStateException("Raft lifecycle ends with abort");
+      }
+      var last = progress;
+      if (last.term() != term
+          || !Objects.equals(last.leader(), leaderHint)
+          || last.committed() != commitIndex
+          || last.applied() != lastApplied
+          || last.lastIndex() != log.size()) {
+        progress = new Progress(term, leaderHint, commitIndex, lastApplied, log.size());
       }
     } catch (RuntimeException cause) {
       if (timer != null) {

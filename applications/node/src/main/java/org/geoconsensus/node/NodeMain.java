@@ -16,6 +16,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
@@ -74,6 +75,7 @@ public final class NodeMain {
   private static void run(
       NodeSettings settings, CompletableFuture<Void> stop, boolean snapshotOnShutdown)
       throws Exception {
+    long incarnation = System.nanoTime();
     var id = settings.local().id();
     Files.createDirectories(settings.dataDirectory());
     Path snapshot = settings.dataDirectory().resolve("raft.snapshot");
@@ -85,9 +87,17 @@ public final class NodeMain {
       framedBytes.put(path, new LongAdder());
     }
     var sendsRejected = new LongAdder();
+    var messageCounts = new EnumMap<MessageMetric.Path, LongAdder>(MessageMetric.Path.class);
+    for (var path : MessageMetric.Path.values()) {
+      messageCounts.put(path, new LongAdder());
+    }
     Consumer<MessageMetric> metrics =
         metric -> {
           framedBytes.get(metric.path()).add(metric.framedBytes());
+          if (metric.kind() == MessageMetric.Kind.REQUEST
+              || metric.kind() == MessageMetric.Kind.RESPONSE) {
+            messageCounts.get(metric.path()).increment();
+          }
           if (metric.kind() == MessageMetric.Kind.UNSERIALIZED_REQUEST_FAILURE) {
             sendsRejected.increment();
           }
@@ -193,7 +203,45 @@ public final class NodeMain {
                 .addKeyValue("port", server.port())
                 .log("raft_ready");
           }
-          CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture()).join();
+          var termination = CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture());
+          if ("1".equals(System.getenv("BENCH_PROGRESS"))) {
+            while (true) {
+              var progress = raft.progress();
+              LOG.atInfo()
+                  .addKeyValue("mono", System.nanoTime())
+                  .addKeyValue("incarnation", incarnation)
+                  .addKeyValue("node", id.value())
+                  .addKeyValue("term", progress.term())
+                  .addKeyValue("leader", progress.leader() == null ? -1 : progress.leader().value())
+                  .addKeyValue("commit", progress.committed())
+                  .addKeyValue("applied", progress.applied())
+                  .addKeyValue("lastIndex", progress.lastIndex())
+                  .addKeyValue("wanBytes", framedBytes.get(MessageMetric.Path.PEER_WAN).sum())
+                  .addKeyValue(
+                      "intraBytes", framedBytes.get(MessageMetric.Path.PEER_INTRA_REGION).sum())
+                  .addKeyValue("clientBytes", framedBytes.get(MessageMetric.Path.CLIENT).sum())
+                  .addKeyValue("wanMessages", messageCounts.get(MessageMetric.Path.PEER_WAN).sum())
+                  .addKeyValue(
+                      "intraMessages",
+                      messageCounts.get(MessageMetric.Path.PEER_INTRA_REGION).sum())
+                  .addKeyValue("clientMessages", messageCounts.get(MessageMetric.Path.CLIENT).sum())
+                  .addKeyValue("unsent", sendsRejected.sum())
+                  .addKeyValue("walSyncs", syncs.sum())
+                  .addKeyValue("walSyncNanos", syncNanos.sum())
+                  .addKeyValue("walBytes", walBytes.sum())
+                  .addKeyValue("walQueuePeak", walQueuePeak.get())
+                  .addKeyValue("walGroupPeak", groupPeak.get())
+                  .log("raft_progress");
+              try {
+                termination.get(1, TimeUnit.SECONDS);
+                break;
+              } catch (TimeoutException nextSample) {
+                // Capture another local sample while the process runs.
+              }
+            }
+          } else {
+            termination.join();
+          }
           if (snapshotOnShutdown && ready.state() == Future.State.SUCCESS) {
             raft.snapshot(snapshot).toCompletableFuture().get(30, TimeUnit.SECONDS);
             LOG.atInfo().addKeyValue("node", id.value()).log("raft_snapshot_published");

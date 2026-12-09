@@ -1,0 +1,42 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from orchestrator.bench import Plan, render
+from orchestrator.network import Link, drop_filter
+
+
+class NetworkTests(unittest.TestCase):
+    def test_symmetric_model(self):
+        link = Link(20, 2 ** .5, .19)
+        self.assertEqual(link.delay_us, 10_000)
+        self.assertEqual(link.jitter_us, 1000)
+        self.assertAlmostEqual(link.loss_percent, 10)
+
+    def test_compose_uses_persistent_nodes_and_unshaped_client_addresses(self):
+        config = Path("configurations/experiments/raft-smoke.json")
+        plan = Plan(config)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            render(plan, directory)
+            compose = json.loads((directory / "compose.json").read_text())
+            services = compose["services"]
+            self.assertEqual(len(services), 6)
+            for service, cfg in services.items():
+                self.assertEqual(cfg["image"], plan.image)
+                if service.startswith("node"):
+                    self.assertIn("NET_ADMIN", cfg["cap_add"])
+                    self.assertTrue(any(volume.endswith(":/data") for volume in cfg["volumes"]))
+                    script = (directory / service / "shape.sh").read_text()
+                    self.assertEqual(script.count("pfifo limit"), 2)
+                    self.assertTrue(all(addr not in script for addr in plan.client_ips.values()))
+                else:
+                    self.assertNotIn("cap_add", cfg)
+                    self.assertEqual(cfg["environment"]["BENCH_START_FILE"], "/sync/start-epoch-ms")
+
+    def test_partition_filter_precedes_impairment_filters(self):
+        rule = drop_filter("10.76.0.4")
+        self.assertEqual(rule[rule.index("prio") + 1], "1")
+        self.assertIn("10.76.0.4/32", rule)
+        self.assertEqual(rule[-1], "drop")

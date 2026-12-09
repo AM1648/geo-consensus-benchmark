@@ -1,0 +1,15 @@
+**
+!deployment/
+!deployment/Dockerfile
+!deployment/start-node.sh
+!applications/
+!applications/node/
+!applications/node/build/
+!applications/node/build/install/
+!applications/node/build/install/node/
+!applications/node/build/install/node/**
+!applications/client/
+!applications/client/build/
+!applications/client/build/install/
+!applications/client/build/install/client/
+!applications/client/build/install/client/**

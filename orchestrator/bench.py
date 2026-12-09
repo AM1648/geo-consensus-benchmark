@@ -1,0 +1,542 @@
+"""Run a fixed-membership Raft experiment with Docker Compose."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import re
+import selectors
+import statistics
+import subprocess
+import time
+
+from orchestrator.network import Matrix, clear_partition, drop_filter
+from orchestrator.checker import check_run
+from orchestrator.report import write_report
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NETWORK = ROOT / "configurations/network/wan-atlas-2026-11.json"
+PROGRESS = re.compile(r'(\w+)="(-?\d+)"')
+CLUSTER_PORT = 18080
+FAULTS = ("none", "node-crash", "region-crash", "region-partition", "leader-crash")
+
+
+def command(*args, timeout=90, check=True):
+    return subprocess.run(list(map(str, args)), text=True, capture_output=True,
+                          timeout=timeout, check=check)
+
+
+def json_write(path, data):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
+    temporary.replace(path)
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def profile(raw):
+    keys = {"cpu", "activeProcessors", "heapMiB", "memoryMiB"}
+    if set(raw) != keys or not isinstance(raw["cpu"], (int, float)):
+        raise ValueError(f"Resource profile requires {sorted(keys)}")
+    if (not math.isfinite(raw["cpu"]) or raw["cpu"] <= 0
+            or any(type(raw[k]) is not int or raw[k] <= 0 for k in keys - {"cpu"})
+            or raw["memoryMiB"] <= raw["heapMiB"]):
+        raise ValueError("Invalid resource limits or JVM heap")
+    return raw
+
+
+class Plan:
+    def __init__(self, path):
+        self.config = json.loads(path.read_text())
+        self.network_path = (path.parent / self.config.get("networkManifest", str(NETWORK))).resolve()
+        manifest = json.loads(self.network_path.read_text()) if self.network_path.exists() else {}
+        topology = self.config["topology"]
+        self.smoke = topology == "SMOKE"
+        if self.smoke:
+            shape = dict.fromkeys(self.config["regions"], 1)
+        else:
+            shape = manifest["topologies"][topology]
+        if len(shape) < 3 or sum(shape.values()) < 3:
+            raise ValueError("A benchmark needs at least three replicas in distinct regions")
+        self.regions = tuple(sorted(shape))
+        self.debug = self.config.get("debugNetwork", False)
+        if self.debug and not self.smoke:
+            raise ValueError("The lossless debug network is available for SMOKE only")
+        self.matrix = Matrix(manifest, self.regions, self.debug)
+        self.members = []
+        subnet = ipaddress.IPv4Network(self.config["subnet"])
+        if not subnet.is_private or subnet.num_addresses < len(self.regions) + sum(shape.values()) + 4:
+            raise ValueError("The private benchmark subnet is too small")
+        addresses = iter(subnet.hosts())
+        next(addresses)  # Docker's bridge gateway.
+        for region in self.regions:
+            for _ in range(shape[region]):
+                self.members.append({"id": len(self.members), "region": region,
+                                     "host": str(next(addresses)), "port": CLUSTER_PORT})
+        self.client_ips = {region: str(next(addresses)) for region in self.regions}
+        self.node_resources = profile(self.config["nodeResources"])
+        self.client_resources = profile(self.config["clientResources"])
+        self.seed = self.config["workload"]["seed"]
+        self.fault = self.config.get("fault", {"kind": "none"})
+        self.kind = self.fault["kind"]
+        if self.kind not in FAULTS:
+            raise ValueError(f"Unknown fault: {self.kind}")
+        if self.kind.startswith("region-") and self.fault.get("region") not in self.regions:
+            raise ValueError("Regional fault requires a member region")
+        if self.kind == "node-crash" and self.fault.get("node") not in range(len(self.members)):
+            raise ValueError("Node fault requires a member ID")
+        self.preferred = self.config.get("initialLeader", self.seed % len(self.members))
+        if self.preferred not in range(len(self.members)):
+            raise ValueError("Requested initial leader is outside the topology")
+        if self.smoke:
+            self.timeline = self.config["timelineSeconds"]
+        else:
+            self.timeline = ({"warmup": 10, "measureEnd": 70} if self.kind == "none"
+                             else {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120})
+        if not 0 <= self.timeline["warmup"] < self.timeline["measureEnd"]:
+            raise ValueError("Invalid warmup or measurement end")
+        if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
+                                        < self.timeline["heal"] < self.timeline["measureEnd"]):
+            raise ValueError("Invalid fault window")
+        self.network_hash = sha(self.network_path) if not self.debug else None
+        self.timers = self.matrix.timers(self.regions)
+        self.image = self.config["image"]
+
+    def effective(self, image):
+        return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
+                "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
+                "requestedInitialLeader": self.preferred}
+
+
+def service_limits(resources):
+    heap = resources["heapMiB"]
+    return {"cpus": resources["cpu"], "mem_limit": f"{resources['memoryMiB']}m",
+            "memswap_limit": f"{resources['memoryMiB']}m",
+            "environment": {"JDK_JAVA_OPTIONS":
+                            f"-Xms{heap}m -Xmx{heap}m -XX:+UseG1GC "
+                            f"-XX:ActiveProcessorCount={resources['activeProcessors']}"}}
+
+
+def render(plan, directory, epoch_ms=0):
+    services = {}
+    (directory / "sync").mkdir(exist_ok=True)
+    for member in plan.members:
+        name = f"node-{member['id']}"
+        local = directory / name
+        local.mkdir(exist_ok=True)
+        (local / "data").mkdir(exist_ok=True)
+        timing = dict(plan.timers)
+        # Production steady-state timers are identical. A preferred node starts first.
+        json_write(local / "node.json", {"nodeId": member["id"], "dataDirectory": "/data",
+                   "seed": plan.seed + member["id"], "walMode": plan.config.get("walMode", "GROUP_COMMIT"),
+                   "timingMs": timing, "limits": plan.config["nodeLimits"], "members": plan.members})
+        (local / "shape.sh").write_text(plan.matrix.script(member, plan.members, plan.seed,
+                                          plan.config["queuePackets"], plan.config["ceilingMbit"]))
+        service = service_limits(plan.node_resources)
+        service["environment"].update(BENCH_UID=str(os.getuid()), BENCH_GID=str(os.getgid()),
+                                      BENCH_PROGRESS="1")
+        service.update(image=plan.image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
+                       cap_add=["NET_ADMIN", "NET_RAW", "SETUID", "SETGID"],
+                       volumes=[f"{local}/node.json:/config/node.json:ro", f"{local}/shape.sh:/config/shape.sh:ro",
+                                f"{local}/data:/data"], networks={"bench": {"ipv4_address": member["host"]}})
+        services[name] = service
+    for index, region in enumerate(plan.regions):
+        name = f"client-{index}"
+        local = directory / name
+        local.mkdir(exist_ok=True)
+        (local / "results").mkdir(exist_ok=True)
+        json_write(local / "client.json", {"runId": directory.parent.name, "region": region, "incarnation": 0,
+                   "outputDirectory": "/results", "startEpochMillis": epoch_ms,
+                   "durationMs": round(plan.timeline["measureEnd"] * 1000), "workload": plan.config["workload"],
+                   "limits": plan.config["clientLimits"], "members": plan.members})
+        service = service_limits(plan.client_resources)
+        service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
+        service.update(image=plan.image, entrypoint=["/opt/geo/client/bin/client", "/config/client.json"],
+                       user=f"{os.getuid()}:{os.getgid()}", cap_drop=["ALL"], profiles=["clients"],
+                       volumes=[f"{local}/client.json:/config/client.json:ro", f"{local}/results:/results", f"{directory}/sync:/sync:ro"],
+                       networks={"bench": {"ipv4_address": plan.client_ips[region]}})
+        services[name] = service
+    json_write(directory / "compose.json", {"services": services, "networks": {
+        "bench": {"driver": "bridge", "ipam": {"config": [{"subnet": plan.config["subnet"]}]}}}})
+
+
+class Compose:
+    def __init__(self, directory, project):
+        self.directory = directory
+        self.prefix = ("docker", "compose", "-p", project, "-f", directory / "compose.json")
+
+    def __call__(self, *args, **kwargs):
+        return command(*self.prefix, *args, **kwargs)
+
+    def node(self, member, *args, **kwargs):
+        return self("exec", "-T", f"node-{member['id']}", *args, **kwargs)
+
+    def logs(self):
+        return self("--profile", "clients", "logs", "--no-color", check=False).stdout
+
+    def progress(self):
+        return [dict((k, int(v)) for k, v in PROGRESS.findall(line))
+                for line in self.logs().splitlines() if " raft_progress " in line]
+
+
+def host_evidence(plan, root):
+    def capture(*args):
+        result = command(*args, timeout=15, check=False)
+        return result.stdout.strip() or result.stderr.strip()
+    memory = int(Path("/proc/meminfo").read_text().splitlines()[0].split()[1]) // 1024
+    cap = Path("/sys/fs/cgroup/memory.max")
+    if cap.exists() and cap.read_text().strip() != "max":
+        memory = min(memory, int(cap.read_text()) // (1024 * 1024))
+    resources = {"cpus": len(os.sched_getaffinity(0)), "memoryMiB": memory,
+                 "freeDiskBytes": os.statvfs(root).f_bavail * os.statvfs(root).f_frsize}
+    v = command("systemd-detect-virt", check=False).stdout.strip()
+    needed_cpu = (len(plan.members) * plan.node_resources["cpu"]
+                  + len(plan.regions) * plan.client_resources["cpu"])
+    needed_mem = (len(plan.members) * plan.node_resources["memoryMiB"]
+                  + len(plan.regions) * plan.client_resources["memoryMiB"])
+    reasons = []
+    if v and v != "none":
+        reasons.append(f"virtualized host ({v})")
+    if needed_cpu >= resources["cpus"] or needed_mem >= memory:
+        reasons.append("configured cluster leaves no host CPU or memory reserve")
+    needed_storage = plan.config.get("minimumFreeDiskBytes")
+    if not needed_storage or resources["freeDiskBytes"] < needed_storage:
+        reasons.append("disk headroom is missing or below the requested profile")
+    return {"kernel": capture("uname", "-a"), "docker": capture("docker", "version", "--format", "{{.Server.Version}}"),
+            "compose": capture("docker", "compose", "version"), "hostTc": capture("tc", "-V"),
+            "filesystem": capture("findmnt", "-n", "-o", "SOURCE,FSTYPE,TARGET", "-T", root),
+            "devices": capture("lsblk", "-J", "-o", "NAME,TYPE,ROTA,SIZE,MODEL"),
+            "virtualization": v, "resources": resources, "physicalQualificationBlockers": reasons,
+            "qualification": "smoke-only" if plan.smoke else "pilot required"}
+
+
+def clock_evidence(image):
+    """Bracket JVM nanoTime samples with the host's monotonic clock."""
+    trials = []
+    for _ in range(2):
+        process = subprocess.Popen(["docker", "run", "--rm", "-i", "--network", "none",
+                                  "--entrypoint", "/opt/geo/client/bin/client", image, "--clock"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+
+                def sample():
+                    before = time.monotonic_ns()
+                    process.stdin.write("\n")
+                    process.stdin.flush()
+                    if not selector.select(15):
+                        raise RuntimeError("JVM clock probe timed out")
+                    observed = int(process.stdout.readline())
+                    return [before, observed, time.monotonic_ns()]
+
+                sample()  # JVM startup is outside the measurement.
+                trials.append([sample() for _ in range(5)])
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            process.stdout.close()
+    if not all(lo <= nano <= hi for trial in trials for lo, nano, hi in trial):
+        raise RuntimeError("JVM and host monotonic clocks failed the common-origin check")
+    return trials
+
+
+def wait_leader(compose, members, seconds=70):
+    limit = time.monotonic() + seconds
+    while time.monotonic() < limit:
+        latest = {row["node"]: row for row in compose.progress()}
+        if len(latest) == len(members):
+            leaders = [row for row in latest.values() if row["leader"] == row["node"] and row["commit"] > 0
+                       and row["applied"] >= row["commit"] and time.monotonic_ns() - row["mono"] < 4_000_000_000]
+            if len(leaders) == 1 and all(row["leader"] == leaders[0]["node"] for row in latest.values()):
+                return leaders[0]
+        time.sleep(0.25)
+    raise RuntimeError("Raft did not establish a common ready leader")
+
+
+def preflight(compose, plan, target_ids=None):
+    pairs = [(a, b) for a in plan.members for b in plan.members if a != b
+             and (target_ids is None or a["id"] in target_ids or b["id"] in target_ids)]
+
+    def probe(pair):
+        a, b = pair
+        end = time.monotonic() + 35
+        while True:
+            result = compose.node(a, "ping", "-n", "-c", "20", "-i", "0.1", "-W", "2", b["host"],
+                                  timeout=30, check=False)
+            values = [float(x) for x in re.findall(r"time[=<]([\d.]+)\s*ms", result.stdout)]
+            if values or target_ids is None or time.monotonic() >= end:
+                break
+            time.sleep(.25)
+        expected = plan.matrix.link(a["region"], b["region"]).rtt
+        median = statistics.median(values) if values else None
+        return {"source": a["id"], "target": b["id"], "expectedRttMs": expected,
+                "observedMedianMs": median, "rttMs": values, "stderr": result.stderr,
+                "pass": len(values) >= 14 and abs(median - expected) <= max(1, .05 * expected)}
+
+    with ThreadPoolExecutor(max_workers=min(12, max(1, len(pairs)))) as pool:
+        return list(pool.map(probe, pairs))
+
+
+def qdiscs(compose, plan, members):
+    evidence = {}
+    for member in members:
+        raw = compose.node(member, "tc", "-s", "-j", "qdisc", "show", "dev", "eth0").stdout
+        stats = json.loads(raw)
+        filters = json.loads(compose.node(member, "tc", "-j", "filter", "show", "dev", "eth0").stdout)
+        if (sum(q["kind"] == "netem" for q in stats) != len(plan.members) - 1
+                or sum(q["kind"] == "pfifo" for q in stats) != len(plan.members) - 1
+                or sum("flowid" in f.get("options", {}) for f in filters) != len(plan.members) - 1):
+            raise RuntimeError(f"Node {member['id']} qdisc or destination filter mismatch")
+        evidence[str(member["id"])] = {"qdiscs": stats, "filters": filters,
+             "seedSupported": compose.node(member, "cat", "/run/geo/netem-seed-supported").stdout.strip() == "1"}
+    return evidence
+
+
+def sleep_until(deadline):
+    time.sleep(max(0, deadline - time.monotonic()))
+
+
+def inject(compose, plan, epoch_s):
+    sleep_until(epoch_s + plan.timeline["inject"])
+    progress = compose.progress()
+    latest = {row["node"]: row for row in progress}
+    kinds = plan.kind
+    if kinds == "leader-crash":
+        fresh = [r for r in latest.values() if time.monotonic_ns() - r["mono"] < 3_000_000_000]
+        leaders = [r for r in fresh if r["leader"] == r["node"]
+                   and sum(v["term"] == r["term"] and v["leader"] == r["node"] for v in fresh)
+                   > len(plan.members) // 2]
+        if len(leaders) != 1:
+            raise RuntimeError("Targeted fault had no uniquely observed leader")
+        target = [plan.members[leaders[0]["node"]]]
+    elif kinds == "node-crash":
+        target = [plan.members[plan.fault["node"]]]
+    else:
+        target = [m for m in plan.members if m["region"] == plan.fault["region"]]
+    names = [f"node-{m['id']}" for m in target]
+    event = {"kind": kinds, "nodes": [m["id"] for m in target], "scheduledInjectSeconds": plan.timeline["inject"],
+             "scheduledHealSeconds": plan.timeline["heal"], "rolesBefore": latest,
+             "injectMonoNs": time.monotonic_ns()}
+    if kinds == "region-partition":
+        for a in plan.members:
+            for b in plan.members:
+                if (a in target) != (b in target):
+                    compose.node(a, *drop_filter(b["host"]))
+    else:
+        compose("kill", "-s", "SIGKILL", *names)
+    event["injectedMonoNs"] = time.monotonic_ns()
+    json_write(compose.directory / "fault.json", event)
+    sleep_until(epoch_s + plan.timeline["heal"])
+    target_ids = {m["id"] for m in target}
+    frontier_samples = {row["node"]: row for row in compose.progress() if row["node"] not in target_ids}
+    sampled_at = time.monotonic_ns()
+    fresh = [row for row in frontier_samples.values() if sampled_at - row["mono"] < 3_000_000_000]
+    event["survivingFrontierSamples"] = fresh
+    event["referenceCommit"] = max((row["commit"] for row in fresh), default=None)
+    event["healMonoNs"] = time.monotonic_ns()
+    if kinds == "region-partition":
+        for a in plan.members:
+            compose.node(a, *clear_partition())
+        restored = plan.members
+    else:
+        compose("start", *names)
+        restored = target
+    event["healedMonoNs"] = time.monotonic_ns()
+    json_write(compose.directory / "fault.json", event)
+    return event, restored, target_ids
+
+
+@contextmanager
+def host_lock():
+    with Path("/tmp/geo-consensus-benchmark.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def identify(plan):
+    image = json.loads(command("docker", "image", "inspect", plan.image).stdout)[0]
+    labels = image["Config"].get("Labels") or {}
+    effective = plan.effective({"id": image["Id"], "digests": image.get("RepoDigests"),
+                                "commit": labels.get("org.opencontainers.image.revision")})
+    run_id = hashlib.sha256(json.dumps(effective, sort_keys=True).encode()).hexdigest()[:20]
+    return run_id, effective
+
+
+def run(plan, results):
+    run_id, effective = identify(plan)
+    with host_lock():
+        base = results.resolve() / "runs" / run_id
+        base.mkdir(parents=True, exist_ok=True)
+        quarantine = results / "raft-quarantine" / (effective["image"]["id"].removeprefix("sha256:") + ".json")
+        if quarantine.exists():
+            raise RuntimeError(f"Raft image is quarantined: {quarantine}")
+        previous = sorted(base.glob("attempt-*"))
+        attempt = len(previous) + 1
+        for stale in previous:
+            progress = stale / "status.json"
+            if progress.exists() and json.loads(progress.read_text())["status"] == "RUNNING":
+                Compose(stale, f"geo-{run_id}-{int(stale.name.split('-')[-1])}")(
+                    "--profile", "clients", "down", "--remove-orphans")
+                json_write(progress, {"status": "INFRA_FAILED", "error": "Interrupted attempt",
+                                     "correctness": "NOT_CHECKED"})
+        directory = base / f"attempt-{attempt:03d}"
+        directory.mkdir()
+        compose = Compose(directory, f"geo-{run_id}-{attempt}")
+        json_write(directory / "config.json", effective)
+        env = host_evidence(plan, base)
+        json_write(directory / "env.json", env)
+        json_write(directory / "status.json", {"status": "RUNNING", "correctness": "NOT_CHECKED"})
+        active = False
+        failure = None
+        correctness = "NOT_CHECKED"
+        try:
+            if not plan.smoke and env["physicalQualificationBlockers"]:
+                raise RuntimeError("; ".join(env["physicalQualificationBlockers"]))
+            if not plan.debug:
+                (directory / "network.json").write_bytes(plan.network_path.read_bytes())
+            render(plan, directory)
+            compose("--profile", "clients", "config", "--quiet")
+            env["clockBracketsNs"] = clock_evidence(plan.image)
+            env["qdiscScriptSha256"] = {str(m["id"]): sha(directory / f"node-{m['id']}" / "shape.sh")
+                                         for m in plan.members}
+            active = True
+            compose("up", "-d", f"node-{plan.preferred}")
+            compose("up", "-d")
+            env["initialLeader"] = wait_leader(compose, plan.members)
+            env["containerTc"] = compose.node(plan.members[0], "tc", "-V").stdout.strip()
+            env["qdiscsBefore"] = qdiscs(compose, plan, plan.members)
+            env["preflight"] = preflight(compose, plan)
+            json_write(directory / "env.json", env)
+            if not all(p["pass"] for p in env["preflight"]):
+                raise RuntimeError("Peer RTT, connectivity, or sample count failed preflight")
+            clients = [f"client-{i}" for i in range(len(plan.regions))]
+            compose("up", "-d", "--no-deps", *clients)
+            until = time.monotonic() + 100
+            while len(list(directory.glob("client-*/results/region-*-client-*/ready"))) != len(clients):
+                if time.monotonic() >= until:
+                    raise RuntimeError("Regional clients did not initialize before the start barrier")
+                time.sleep(.1)
+            epoch_ms = time.time_ns() // 1_000_000 + 2_000
+            epoch_s = time.monotonic() + (epoch_ms * 1_000_000 - time.time_ns()) / 1e9
+            env["startEpochMillis"] = epoch_ms
+            env["startMonoNs"] = int(epoch_s * 1e9)
+            temporary = directory / "sync" / "epoch.tmp"
+            temporary.write_text(f"{epoch_ms}\n")
+            temporary.replace(directory / "sync" / "start-epoch-ms")
+            restored = None
+            if plan.kind != "none":
+                fault, restored, ids = inject(compose, plan, epoch_s)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                after = pool.submit(preflight, compose, plan, ids) if restored else None
+                containers = [compose("ps", "-aq", name).stdout.strip() for name in clients]
+                exits = command("docker", "wait", *containers,
+                                timeout=max(20, epoch_s + plan.timeline["measureEnd"] + 20 - time.monotonic()))
+                if any(code != "0" for code in exits.stdout.split()):
+                    raise RuntimeError("At least one regional workload client failed")
+                if restored:
+                    env["postHealPreflight"] = after.result()
+                    env["qdiscsAfterHeal"] = qdiscs(compose, plan, restored)
+                    if not all(p["pass"] for p in env["postHealPreflight"]):
+                        raise RuntimeError("Post-heal peer connectivity failed verification")
+            progress = compose.progress()
+            json_write(directory / "node-progress.json", progress)
+            if restored:
+                frontier = fault["referenceCommit"]
+                fault["catchUp"] = {str(node): next(
+                    (r["mono"] for r in progress if r["node"] == node and r["mono"] >= fault["healMonoNs"]
+                     and frontier is not None and r["applied"] >= frontier), None) for node in ids}
+                json_write(directory / "fault.json", fault)
+            json_write(directory / "env.json", env)
+            write_report(directory)
+            correctness = check_run(directory, enabled=plan.config.get("checkHistory", True))["status"]
+            if correctness == "FAIL":
+                quarantine.parent.mkdir(parents=True, exist_ok=True)
+                json_write(quarantine, {"image": effective["image"], "attempt": str(directory)})
+        except KeyboardInterrupt:
+            failure = "Run interrupted"
+            raise
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+            failure = str(error)
+            if isinstance(error, subprocess.CalledProcessError):
+                failure += "\n" + (error.stderr or error.stdout or "")
+        finally:
+            if active:
+                (directory / "compose.log").write_text(compose.logs())
+                cleanup = compose("--profile", "clients", "down", "--remove-orphans", check=False)
+                if cleanup.returncode:
+                    failure = (failure or "") + "\nCleanup failed: " + cleanup.stderr
+            status = "PROTOCOL_FAILED" if correctness == "FAIL" else "INFRA_FAILED" if failure else "COMPLETED"
+            json_write(directory / "status.json", {"status": status, "error": failure, "correctness": correctness})
+        if failure or correctness == "FAIL":
+            raise RuntimeError(f"{directory}: {failure or 'Raft failed linearizability checking'}")
+        return directory
+
+
+def run_suite(path, results, resume=False):
+    plan = json.loads(path.read_text())
+    maximum = plan["maxInfrastructureAttempts"]
+    if type(maximum) is not int or maximum < 1:
+        raise ValueError("Suite requires an explicit positive infrastructure attempt budget")
+    for config in plan["runs"]:
+        run_plan = Plan((path.parent / config).resolve())
+        run_id, _ = identify(run_plan)
+        base = results.resolve() / "runs" / run_id
+        attempts = sorted(base.glob("attempt-*/status.json"))
+        if any(json.loads(p.read_text())["status"] == "PROTOCOL_FAILED" for p in attempts):
+            raise RuntimeError(f"Run {run_id} has a retained protocol failure")
+        if resume and any(json.loads(p.read_text())["status"] == "COMPLETED" for p in attempts):
+            continue
+        consumed = sum(json.loads(p.read_text())["status"] in ("INFRA_FAILED", "RUNNING") for p in attempts) if resume else 0
+        for _ in range(consumed, maximum):
+            try:
+                print(run(run_plan, results))
+                break
+            except RuntimeError:
+                last = sorted(base.glob("attempt-*/status.json"))
+                if not last or json.loads(last[-1].read_text())["status"] != "INFRA_FAILED":
+                    raise
+        else:
+            raise RuntimeError(f"Infrastructure attempt budget exhausted for {run_id}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("validate", "run", "run-suite", "resume"):
+        sub = commands.add_parser(name)
+        sub.add_argument("config", type=Path)
+        sub.add_argument("--results", type=Path, default=ROOT / "results")
+    for name in ("check", "report"):
+        commands.add_parser(name).add_argument("attempt", type=Path)
+    args = parser.parse_args()
+    if args.action == "check":
+        result = check_run(args.attempt)
+        print(json.dumps(result, indent=2))
+        if result["status"] != "PASS":
+            raise SystemExit(1)
+    elif args.action == "report":
+        print(json.dumps(write_report(args.attempt), indent=2))
+    elif args.action in ("run-suite", "resume"):
+        run_suite(args.config, args.results, args.action == "resume")
+    elif args.action == "validate":
+        plan = Plan(args.config)
+        print(json.dumps(plan.effective(plan.image), indent=2))
+    else:
+        print(run(Plan(args.config), args.results))
+
+
+if __name__ == "__main__":
+    main()

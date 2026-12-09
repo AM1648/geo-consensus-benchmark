@@ -25,6 +25,8 @@ public final class GrpcKvClient implements AutoCloseable {
     if (local.isEmpty()) {
       throw new IllegalArgumentException("Client region has no replicas");
     }
+    KvServiceGrpc
+        .getExecuteMethod(); // Initialize the method and protobuf marshallers before arrivals.
     channels = new GrpcChannels(local, null, region, limits, metrics);
   }
 
