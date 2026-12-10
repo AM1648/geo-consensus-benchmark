@@ -328,8 +328,11 @@ def qdiscs(compose, plan, members):
             match = options.get("match", {})
             if ("flowid" in options and match.get("mask") == "ffffffff" and match.get("off") == 16):
                 routes.add((options["flowid"], int(match["value"], 16)))
-        if (sum(q["kind"] == "netem" for q in stats) != len(plan.members) - 1
-                or sum(q["kind"] == "pfifo" for q in stats) != len(plan.members) - 1
+        netem = [q for q in stats if q["kind"] == "netem"]
+        rate = plan.config["ceilingMbit"] * 125_000  # tc reports bytes per second.
+        if (len(netem) != len(expected)
+                or {q.get("parent") for q in netem} != {parent for parent, _ in expected}
+                or any(q.get("options", {}).get("rate", {}).get("rate") != rate for q in netem)
                 or routes != expected or any(f.get("pref") == 1 for f in filters)):
             raise RuntimeError(f"Node {member['id']} qdisc or destination filter mismatch")
         evidence[str(member["id"])] = {"qdiscs": stats, "filters": filters,

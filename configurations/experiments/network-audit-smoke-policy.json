@@ -1,0 +1,9 @@
+{
+  "packets": 1600,
+  "intervalSeconds": 0.012,
+  "parallel": 3,
+  "confidence": 0.95,
+  "maxLossError": 0.005,
+  "jitterAbsoluteToleranceMs": 5,
+  "jitterRelativeTolerance": 0.35
+}

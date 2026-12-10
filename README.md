@@ -97,6 +97,21 @@ records the highest passing offered rate and the observed failing bound.
 For Parquet export, install `orchestrator/requirements-report.txt` in a Python
 environment and pass `--parquet` to `report`.
 
+Run the longer ICMP audit independently of client load.
+
+```sh
+python3 -m orchestrator.network_audit configurations/experiments/raft-smoke.json \
+  --policy configurations/experiments/network-audit-smoke-policy.json
+```
+
+The audit retains raw ping output, path statistics, and before/after qdisc
+evidence under `results/network-audits`. It probes both directions of each
+region pair and both directions between two replicas in each multi-replica
+region. The round-trip loss check reports inconclusive when the Wilson interval
+exceeds the stated error tolerance. The supplied policy is for a smoke run.
+Set the sample size and tolerances during the physical-host pilot, and
+separately validate one-way ordering and throughput under load.
+
 ## Development
 
 Install a Java 21 JDK. The Gradle Wrapper downloads the pinned Gradle distribution on

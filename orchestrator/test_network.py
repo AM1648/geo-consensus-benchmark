@@ -29,7 +29,9 @@ class NetworkTests(unittest.TestCase):
                     self.assertIn("NET_ADMIN", cfg["cap_add"])
                     self.assertTrue(any(volume.endswith(":/data") for volume in cfg["volumes"]))
                     script = (directory / service / "shape.sh").read_text()
-                    self.assertEqual(script.count("pfifo limit"), 2)
+                    netem_commands = [line for line in script.splitlines() if " netem limit " in line]
+                    self.assertEqual(len(netem_commands), 2)
+                    self.assertTrue(all(f"rate {plan.config['ceilingMbit']}mbit" in line for line in netem_commands))
                     self.assertTrue(all(addr not in script for addr in plan.client_ips.values()))
                 else:
                     self.assertNotIn("cap_add", cfg)

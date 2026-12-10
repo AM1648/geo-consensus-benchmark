@@ -77,6 +77,8 @@ class Matrix:
             link = self.link(source["region"], target["region"])
             loss = link.loss_percent
             seed_value = 1 + zlib.crc32(f"{seed}:{source['id']}:{target['id']}".encode())
+            # A nonzero netem rate keeps release times in arrival order. Use the
+            # HTB ceiling, which the host pilot must verify is nonbinding.
             lines.extend([
                 f"tc class add dev eth0 parent 1: classid 1:{index} htb rate {ceiling_mbit}mbit ceil {ceiling_mbit}mbit",
                 'seed_args=""',
@@ -84,9 +86,7 @@ class Matrix:
                 (f"tc qdisc add dev eth0 parent 1:{index} handle {index}: netem limit {queue_packets} "
                  f"delay {link.delay_us}us"
                  + (f" {link.jitter_us}us distribution normal" if link.jitter_us else "")
-                 + f" loss random {loss:.9f}% $seed_args"),
-                # Replace netem's time-sorting queue to retain FIFO order under jitter.
-                f"tc qdisc add dev eth0 parent {index}:1 pfifo limit {queue_packets}",
+                 + f" loss random {loss:.9f}% rate {ceiling_mbit}mbit $seed_args"),
                 f"tc filter add dev eth0 parent 1: protocol ip prio 10 u32 match ip dst {destination}/32 flowid 1:{index}",
             ])
         return "\n".join(lines) + "\n"
