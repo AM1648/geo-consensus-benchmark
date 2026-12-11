@@ -8,7 +8,7 @@ TEST-002 [F] At least 1,000 randomized simulation seeds per fundamental protocol
 |---|---|
 | G1 functionality | GET/PUT, concurrent requests, forwarding, no local reads |
 | G2 safety | Published invariants hold in required tests |
-| G3 linearizability | Every mandatory correctness history PASS; UNKNOWN not a pass |
+| G3 linearizability | Every mandatory correctness history receives PASS from Porcupine |
 | G4 dedup | Logical effect once and cached result correct under retries and crashes |
 | G5 durability | Acknowledged operations survive supported crashes; simulated unsynced loss |
 | G6 recovery | Interrupted instances recover safely, eventual progress when assumptions hold |

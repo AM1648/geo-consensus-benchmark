@@ -52,18 +52,22 @@ M3 covers follower-to-leader client forwarding and the runnable container benchm
 - [x] M3-002 — Run the regional Java open-loop workload client with seeded arrivals, key locality and distributions, bounded requests, and deadline-aware retries. Record operation, attempt and traffic evidence. Validate the packaged client against Raft across a process crash and restart.
 - [x] M3-003 — Acquire a 30-day seven-region IPv4 Atlas mesh, preserve source data and hashes, and record T1–T4 region assignments.
 - [x] M3-004 — Run the Compose baseline with fixed replica addresses, persistent data directories, startup shaping, regional clients, an epoch barrier, and peer RTT and common-clock preflight.
-- [x] M3-005 — Validate the history adapter and the bounded register checker on overlapping and indeterminate operations and on a real Raft smoke history. Retain the compressed history and per-run summaries.
-- [x] M3-006 — Run the measured-WAN Compose smoke baseline, node crash, regional crash, regional partition and current-leader crash. Each history passed checking. The shortened windows can right-censor catch-up.
+- [x] M3-005 — Validate the bounded Go Porcupine adapter on valid and invalid histories, including overlaps, indeterminate writes, retries, late results and offline rechecks. Retain the compressed history and per-run verdicts.
+- [x] M3-006 — Run the measured-WAN Compose smoke baseline, node crash, regional crash, regional partition and current-leader crash. The original smoke histories passed the former Python checker. The shortened windows can right-censor catch-up.
 - [x] M3-007 — Implement and test closed-loop capacity sweep, open-loop rate validation, and Parquet export. The production calibration runs depend on M3-008.
-- [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. The available 3-CPU, 6-GiB LXC workspace passes smoke runs. The production T1 calibration stopped before node startup because the workspace is virtualized and the requested CPU, memory and disk envelope exceeds its capacity.
+- [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. Externally blocked on a suitable physical host. The earlier T1 pilot stopped before node startup on LXC. The current KVM smoke host also fails T1 qualification due to virtualization and insufficient CPU reserve.
+
+Porcupine v1.3.1 passed all five fresh smoke histories under the revised profile using a
+local UID mapping for rootless Compose. Offline rechecks reproduced the verdicts without
+overwriting the captured evidence. The earlier Python-checked histories were unavailable for rechecking.
 
 M3 remains open at M3-008. The Raft smoke suite uses three replicas and shortened fault windows.
 Historical ICMP audits observed 859 out-of-order replies in 9,600 probes with the original
 FIFO qdisc setup and zero with the subsequent NetEm rate-scheduled setup, which passed the
 smoke RTT, jitter and loss checks on all six paths. These observations belong to those
-configurations. The revised NetEm profile allows delay/jitter-induced reordering and records
-it without a threshold. Production-topology smoke runs, network qualification including
-verification that the HTB ceilings are nonbinding, and calibration evidence require the
-physical benchmark host.
+configurations. Under the revised delay/jitter/loss profile, a fresh smoke audit passed all six
+paths and recorded 719 out-of-order replies in 9,600 ICMP probes. Production-topology smoke runs,
+network qualification including verification that the HTB ceilings are nonbinding, and calibration
+evidence require the physical benchmark host.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

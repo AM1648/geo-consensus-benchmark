@@ -16,7 +16,7 @@ import subprocess
 import time
 
 from orchestrator.network import Matrix, clear_partition, drop_filter
-from orchestrator.checker import check_run
+from orchestrator.checker import DEFAULT_MAX_OPERATIONS, DEFAULT_SECONDS, check_run
 from orchestrator.report import write_report
 
 
@@ -416,12 +416,16 @@ def identify(plan):
     return run_id, effective
 
 
+def quarantine_path(results, effective):
+    return results / "raft-quarantine" / (effective["image"]["id"].removeprefix("sha256:") + ".json")
+
+
 def run(plan, results):
     run_id, effective = identify(plan)
     with host_lock():
         base = results.resolve() / "runs" / run_id
         base.mkdir(parents=True, exist_ok=True)
-        quarantine = results / "raft-quarantine" / (effective["image"]["id"].removeprefix("sha256:") + ".json")
+        quarantine = quarantine_path(results, effective)
         if quarantine.exists():
             raise RuntimeError(f"Raft image is quarantined: {quarantine}")
         previous = sorted(base.glob("attempt-*"))
@@ -536,7 +540,10 @@ def run_suite(path, results, resume=False):
             entry = {"config": entry}
         run_plan = Plan((path.parent / entry["config"]).resolve(),
                         {key: value for key, value in entry.items() if key != "config"})
-        run_id, _ = identify(run_plan)
+        run_id, effective = identify(run_plan)
+        quarantine = quarantine_path(results, effective)
+        if quarantine.exists():
+            raise RuntimeError(f"Raft image is quarantined: {quarantine}")
         base = results.resolve() / "runs" / run_id
         attempts = sorted(base.glob("attempt-*/status.json"))
         if any(json.loads(p.read_text())["status"] == "PROTOCOL_FAILED" for p in attempts):
@@ -570,20 +577,28 @@ def main():
         sub.add_argument("attempt", type=Path)
         if name == "report":
             sub.add_argument("--parquet", action="store_true")
+        else:
+            sub.add_argument("--seconds", type=int, default=DEFAULT_SECONDS)
+            sub.add_argument("--max-operations-per-key", type=int, default=DEFAULT_MAX_OPERATIONS)
     args = parser.parse_args()
     if args.action == "check":
-        result = check_run(args.attempt)
-        status_path = args.attempt / "status.json"
-        status = json.loads(status_path.read_text())
-        status["correctness"] = result["status"]
-        if result["status"] == "FAIL":
-            status["status"] = "PROTOCOL_FAILED"
-            effective = json.loads((args.attempt / "config.json").read_text())
-            quarantine = args.attempt.resolve().parents[2] / "raft-quarantine"
-            quarantine.mkdir(exist_ok=True)
-            json_write(quarantine / (effective["image"]["id"].removeprefix("sha256:") + ".json"),
-                       {"image": effective["image"], "attempt": str(args.attempt)})
-        json_write(status_path, status)
+        attempt = args.attempt.resolve()
+        if not attempt.is_dir():
+            parser.error("check requires an existing attempt directory")
+        status = attempt / "status.json"
+        if status.is_file() and json.loads(status.read_text()).get("status") == "RUNNING":
+            parser.error("offline checking requires a finished attempt")
+        if args.seconds <= 0 or args.max_operations_per_key <= 0:
+            parser.error("checker limits must be positive")
+        result = check_run(attempt, recheck=True, seconds=args.seconds,
+                           max_operations=args.max_operations_per_key)
+        config = attempt / "config.json"
+        if result["status"] == "FAIL" and config.is_file() and attempt.parent.parent.name == "runs":
+            effective = json.loads(config.read_text())
+            quarantine = quarantine_path(attempt.parent.parent.parent, effective)
+            quarantine.parent.mkdir(exist_ok=True)
+            json_write(quarantine, {"image": effective["image"], "attempt": str(attempt),
+                                    "evidence": result["evidence"]})
         print(json.dumps(result, indent=2))
         if result["status"] != "PASS":
             raise SystemExit(1)

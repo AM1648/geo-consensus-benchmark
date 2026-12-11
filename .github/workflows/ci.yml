@@ -21,6 +21,12 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: ./gradlew --no-daemon build
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: checker/go.mod
+          cache-dependency-path: checker/go.sum
+      - run: go build -o build/porcupine-checker .
+        working-directory: checker
       - run: python3 -m unittest discover -s orchestrator -p 'test_*.py'
       - name: Annotate failed Java tests
         if: failure()

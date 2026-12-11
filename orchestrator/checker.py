@@ -1,78 +1,18 @@
-"""Exact bounded linearizability checks for independent benchmark registers."""
+"""Validate and archive benchmark histories, then check them with Porcupine."""
 import csv
 from collections import defaultdict
-from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import subprocess
-import time
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 
-@dataclass(frozen=True)
-class Operation:
-    client: str
-    sequence: int
-    key: str
-    start: int
-    end: int | None
-    write: bool
-    value: str
-
-    @property
-    def identity(self):
-        return f"{self.client}/{self.sequence}"
-
-
-class SearchLimit(Exception):
-    pass
-
-
-def search_register(initial, operations, *, deadline_ns, max_states, max_operations):
-    observed = {op.value for op in operations if not op.write and op.end is not None}
-    # Unreturned reads can be dropped. A pending write is required only if an observed read
-    # returned its unique value. Dropping every other pending write preserves all observations.
-    ops = sorted((op for op in operations if op.end is not None or (op.write and op.value in observed)),
-                 key=lambda op: (op.end is None, op.end, op.start))
-    if len(ops) > max_operations:
-        raise SearchLimit("per-register operation limit")
-    if not ops:
-        return True
-
-    # An unplaced operation can be first iff it starts no later than the earliest unplaced return.
-    # This encodes the interval real-time order, including pending writes with no return.
-    starts = sorted(range(len(ops)), key=lambda index: ops[index].start)
-    eligible = []
-    cursor = mask = 0
-    for op in ops:
-        while cursor < len(starts) and (op.end is None or ops[starts[cursor]].start <= op.end):
-            mask |= 1 << starts[cursor]
-            cursor += 1
-        eligible.append(mask)
-
-    state = ((1 << len(ops)) - 1, initial)
-    seen = {state}
-    stack = [(state[0], state[1], eligible[0] & state[0])]
-    while stack:
-        if time.monotonic_ns() >= deadline_ns or len(seen) > max_states:
-            raise SearchLimit("search time or state limit")
-        remaining, value, choices = stack.pop()
-        if not choices:
-            continue
-        take = choices & -choices
-        if choices != take:
-            stack.append((remaining, value, choices ^ take))
-        op = ops[take.bit_length() - 1]
-        if not op.write and value != op.value:
-            continue
-        rest = remaining ^ take
-        if not rest:
-            return True
-        following = (rest, op.value if op.write else value)
-        if following not in seen:
-            seen.add(following)
-            bound = (rest & -rest).bit_length() - 1
-            stack.append((rest, following[1], eligible[bound] & rest))
-    return False
+CHECKER = Path(__file__).resolve().parents[1] / "checker/build/porcupine-checker"
+DEFAULT_SECONDS = 10
+DEFAULT_MAX_OPERATIONS = 4096
 
 
 def properties(path):
@@ -100,21 +40,23 @@ def read_history(directory):
             for row in csv.DictReader(stream):
                 sequence = int(row["sequence"])
                 events = attempts.pop(sequence, [])
-                started = [a for a in events if a["status"] == "STARTED"]
+                started = {int(a["attempt"]): a for a in events if a["status"] == "STARTED"}
                 completed = [a for a in events if a["status"] != "STARTED"]
+                completions = {int(a["attempt"]): a for a in completed}
                 count = int(row["attempts"])
-                if (sequence in seen or len(started) != count
-                        or {int(a["attempt"]) for a in started} != set(range(1, count + 1))
-                        or len({a["attempt"] for a in completed}) != len(completed)
-                        or any(a["attempt"] not in {s["attempt"] for s in started} for a in completed)):
+                if (sequence in seen or count != len(events) - len(completed)
+                        or started.keys() != set(range(1, count + 1))
+                        or len(completions) != len(completed) or not completions.keys() <= started.keys()
+                        or any(a["sent_ns"] != started[i]["sent_ns"]
+                               or int(a["completed_ns"]) < int(a["sent_ns"]) for i, a in completions.items())):
                     raise ValueError(f"Incomplete or duplicated evidence for {client}/{sequence}")
                 seen.add(sequence)
                 first = int(row["first_send_ns"]) if row["first_send_ns"] else None
-                if (first is None) != (not started) or (started and first != int(started[0]["sent_ns"])):
+                if (first is None) != (not started) or (started and first != int(started[1]["sent_ns"])):
                     raise ValueError(f"Incorrect first send time for {client}/{sequence}")
                 success = [a for a in completed if a["status"] == "OK"]
-                if len(success) > 1:
-                    raise ValueError(f"Multiple successful attempts for {client}/{sequence}")
+                if len(success) > 1 or (success and len(completed) != count):
+                    raise ValueError(f"Inconsistent successful attempt evidence for {client}/{sequence}")
                 end = int(row["terminal_ns"])
                 output = row["output_value_id"]
                 outcome = row["outcome"]
@@ -125,9 +67,16 @@ def read_history(directory):
                         raise ValueError(f"Missing successful attempt for {client}/{sequence}")
                 elif success and (outcome != "INDETERMINATE" or success[0]["late"] != "true"):
                     raise ValueError(f"Unexpected successful attempt for {client}/{sequence}")
+                if outcome == "DEFINITE_FAILURE" and (
+                        not completed or len(completed) != count
+                        or any(a["status"] not in ("ABORTED", "RESOURCE_EXHAUSTED", "INVALID_ARGUMENT")
+                               or a["late"] != "false" or int(a["completed_ns"]) > end for a in completed)):
+                    raise ValueError(f"Definite failure lacks definitive attempt responses for {client}/{sequence}")
                 if success:
                     # A received late result is still an observed response for correctness.
                     end, output = int(success[0]["completed_ns"]), success[0]["output_value_id"]
+                elif outcome == "DEFINITE_FAILURE":
+                    end = max(int(a["completed_ns"]) for a in completed)
                 if first is not None and end < first:
                     raise ValueError(f"Response precedes invocation for {client}/{sequence}")
                 if outcome not in ("SUCCESS", "INDETERMINATE", "DEFINITE_FAILURE", "CLIENT_CAPACITY",
@@ -144,90 +93,101 @@ def read_history(directory):
             raise ValueError(f"Incomplete sequence for {client}")
 
 
-def check_records(records, *, seconds=10, max_states=100_000, max_operations=4096):
-    deadline = time.monotonic_ns() + int(seconds * 1e9)
-    by_key = defaultdict(list)
-    identities = set()
-    writes = set()
-    count = 0
-    for row in records:
-        if row["responseNs"] is None and (row["outcome"] != "INDETERMINATE" or row["operation"] != "PUT"):
-            continue
-        if row["outcome"] in ("DEFINITE_FAILURE", "CLIENT_CAPACITY", "EXPIRED_BEFORE_SEND"):
-            continue
-        write = row["operation"] == "PUT"
-        value = row["inputValueId"] if write else row["outputValueId"]
-        identity = (row["client"], row["sequence"])
-        if (row["operation"] not in ("PUT", "GET") or row["invocationNs"] is None
-                or not value or identity in identities or not row["key"].startswith("key-")):
-            raise ValueError(f"Invalid operation evidence for {identity}")
-        if write and (not value.startswith("write:") or value in writes):
-            raise ValueError(f"Invalid or reused write value ID for {identity}")
-        if write:
-            writes.add(value)
-        identities.add(identity)
-        by_key[row["key"]].append(Operation(*identity, row["key"], row["invocationNs"], row["responseNs"],
-                                           write, value))
-        count += row["responseNs"] is not None
-    if count == 0:
-        return {"status": "UNKNOWN", "reason": "no observed successful operations"}
-    limited = []
-    for key, ops in by_key.items():
-        try:
-            if not search_register("genesis:" + key.removeprefix("key-"), ops, deadline_ns=deadline,
-                                   max_states=max_states, max_operations=max_operations):
-                return {"status": "FAIL", "key": key, "operations": [op.identity for op in ops]}
-        except SearchLimit as failure:
-            limited.append({"key": key, "reason": str(failure)})
-    if limited:
-        return {"status": "UNKNOWN", "limitsReached": limited}
-    return {"status": "PASS", "successfulOperations": count, "keys": len(by_key)}
+def check_records(records, *, seconds=DEFAULT_SECONDS, max_operations=DEFAULT_MAX_OPERATIONS):
+    fields = ("client", "sequence", "key", "operation", "outcome", "inputValueId", "outputValueId",
+              "invocationNs", "responseNs")
+    if not CHECKER.is_file():
+        raise RuntimeError("Checker binary missing. Build it with (cd checker && go build -o build/porcupine-checker .)")
+    process = subprocess.run([CHECKER, "-timeout", f"{seconds}s", "-max-operations-per-key", str(max_operations)],
+                             input=json.dumps([{field: row[field] for field in fields} for row in records]),
+                             text=True, capture_output=True, timeout=seconds + 5)
+    if process.returncode:
+        raise RuntimeError(f"Checker process exited {process.returncode}: {process.stderr.strip()}")
+    result = json.loads(process.stdout)
+    if result.get("status") not in ("PASS", "FAIL", "UNKNOWN") or not result.get("engineVersion"):
+        raise ValueError("Invalid Porcupine result")
+    return {"engine": "porcupine", **result}
 
 
-def checked_clock(directory):
+def checked_clock(directory, records):
     environment = json.loads((directory / "env.json").read_text())
     evidence = environment.get("clockBracketsNs", [])
     if len(evidence) < 2 or not all(samples and all(lo <= nano <= hi for lo, nano, hi in samples)
                                     for samples in evidence):
         return False
-    # The observed JVMs also have to agree with the shared launch epoch. This is a startup
-    # sanity check on the wall-time mapping, not a tolerance applied to operation ordering.
+    # Verify the JVMs' common launch epoch, including when only the archive remains.
+    if any(abs(row["epochMonotonicNs"] - environment["startMonoNs"]) > 5_000_000 for row in records):
+        return False
     for path in directory.glob("client-*/results/region-*-client-*/run.properties"):
         client = properties(path)
-        if (int(client["startEpochMillis"]) != environment["startEpochMillis"]
-                or abs(int(client["startMonotonicNanos"]) - environment["startMonoNs"]) > 5_000_000):
+        if int(client["startEpochMillis"]) != environment["startEpochMillis"]:
             return False
     return True
 
 
-def check_run(directory, *, enabled=True, seconds=10, max_states=100_000, max_operations=4096):
+def read_archive(archive):
+    process = subprocess.run(["zstd", "-q", "-d", "-c", "--", archive], text=True,
+                             capture_output=True, check=True, timeout=30)
+    return [json.loads(line) for line in process.stdout.splitlines()]
+
+
+def archived_history(directory, archive):
+    if archive.exists():
+        return read_archive(archive)
+    records = list(read_history(directory))
+    with NamedTemporaryFile(dir=directory, suffix=".tmp", delete=False) as target:
+        temporary = Path(target.name)
+        try:
+            subprocess.run(["zstd", "-q", "-c"], stdout=target, check=True, timeout=30,
+                           input="".join(json.dumps(row, separators=(",", ":")) + "\n" for row in records).encode())
+            try:
+                archive.hardlink_to(temporary)
+            except FileExistsError:
+                return read_archive(archive)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return records
+
+
+def record_verdict(directory, destination, result, *, recheck):
+    if recheck:
+        rechecks = directory / "correctness-rechecks"
+        rechecks.mkdir(exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        destination = rechecks / f"{stamp}-{uuid4().hex}.json"
+    with NamedTemporaryFile(dir=destination.parent, mode="w", suffix=".tmp", delete=False) as target:
+        temporary = Path(target.name)
+        try:
+            json.dump(result, target, indent=2)
+            target.write("\n")
+            target.flush()
+            destination.hardlink_to(temporary)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return {**result, "evidence": str(destination.relative_to(directory))}
+
+
+def check_run(directory, *, enabled=True, recheck=False, seconds=DEFAULT_SECONDS,
+              max_operations=DEFAULT_MAX_OPERATIONS):
     destination = directory / "correctness.json"
-    if destination.exists():
-        previous = json.loads(destination.read_text())
-        if previous["status"] != "NOT_CHECKED" or not enabled:
-            return previous
+    if destination.exists() and not recheck:
+        return json.loads(destination.read_text())
     result = {"status": "NOT_CHECKED"}
     if enabled:
+        archive = directory / "history.jsonl.zst"
+        evidence = {"engine": "porcupine", "checkedAtUtc": datetime.now(timezone.utc).isoformat(),
+                    "limits": {"seconds": seconds, "maxOperationsPerKey": max_operations}}
         try:
-            records = list(read_history(directory))
-            archive = directory / "history.jsonl.zst"
-            if not archive.exists():
-                temporary = archive.with_suffix(".tmp")
-                with temporary.open("wb") as target:
-                    with subprocess.Popen(["zstd", "-q", "-c"], stdin=subprocess.PIPE, stdout=target) as process:
-                        for row in records:
-                            process.stdin.write((json.dumps(row, separators=(",", ":")) + "\n").encode())
-                        process.stdin.close()
-                        if process.wait(timeout=30):
-                            raise RuntimeError("Could not compress correctness history")
-                temporary.replace(archive)
-            limits = {"seconds": seconds, "maxStatesPerKey": max_states, "maxOperationsPerKey": max_operations}
-            result = (check_records(records, seconds=seconds, max_states=max_states, max_operations=max_operations)
-                      if checked_clock(directory) else {"status": "UNKNOWN", "reason": "missing verified host clock mapping"})
-            result["limits"] = limits
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as failure:
+            records = archived_history(directory, archive)
+            digest = hashlib.sha256()
+            with archive.open("rb") as history:
+                for block in iter(lambda: history.read(1024 * 1024), b""):
+                    digest.update(block)
+            evidence["historySha256"] = digest.hexdigest()
+            if not checked_clock(directory, records):
+                raise ValueError("missing verified host clock mapping")
+            result = check_records(records, seconds=seconds, max_operations=max_operations)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as failure:
             result = {"status": "UNKNOWN", "reason": str(failure)}
-    temporary = destination.with_suffix(".tmp")
-    temporary.write_text(json.dumps(result, indent=2) + "\n")
-    temporary.replace(destination)
-    return result
+        result = {**evidence, **result}
+    return record_verdict(directory, destination, result, recheck=recheck)

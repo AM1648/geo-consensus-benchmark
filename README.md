@@ -57,10 +57,12 @@ the same output directory to preserve earlier evidence.
 
 ## Run the Docker Compose smoke test
 
-Build both launchers and the shared image on Linux with Docker Compose installed.
+Build both launchers, the shared image and the host-side checker on Linux with Docker Compose,
+`zstd`, and the Go version in `checker/go.mod`.
 
 ```sh
 ./gradlew :applications:node:installDist :applications:client:installDist
+(cd checker && go build -o build/porcupine-checker .)
 docker build --build-arg BUILD_COMMIT="$(git rev-parse HEAD)" -t geoconsensus:local -f deployment/Dockerfile .
 python3 -m orchestrator.bench validate configurations/experiments/raft-smoke.json
 python3 -m orchestrator.bench run configurations/experiments/raft-smoke.json
@@ -72,9 +74,13 @@ client CSVs, sampled node progress, and a summary under `results/runs`. The clie
 start barrier lets all JVMs initialize before the shared start. The runner uses
 `zstd` to archive full histories when checking is enabled.
 
-Use `python3 -m orchestrator.bench check <attempt-dir>` to check a collected
-history and `python3 -m orchestrator.bench report <attempt-dir>` to rebuild its
-summary. A suite JSON lists config paths in `runs` and an explicit
+Use `python3 -m orchestrator.bench check <attempt-dir>` to check a retained
+history with Porcupine. For an UNKNOWN due to limits, repeat with
+`--seconds 60 --max-operations-per-key 16384`, for example. Rechecks use the
+compressed history when available and save a new verdict under
+`correctness-rechecks/`, preserving the original verdict and run status.
+Use `python3 -m orchestrator.bench report <attempt-dir>` to rebuild its summary.
+A suite JSON lists config paths in `runs` and an explicit
 `maxInfrastructureAttempts` for `run-suite` and `resume`.
 
 Run the shortened crash and partition cases with

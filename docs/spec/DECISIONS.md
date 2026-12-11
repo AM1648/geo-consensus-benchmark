@@ -20,19 +20,20 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Development workflow | Keep nine specs plus AGENTS.md and DEVELOPMENT.md; risk-based testing without weakening acceptance gates; one implementing agent, research/review on demand; routine engineering autonomy; incremental shared infrastructure and overlapping M1–M3 where useful. |
 | GitHub and publication | Public GitHub repository and Apache License 2.0 from the first public commit. Use `dev` for ordinary development and integration, with feature branches from `dev` for substantial, risky or isolated work. Commit and push each validated step. Reserve `main` for validated milestones with explicit owner approval. Run one fast CI workflow on pushes and pull requests for both branches. Pull requests are optional. See DEVELOPMENT.md for publication rules. |
 | Project review — WAN | Allow delay/jitter-induced NetEm reordering. Remove the FIFO and NetEm rate-scheduling requirements. Record observed reordering without an acceptance threshold or an inference about real-world rates. Keep nonbinding HTB ceilings and preserve results with their original shaping configuration. |
+| Project review — linearizability | Require pinned Go Porcupine as the sole search engine. Retain the Python history adapter and immutable evidence. Preserve previous verdicts and store each offline recheck with engine version, limits and history hash. |
 
 ## Explicitly unresolved / engineering defaults
 
 | Item | Status and resolution |
 |---|---|
 | Network data | Seven IPv4 Atlas anchors and T1–T4 assignment recorded for the 2026-11-08 through 2026-12-08 UTC window. The versioned manifest records both directions, sample counts, source URLs and raw hashes. Netem and production host validation remain open. |
-| Physical host | The available LXC workspace has 3 CPU cores, 6 GiB RAM and an 8.6 GiB free ZFS workspace at inspection. It ran three-replica smoke tests. The T1 pilot profile is over its CPU, memory and disk envelope. Production qualification requires the physical benchmark host. |
+| Physical host | The original LXC workspace had 3 CPU cores, 6 GiB RAM and 8.6 GiB free on ZFS at inspection. It ran three-replica smoke tests. The T1 pilot profile exceeded its CPU, memory and disk envelope. Production qualification requires the physical benchmark host. |
 | EPaxos* | Optimized non-thrifty form and concrete f/e proposed; verify complete recovery transition map and crash-recovery adaptations. |
 | SwiftPaxos | C2 verified; nearest-peer quorum and proxy execution completion are explicit project policies; audit against all recovery branches. |
 | WPaxos | Variable-zone local-majority quorum proof derived; validate source compatibility and implementation. Adaptive window/threshold/cooldown and balanced ownership genesis procedure require freeze. |
 | Snapshots/persistence | Shared WAL v1 and snapshot v1 are recorded in STORE-002 and STORE-003. Each protocol still requires a transition, safe-cut, and serialization audit before implementation. Primary experiments retain the WAL. |
 | Retry/dedup | Same-ID conflict handling is conservative safety refinement; test interaction with generalized consensus and replay. |
-| Checker | Validate indeterminate requests, clock mapping, history schema and limits; benchmark checks configurable. |
+| Checker | Finalize checker bounds and validate evidence and clock mapping at production scale. Benchmark checks remain configurable. |
 | Timers / queue limits | Exact deterministic formulas, maximum outstanding and queue capacities pilot-determined. |
 | Calibration | Freeze numerical backlog criterion, rate increments/caps and repeat policy; no measured rates yet. |
 | Fault/recovery | Freeze target observation windows, exact recovery timing/censor conventions and protocol-native frontier capture. |
