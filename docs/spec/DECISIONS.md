@@ -19,6 +19,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | 13 | WPaxos adaptive stealing, balanced initial ownership with no workload knowledge. |
 | Development workflow | Keep nine specs plus AGENTS.md and DEVELOPMENT.md; risk-based testing without weakening acceptance gates; one implementing agent, research/review on demand; routine engineering autonomy; incremental shared infrastructure and overlapping M1–M3 where useful. |
 | GitHub and publication | Public GitHub repository and Apache License 2.0 from the first public commit. Use `dev` for ordinary development and integration, with feature branches from `dev` for substantial, risky or isolated work. Commit and push each validated step. Reserve `main` for validated milestones with explicit owner approval. Run one fast CI workflow on pushes and pull requests for both branches. Pull requests are optional. See DEVELOPMENT.md for publication rules. |
+| Project review — WAN | Allow delay/jitter-induced NetEm reordering. Remove the FIFO and NetEm rate-scheduling requirements. Record observed reordering without an acceptance threshold or an inference about real-world rates. Keep nonbinding HTB ceilings and preserve results with their original shaping configuration. |
 
 ## Explicitly unresolved / engineering defaults
 
@@ -36,6 +37,6 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Calibration | Freeze numerical backlog criterion, rate increments/caps and repeat policy; no measured rates yet. |
 | Fault/recovery | Freeze target observation windows, exact recovery timing/censor conventions and protocol-native frontier capture. |
 | Experiment counts | Pre-dedup counts verified arithmetically; exact dedup only after rates and effective configs freeze. |
-| Network verification | Validate netem jitter/order, class ceilings and statistically sufficient samples; per-run short probe not loss certification. |
+| Network verification | Validate NetEm RTT, jitter and loss with statistically sufficient samples and confirm HTB ceilings are nonbinding. Record reordering as an observation; per-run short probe not loss certification. |
 
 These open items are disclosed rather than filled with invented measurements or protocol rules. Engineering defaults in supporting specs (e.g. C2 nearest-peer selection, WAL format, conservative same-ID dependency, WPaxos adaptive hysteresis, RTT fallback, clock mapping) are proposed concrete refinements of approved policies, not independently user-approved parameter values. Resolve or record before their affected implementation/experiment gates. No protocol code or experimental data is delivered by this package.

@@ -58,10 +58,12 @@ M3 covers follower-to-leader client forwarding and the runnable container benchm
 - [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. The available 3-CPU, 6-GiB LXC workspace passes smoke runs. The production T1 calibration stopped before node startup because the workspace is virtualized and the requested CPU, memory and disk envelope exceeds its capacity.
 
 M3 remains open at M3-008. The Raft smoke suite uses three replicas and shortened fault windows.
-The ICMP audit detected 859 out-of-order replies in 9,600 probes with the original qdisc setup.
-Using netem's rate scheduler at the existing HTB ceiling preserved reply order in the repeat audit,
-and all six paths met the smoke RTT, jitter and loss checks. Production-topology smoke runs,
-one-way ordering under load, verification that the ceiling exceeds actual throughput, and
-calibration evidence require the physical benchmark host.
+Historical ICMP audits observed 859 out-of-order replies in 9,600 probes with the original
+FIFO qdisc setup and zero with the subsequent NetEm rate-scheduled setup, which passed the
+smoke RTT, jitter and loss checks on all six paths. These observations belong to those
+configurations. The revised NetEm profile allows delay/jitter-induced reordering and records
+it without a threshold. Production-topology smoke runs, network qualification including
+verification that the HTB ceilings are nonbinding, and calibration evidence require the
+physical benchmark host.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

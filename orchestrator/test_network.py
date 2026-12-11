@@ -21,6 +21,7 @@ class NetworkTests(unittest.TestCase):
             directory = Path(tmp)
             render(plan, directory)
             compose = json.loads((directory / "compose.json").read_text())
+            self.assertEqual(plan.effective(plan.image)["shapingProfile"], "netem-delay-jitter-loss-v1")
             services = compose["services"]
             self.assertEqual(len(services), 6)
             for service, cfg in services.items():
@@ -31,7 +32,13 @@ class NetworkTests(unittest.TestCase):
                     script = (directory / service / "shape.sh").read_text()
                     netem_commands = [line for line in script.splitlines() if " netem limit " in line]
                     self.assertEqual(len(netem_commands), 2)
-                    self.assertTrue(all(f"rate {plan.config['ceilingMbit']}mbit" in line for line in netem_commands))
+                    for line in netem_commands:
+                        self.assertIn(f"netem limit {plan.config['queuePackets']} delay ", line)
+                        self.assertIn("distribution normal loss random", line)
+                        self.assertTrue({"rate", "reorder", "gap"}.isdisjoint(line.split()))
+                    ceiling = plan.config["ceilingMbit"]
+                    self.assertEqual(script.count(f"htb rate {ceiling}mbit ceil {ceiling}mbit"), 2)
+                    self.assertNotIn("pfifo", script)
                     self.assertTrue(all(addr not in script for addr in plan.client_ips.values()))
                 else:
                     self.assertNotIn("cap_add", cfg)

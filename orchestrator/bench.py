@@ -128,6 +128,7 @@ class Plan:
 
     def effective(self, image):
         return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
+                "shapingProfile": "netem-delay-jitter-loss-v1",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": self.preferred}
 
@@ -329,10 +330,12 @@ def qdiscs(compose, plan, members):
             if ("flowid" in options and match.get("mask") == "ffffffff" and match.get("off") == 16):
                 routes.add((options["flowid"], int(match["value"], 16)))
         netem = [q for q in stats if q["kind"] == "netem"]
-        rate = plan.config["ceilingMbit"] * 125_000  # tc reports bytes per second.
+        options = [q.get("options", {}) for q in netem]
         if (len(netem) != len(expected)
                 or {q.get("parent") for q in netem} != {parent for parent, _ in expected}
-                or any(q.get("options", {}).get("rate", {}).get("rate") != rate for q in netem)
+                or any(q["kind"] not in ("htb", "netem") for q in stats)
+                or any(o.get("limit") != plan.config["queuePackets"] or o.get("rate")
+                       or o.get("reorder") or o.get("gap") for o in options)
                 or routes != expected or any(f.get("pref") == 1 for f in filters)):
             raise RuntimeError(f"Node {member['id']} qdisc or destination filter mismatch")
         evidence[str(member["id"])] = {"qdiscs": stats, "filters": filters,

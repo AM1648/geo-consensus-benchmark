@@ -78,8 +78,7 @@ def summarize_probe(stdout, link, policy):
         "expectedRoundTripLoss": link.round_trip_loss, "roundTripLoss": (sent - received) / sent,
         "lossWilsonInterval": [low, high],
         "checks": {**timing, "roundTripLoss": loss,
-                   "replyOrder": "FAIL" if out_of_order or duplicates else
-                                 "PASS" if received > 1 else "INCONCLUSIVE"},
+                   "duplicateReplies": "FAIL" if duplicates else "PASS"},
     }
 
 

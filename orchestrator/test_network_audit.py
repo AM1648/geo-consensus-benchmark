@@ -24,7 +24,18 @@ class NetworkAuditTests(unittest.TestCase):
         self.assertEqual(report["rttStddevMs"], 1)
         self.assertEqual(report["duplicates"], 1)
         self.assertEqual(report["outOfOrderReplies"], 1)
-        self.assertEqual(report["checks"]["replyOrder"], "FAIL")
+        self.assertEqual(report["checks"]["duplicateReplies"], "FAIL")
+
+    def test_out_of_order_replies_do_not_fail_qualification(self):
+        output = """64 bytes from 10.1.0.2: icmp_seq=2 ttl=64 time=11.0 ms
+64 bytes from 10.1.0.2: icmp_seq=1 ttl=64 time=9.0 ms
+2 packets transmitted, 2 received, 0% packet loss
+"""
+        report = summarize_probe(output, Link(10, 1, 0), {
+            "packets": 2, "confidence": .95, "maxLossError": .7,
+            "jitterAbsoluteToleranceMs": .1, "jitterRelativeTolerance": .1})
+        self.assertEqual(report["outOfOrderReplies"], 1)
+        self.assertEqual(set(report["checks"].values()), {"PASS"})
 
     def test_an_incomplete_ping_run_is_infrastructure_failure(self):
         with self.assertRaisesRegex(ValueError, "Only 20 of 1600"):

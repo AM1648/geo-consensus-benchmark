@@ -108,9 +108,11 @@ The audit retains raw ping output, path statistics, and before/after qdisc
 evidence under `results/network-audits`. It probes both directions of each
 region pair and both directions between two replicas in each multi-replica
 region. The round-trip loss check reports inconclusive when the Wilson interval
-exceeds the stated error tolerance. The supplied policy is for a smoke run.
-Set the sample size and tolerances during the physical-host pilot, and
-separately validate one-way ordering and throughput under load.
+exceeds the stated error tolerance. Out-of-order ICMP replies are reported as observations of the emulated paths. The
+supplied policy is for a smoke run. Set the sample size and tolerances during the
+physical-host pilot, observe reordering under load, and verify that the HTB
+ceilings exceed actual throughput. Compare results using the recorded shaping
+profile and qdisc script hashes.
 
 ## Development
 
