@@ -55,7 +55,7 @@ M3 covers follower-to-leader client forwarding and the runnable container benchm
 - [x] M3-005 — Validate the bounded Go Porcupine adapter on valid and invalid histories, including overlaps, indeterminate writes, retries, late results and offline rechecks. Retain the compressed history and per-run verdicts.
 - [x] M3-006 — Run the measured-WAN Compose smoke baseline, node crash, regional crash, regional partition and current-leader crash. The original smoke histories passed the former Python checker. The shortened windows can right-censor catch-up.
 - [x] M3-007 — Implement and test closed-loop capacity sweep, open-loop rate validation, and Parquet export. The production calibration runs depend on M3-008.
-- [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. Externally blocked on a suitable physical host. The earlier T1 pilot stopped before node startup on LXC. The current KVM smoke host also fails T1 qualification due to virtualization and insufficient CPU reserve.
+- [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. A 16-logical-CPU bare-metal host passed static checks with a local candidate resource profile. The checked-in T1 profile requests 21.25 CPUs before host reserve.
 
 Porcupine v1.3.1 passed all five fresh smoke histories under the revised profile using a
 local UID mapping for rootless Compose. Offline rechecks reproduced the verdicts without
@@ -66,8 +66,12 @@ Historical ICMP audits observed 859 out-of-order replies in 9,600 probes with th
 FIFO qdisc setup and zero with the subsequent NetEm rate-scheduled setup, which passed the
 smoke RTT, jitter and loss checks on all six paths. These observations belong to those
 configurations. Under the revised delay/jitter/loss profile, a fresh smoke audit passed all six
-paths and recorded 719 out-of-order replies in 9,600 ICMP probes. Production-topology smoke runs,
-network qualification including verification that the HTB ceilings are nonbinding, and calibration
-evidence require the physical benchmark host.
+paths and recorded 719 out-of-order replies in 9,600 ICMP probes.
+
+On the bare-metal host, all five three-replica smoke histories passed Porcupine. The T1 candidate
+started all 25 replicas and passed JVM clock and qdisc checks. The per-run RTT preflight rejected
+65 of 600 directed paths before clients started. The longer T2 network audit passed RTT, jitter
+and loss checks on all 56 paths with 3,200 probes per path. Production preflight, verification
+that HTB ceilings are nonbinding under load, and capacity calibration remain open.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
