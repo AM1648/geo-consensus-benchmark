@@ -51,5 +51,9 @@ RTT standard deviations, with a 60 ms floor. Heartbeat is half that budget, elec
 five to nine budgets, and peer RPC timeout is two budgets plus 100 ms. These values require pilot
 validation on the benchmark host. The Compose smoke runner brackets two JVM clocks against host
 monotonic samples. It releases a shared start epoch after every client has initialized.
+The host and each scheduled client use the narrowest of five monotonic brackets around a wall
+clock sample and require a width of at most 1 ms. The artifacts retain the selected host bracket
+and each client's sample and width. The history checker requires projected client epochs to
+agree with the host mapping within 5 ms.
 
 ORCH-001 [F] Python CLI: validate, calibrate, run, run-suite, resume, check, report. Lifecycle: validate configs/quorums; create directories/network; start nodes with shaping; verify preflight and genesis/leadership readiness; start clients at shared epoch; warmup; measurement and faults; stop new arrivals; drain; collect artifacts; configured correctness check; cleanup. Immutable run/attempt IDs; resumable plan, atomic status transitions and artifact writes. Infrastructure failures retried by explicit attempt policy, retained as evidence. Protocol safety failure quarantines protocol, does not get discarded or rerun into a pass. Log collection outside measurement where possible, record overhead.

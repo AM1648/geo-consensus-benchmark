@@ -14,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.LongStream;
 import org.geoconsensus.client.ClientEvent.Attempt;
 import org.geoconsensus.client.ClientEvent.Operation;
 import org.geoconsensus.client.ClientEvent.Outcome;
@@ -37,6 +38,28 @@ class OpenLoopClientTest {
   private static final RegionId SOUTH = new RegionId("south");
   private static final ClusterConfig CLUSTER =
       new ClusterConfig(List.of(node(7, WEST), node(4, EAST), node(3, WEST), node(1, SOUTH)));
+
+  @Test
+  void usesTheClockBracketWithoutASchedulingPause() {
+    var monotonic =
+        LongStream.of(
+                0,
+                80_000_000,
+                80_000_001,
+                80_000_005,
+                90_000_000,
+                100_000_000,
+                101_000_000,
+                101_000_008,
+                101_000_010,
+                101_000_030)
+            .iterator();
+    var wall = LongStream.of(1, 81, 91, 102, 102).iterator();
+    var sample = ClientMain.sampleClock(monotonic::nextLong, wall::nextLong);
+    assertThat(sample.wallMillis()).isEqualTo(81);
+    assertThat(sample.monotonicNanos()).isEqualTo(80_000_003);
+    assertThat(sample.spanNanos()).isEqualTo(4);
+  }
 
   @Test
   void offersTheSameNominalArrivalsWhileAtCapacity() {

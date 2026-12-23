@@ -278,6 +278,16 @@ def clock_evidence(image):
     return trials
 
 
+def start_clock_evidence():
+    samples = [(time.monotonic_ns(), time.time_ns(), time.monotonic_ns()) for _ in range(5)]
+    before, wall, after = min(samples, key=lambda sample: sample[2] - sample[0])
+    if after - before > 1_000_000:
+        raise RuntimeError("Could not sample the host start clock within 1 ms")
+    epoch_ms = wall // 1_000_000 + 2_000
+    epoch_ns = before + (after - before) // 2 + epoch_ms * 1_000_000 - wall
+    return epoch_ms, epoch_ns, [before, wall, after]
+
+
 def wait_leader(compose, members, seconds=70):
     limit = time.monotonic() + seconds
     while time.monotonic() < limit:
@@ -498,10 +508,11 @@ def run(plan, results):
                 if time.monotonic() >= until:
                     raise RuntimeError("Regional clients did not initialize before the start barrier")
                 time.sleep(.1)
-            epoch_ms = time.time_ns() // 1_000_000 + 2_000
-            epoch_s = time.monotonic() + (epoch_ms * 1_000_000 - time.time_ns()) / 1e9
+            epoch_ms, epoch_ns, clock_bracket = start_clock_evidence()
+            epoch_s = epoch_ns / 1e9
             env["startEpochMillis"] = epoch_ms
-            env["startMonoNs"] = int(epoch_s * 1e9)
+            env["startMonoNs"] = epoch_ns
+            env["startClockBracketNs"] = clock_bracket
             temporary = directory / "sync" / "epoch.tmp"
             temporary.write_text(f"{epoch_ms}\n")
             temporary.replace(directory / "sync" / "start-epoch-ms")

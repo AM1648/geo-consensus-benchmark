@@ -13,6 +13,7 @@ import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 
 /** Runs one asynchronous open-loop workload in the configured region. */
@@ -61,17 +62,19 @@ public final class ClientMain {
       executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
       plan.proxies().forEach(client::isReady);
       long requestedStart = coordinatedStart(artifacts, settings.startEpochMillis());
-      long before = System.nanoTime();
-      long wall = System.currentTimeMillis();
-      long sample = before + (System.nanoTime() - before) / 2;
+      var clock = sampleClock(System::nanoTime, System::currentTimeMillis);
+      if (requestedStart != 0 && clock.spanNanos() > MILLISECONDS.toNanos(1)) {
+        throw new IllegalStateException("Could not sample the coordinated start clock within 1 ms");
+      }
+      long wall = clock.wallMillis();
       long start = requestedStart == 0 ? wall : requestedStart;
       if (start < wall) {
         throw new IllegalArgumentException("Configured start epoch has already passed");
       }
       long lead = Math.multiplyExact(start - wall, MILLISECONDS.toNanos(1));
       Math.addExact(lead, Math.addExact(settings.durationNanos(), RegionalClient.MAX_DRAIN));
-      long epoch = sample + lead;
-      writeMetadata(artifacts, settings, start, wall, sample, epoch);
+      long epoch = clock.monotonicNanos() + lead;
+      writeMetadata(artifacts, settings, start, clock, epoch);
 
       epochReference.set(epoch);
       var run =
@@ -92,6 +95,27 @@ public final class ClientMain {
       CompletableFuture.anyOf(run.start().toCompletableFuture(), journal.failure()).get();
     }
     System.out.println("client_complete output=" + artifacts);
+  }
+
+  record ClockSample(long beforeNanos, long wallMillis, long afterNanos) {
+    long spanNanos() {
+      return afterNanos - beforeNanos;
+    }
+
+    long monotonicNanos() {
+      return beforeNanos + spanNanos() / 2;
+    }
+  }
+
+  static ClockSample sampleClock(LongSupplier monotonic, LongSupplier wall) {
+    var best = new ClockSample(monotonic.getAsLong(), wall.getAsLong(), monotonic.getAsLong());
+    for (int i = 1; i < 5; i++) {
+      var sample = new ClockSample(monotonic.getAsLong(), wall.getAsLong(), monotonic.getAsLong());
+      if (sample.spanNanos() < best.spanNanos()) {
+        best = sample;
+      }
+    }
+    return best;
   }
 
   private static long coordinatedStart(Path artifacts, long configured)
@@ -116,7 +140,7 @@ public final class ClientMain {
   }
 
   private static void writeMetadata(
-      Path artifacts, ClientSettings settings, long start, long wall, long sample, long epoch)
+      Path artifacts, ClientSettings settings, long start, ClockSample clock, long epoch)
       throws IOException {
     var properties = new Properties();
     properties.setProperty("schemaVersion", "1");
@@ -125,8 +149,9 @@ public final class ClientMain {
     properties.setProperty("region", settings.region().value());
     properties.setProperty("startEpochMillis", Long.toString(start));
     properties.setProperty("startMonotonicNanos", Long.toString(epoch));
-    properties.setProperty("clockSampleEpochMillis", Long.toString(wall));
-    properties.setProperty("clockSampleMonotonicNanos", Long.toString(sample));
+    properties.setProperty("clockSampleEpochMillis", Long.toString(clock.wallMillis()));
+    properties.setProperty("clockSampleMonotonicNanos", Long.toString(clock.monotonicNanos()));
+    properties.setProperty("clockSampleSpanNanos", Long.toString(clock.spanNanos()));
     properties.setProperty("durationNanos", Long.toString(settings.durationNanos()));
     properties.setProperty("maxOutstanding", Integer.toString(settings.maxOutstanding()));
     try (var output =
