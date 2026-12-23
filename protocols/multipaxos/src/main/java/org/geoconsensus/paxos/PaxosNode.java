@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.random.RandomGenerator;
 import org.geoconsensus.common.NodeId;
@@ -156,6 +157,7 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
   private final MonotonicClock clock;
   private final RandomGenerator random;
   private final PaxosSnapshot.Restored recovery;
+  private final BooleanSupplier campaignEnabled;
   private final ProtocolRuntime<Input, Effect, Result> runtime;
   private final Semaphore intake;
   private final Semaphore snapshotSlot = new Semaphore(1);
@@ -214,7 +216,8 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
       PeerTransport<PaxosMessage> transport,
       PaxosSnapshot.Restored recovery,
       int capacity,
-      int window) {
+      int window,
+      BooleanSupplier campaignEnabled) {
     this.id = Objects.requireNonNull(id);
     this.members = Set.copyOf(members);
     if (!this.members.contains(id)
@@ -232,6 +235,7 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
     this.random = random;
     this.timing = timing;
     this.recovery = recovery;
+    this.campaignEnabled = Objects.requireNonNull(campaignEnabled);
     this.window = window;
     sendSlots = 2 * window + 8;
     intake = new Semaphore(capacity);
@@ -719,6 +723,14 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
     if (order < 0) {
       send(from, new Preempted(promised), emit);
     } else if (order == 0) {
+      var chosen = decisions.get(value.slot());
+      if (chosen != null
+          && !sameCommand(chosen.value(), value)
+          && value.ballot().compareTo(chosen.value().ballot()) < 0) {
+        // A learner can know a later decision while its acceptor still holds an older promise.
+        send(from, new Learn(chosen), emit);
+        return;
+      }
       validateAcceptance(value);
       var reply = new Accepted(value.ballot(), value.slot());
       if (value.equals(accepted.get(value.slot()))) {
@@ -826,7 +838,7 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
           }
         }
       }
-    } else if (clock.nanoTime() - nextCampaign >= 0) {
+    } else if (clock.nanoTime() - nextCampaign >= 0 && campaignEnabled.getAsBoolean()) {
       startCampaign(emit);
     } else if (role == Role.CAMPAIGNING) {
       requestPages(emit);

@@ -41,6 +41,23 @@ class PaxosSimulationTest {
   private static final String KEY = BenchmarkData.key(0);
 
   @Test
+  void startupGateAllowsPreparingAndReleasesAReplacementCampaign() {
+    var cluster = new Cluster(PaxosQuorums.majority(3));
+    cluster.allowOtherCampaigns.set(false);
+    cluster.startAll();
+    cluster.until(() -> id(0).equals(cluster.node(1).leaderHint()), 180);
+    assertThat(cluster.durable(1)).contains(new Promise(new Ballot(1, id(0))));
+    cluster.crash(0);
+    cluster.advance(200);
+    assertThat(cluster.sent)
+        .noneMatch(packet -> !packet.from().equals(id(0)) && packet.message() instanceof Prepare);
+    cluster.allowOtherCampaigns.set(true);
+    cluster.until(
+        () -> cluster.node(1).leaderHint() != null && !id(0).equals(cluster.node(1).leaderHint()),
+        550);
+  }
+
+  @Test
   void failedPromiseSyncCannotCampaign() {
     var cluster = new Cluster(PaxosQuorums.majority(3));
     cluster.startAll();
@@ -93,6 +110,25 @@ class PaxosSimulationTest {
     assertThat(cluster.decisions(0))
         .extracting(d -> d.value().command())
         .containsExactly(null, null, put(2));
+    cluster.assertAgreed();
+  }
+
+  @Test
+  void delayedAcceptAtTheDurablePromiseCannotDisturbALaterDecision() {
+    var cluster = new Cluster(PaxosQuorums.majority(3));
+    var original = new Ballot(1, id(1));
+    var later = new Ballot(2, id(2));
+    cluster.seed(0, new Promise(original));
+    cluster.start(0, cluster.genesis());
+    var chosen = new Decision(new Value(later, 1, put(2)), Set.of(id(1), id(2)));
+    assertThat(cluster.node(0).receive(id(2), new PaxosMessage.Learn(chosen)))
+        .isEqualTo(ProtocolRuntime.Submission.ACCEPTED);
+    cluster.until(() -> cluster.node(0).progress().applied() == 1, 38);
+    assertThat(
+            cluster.node(0).receive(id(1), new PaxosMessage.Accept(new Value(original, 1, put(1)))))
+        .isEqualTo(ProtocolRuntime.Submission.ACCEPTED);
+    cluster.advance(8);
+    assertThat(cluster.durable(0)).containsExactly(new Promise(original), chosen);
     cluster.assertAgreed();
   }
 
@@ -261,6 +297,7 @@ class PaxosSimulationTest {
     private final Map<NodeId, KvStateMachine> machines = new HashMap<>();
     private final Map<NodeId, SimulatedNetwork<PaxosMessage>.Endpoint> endpoints = new HashMap<>();
     private final List<Packet> sent = new ArrayList<>();
+    private final AtomicBoolean allowOtherCampaigns = new AtomicBoolean(true);
 
     Cluster(PaxosQuorums quorums) {
       this(quorums, 0, (a, b, message) -> List.of(1L));
@@ -321,7 +358,8 @@ class PaxosSimulationTest {
               endpoint,
               restored,
               128,
-              8);
+              8,
+              () -> value == 0 || allowOtherCampaigns.get());
       nodes.put(member, node);
       node.start();
     }

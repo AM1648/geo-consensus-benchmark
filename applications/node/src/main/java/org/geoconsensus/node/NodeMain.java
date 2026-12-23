@@ -124,7 +124,7 @@ public final class NodeMain {
     var groupPeak = new LongAccumulator(Long::max, 0);
     String activationFile = System.getenv("BENCH_START_FILE");
     boolean benchmarkProgress = "1".equals(System.getenv("BENCH_PROGRESS"));
-    var geoEnabled = new AtomicBoolean(!benchmarkProgress || activationFile == null);
+    var startReleased = new AtomicBoolean(!benchmarkProgress || activationFile == null);
     try (var wal =
             FileWal.open(
                 settings.dataDirectory().resolve(family + ".wal"),
@@ -153,7 +153,7 @@ public final class NodeMain {
                   var scheduled = timers.schedule(task, nanos, TimeUnit.NANOSECONDS);
                   return () -> scheduled.cancel(false);
                 },
-                geoEnabled,
+                startReleased,
                 metrics)) {
       timers.setRemoveOnCancelPolicy(true);
       timers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
@@ -213,10 +213,10 @@ public final class NodeMain {
             var boundaries = new ArrayDeque<Long>();
             boolean scheduleLoaded = schedulePath == null;
             while (true) {
-              if (!settings.geoScoresMs().isEmpty()
-                  && !geoEnabled.get()
+              if ((settings.paxosQuorums() != null || !settings.geoScoresMs().isEmpty())
+                  && !startReleased.get()
                   && Files.exists(Path.of(activationFile))) {
-                geoEnabled.set(true);
+                startReleased.set(true);
               }
               long sampleTime = System.nanoTime();
               if (!scheduleLoaded && Files.exists(Path.of(schedulePath))) {
@@ -355,7 +355,7 @@ public final class NodeMain {
       Executor eventLoop,
       Executor execution,
       TimerScheduler scheduler,
-      AtomicBoolean geoEnabled,
+      AtomicBoolean startReleased,
       Consumer<MessageMetric> metrics)
       throws IOException {
     NodeId id = settings.local().id();
@@ -367,7 +367,7 @@ public final class NodeMain {
       var geographic =
           settings.geoScoresMs().isEmpty()
               ? null
-              : new RaftNode.GeographicLeadership(settings.geoScoresMs(), geoEnabled::get);
+              : new RaftNode.GeographicLeadership(settings.geoScoresMs(), startReleased::get);
       var inbox = new AtomicReference<Inbox<RaftMessage>>();
       var transport =
           new RaftPeerTransport(
@@ -432,7 +432,8 @@ public final class NodeMain {
               transport,
               recovery,
               settings.intakeCapacity(),
-              settings.replicationWindow());
+              settings.replicationWindow(),
+              () -> timing.initialElectionNanos() == 0 || startReleased.get());
       inbox.set(new Inbox<>(replica));
       return new Engine(replica, transport);
     } catch (RuntimeException failure) {

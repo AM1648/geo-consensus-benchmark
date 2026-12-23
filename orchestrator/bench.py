@@ -205,7 +205,7 @@ def render(plan, directory, epoch_ms=0):
         service = service_limits(plan.node_resources)
         service["environment"].update(BENCH_UID=str(os.getuid()), BENCH_GID=str(os.getgid()),
                                       BENCH_PROGRESS="1", BENCH_COUNTER_SCHEDULE="/sync/counter-schedule")
-        if plan.geo_scores:
+        if plan.geo_scores or (plan.paxos and plan.require_initial_leader):
             service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
         service.update(image=plan.image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
                        cap_add=["NET_ADMIN", "NET_RAW", "SETUID", "SETGID"],

@@ -111,6 +111,9 @@ Page and missing-decision requests carry slot positions and transfer one value a
 Ballots, acceptances and decisions are durable. Phase 1 page cursors, Phase 2 acknowledgment
 sets, timers and client waiters last only for the process incarnation. The leader uses the
 shared topology timer policy for heartbeat and randomized campaign timing.
+In controlled benchmark setup, nonpreferred replicas answer Prepare and Accept normally
+and wait for the workload barrier before initiating a campaign. The preferred replica
+must obtain Phase 1 normally. After barrier release all replicas use their ordinary timers.
 
 ## WPaxos
 
