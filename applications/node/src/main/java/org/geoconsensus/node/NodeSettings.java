@@ -29,6 +29,7 @@ record NodeSettings(
     long seed,
     FileWal.Mode walMode,
     int intakeCapacity,
+    int replicationWindow,
     GrpcLimits grpc) {
 
   static NodeSettings load(Path path) throws IOException {
@@ -67,18 +68,37 @@ record NodeSettings(
             .findFirst()
             .orElseThrow(() -> new IllegalArgumentException("nodeId is outside fixed membership"));
     var timing =
-        fields(
+        optionalFields(
             config.get("timingMs"),
             "timingMs",
+            "initialElection",
             "heartbeat",
             "electionMin",
             "electionMax",
             "peerTimeout");
-    var limits = fields(config.get("limits"), "limits", "intake", "calls", "messageBytes");
+    var rawTiming = (Map<?, ?>) config.get("timingMs");
+    long initialElectionNanos =
+        rawTiming.containsKey("initialElection")
+            ? duration(rawTiming, "initialElection").toNanos()
+            : 0;
+    var limits =
+        optionalFields(
+            config.get("limits"), "limits", "replicationWindow", "intake", "calls", "messageBytes");
+    int window =
+        limits.containsKey("replicationWindow")
+            ? integer(limits, "replicationWindow")
+            : RaftNode.REPLICATION_WINDOW;
     int intake = integer(limits, "intake");
     var grpc = new GrpcLimits(integer(limits, "calls"), integer(limits, "messageBytes"));
     if (intake <= 0 || intake >= grpc.inFlightCalls()) {
       throw new IllegalArgumentException("limits.calls must exceed positive limits.intake");
+    }
+    if (window < 1
+        || window > RaftNode.MAX_REPLICATION_WINDOW
+        || window > intake
+        || 2 * window > grpc.inFlightCalls() - intake) {
+      throw new IllegalArgumentException(
+          "Invalid replication window or insufficient peer call capacity");
     }
     if (grpc.messageBytes() < 2048 || grpc.messageBytes() > WalRecord.MAX_PAYLOAD_BYTES / 4) {
       throw new IllegalArgumentException("limits.messageBytes is outside the Raft frame bounds");
@@ -91,11 +111,13 @@ record NodeSettings(
         new RaftNode.Timing(
             duration(timing, "heartbeat").toNanos(),
             duration(timing, "electionMin").toNanos(),
-            duration(timing, "electionMax").toNanos()),
+            duration(timing, "electionMax").toNanos(),
+            initialElectionNanos),
         peerTimeout,
         number(config, "seed"),
         FileWal.Mode.valueOf(string(config, "walMode")),
         intake,
+        window,
         grpc);
   }
 
@@ -104,6 +126,16 @@ record NodeSettings(
       throw new IllegalArgumentException(label + " requires fields " + List.of(names));
     }
     return map;
+  }
+
+  private static Map<?, ?> optionalFields(
+      Object value, String label, String optional, String... names) {
+    if (value instanceof Map<?, ?> map && map.containsKey(optional)) {
+      var required = new ArrayList<>(List.of(names));
+      required.add(optional);
+      return fields(value, label, required.toArray(String[]::new));
+    }
+    return fields(value, label, names);
   }
 
   private static String string(Map<?, ?> map, String field) {

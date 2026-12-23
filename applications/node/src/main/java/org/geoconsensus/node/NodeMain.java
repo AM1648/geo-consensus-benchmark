@@ -158,7 +158,9 @@ public final class NodeMain {
               new RaftWal(wal),
               transport,
               RaftSnapshot.loadOrGenesis(snapshot),
-              settings.intakeCapacity());
+              settings.intakeCapacity(),
+              System::nanoTime,
+              settings.replicationWindow());
       node.set(raft);
       var ready = raft.ready().toCompletableFuture();
       readiness.set(ready);

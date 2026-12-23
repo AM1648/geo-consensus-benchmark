@@ -39,6 +39,19 @@ public final class RaftWal implements DurableStore<RaftRecord> {
   }
 
   @Override
+  public CompletionStage<Void> appendAllAndSync(List<RaftRecord> records) {
+    var encoded = new ArrayList<WalRecord>(records.size());
+    try {
+      for (RaftRecord record : records) {
+        encoded.add(encode(record));
+      }
+      return wal.appendAllAndSync(encoded);
+    } catch (IOException cause) {
+      return CompletableFuture.failedStage(cause);
+    }
+  }
+
+  @Override
   public CompletionStage<List<RaftRecord>> replay() {
     return wal.replay()
         .thenApply(records -> {

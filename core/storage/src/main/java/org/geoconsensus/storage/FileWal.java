@@ -88,6 +88,20 @@ public final class FileWal implements DurableStore<WalRecord>, AutoCloseable {
   }
 
   @Override
+  public synchronized CompletionStage<Void> appendAllAndSync(List<WalRecord> records) {
+    var batch = List.copyOf(records);
+    if (failure != null) {
+      return CompletableFuture.failedStage(failure);
+    }
+    if (!accepting || batch.size() > capacity - queue.size()) {
+      return CompletableFuture.failedStage(
+          new RejectedExecutionException("WAL batch cannot be admitted"));
+    }
+    // Hold the queue lock until the entire ordered group is visible to the writer.
+    return DurableStore.super.appendAllAndSync(batch);
+  }
+
+  @Override
   public CompletionStage<List<WalRecord>> replay() {
     return enqueue(new Replay(new CompletableFuture<>()));
   }

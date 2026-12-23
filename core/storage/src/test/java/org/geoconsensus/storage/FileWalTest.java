@@ -100,6 +100,21 @@ class FileWalTest {
     }
   }
 
+  @ParameterizedTest
+  @EnumSource(Mode.class)
+  void submitsAnOrderedGroupWithoutExposingAPartialAdmission(Mode mode) throws Exception {
+    List<SyncSample> samples = new ArrayList<>();
+    try (var wal = FileWal.open(directory.resolve("group"), mode, 3, samples::add)) {
+      assertThatThrownBy(() -> await(wal.appendAllAndSync(List.of(FIRST, SECOND, THIRD, FOURTH))))
+          .hasCauseInstanceOf(RejectedExecutionException.class);
+      await(wal.appendAllAndSync(List.of(FIRST, SECOND, THIRD)));
+      assertThat(await(wal.replay())).containsExactly(FIRST, SECOND, THIRD);
+    }
+    assertThat(samples)
+        .extracting(SyncSample::groupSize)
+        .isEqualTo(mode == Mode.STRICT ? List.of(1, 1, 1) : List.of(3));
+  }
+
   @Test
   void failsTheInFlightGroupAndQueuedWorkWhenSyncFails() throws Exception {
     var beforeFirstSync = new CountDownLatch(1);

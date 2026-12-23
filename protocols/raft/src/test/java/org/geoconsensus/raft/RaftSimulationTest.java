@@ -261,6 +261,30 @@ class RaftSimulationTest {
   }
 
   @Test
+  void followerDoesNotAcknowledgeAQueuedPrefixAfterItsSyncFails() {
+    var cluster = new Cluster(3);
+    cluster.start(2);
+    cluster.listen(1);
+    var first = new Append(1, 1, 0, 0, new Entry(1, put(1)), 0);
+    var second = new Append(1, 2, 1, 1, new Entry(1, put(2)), 0);
+    var third = new Append(1, 3, 2, 1, new Entry(1, put(3)), 0);
+    cluster.deliver(1, 2, first);
+    cluster.deliver(1, 2, second);
+    cluster.deliver(1, 2, third);
+    cluster.runTo(16);
+    cluster.nodes.get(2).disk.failNextSync();
+    cluster.runTo(35);
+    assertThat(cluster.sent)
+        .noneMatch(packet ->
+            packet.message() instanceof Appended ack && ack.success() && ack.requestId() >= 2);
+    assertThat(cluster.node(2).status().state()).isEqualTo(ProtocolRuntime.State.FAILED);
+    cluster.crash(2);
+    assertThat(cluster.nodes.get(2).disk.open().replay().toCompletableFuture().join())
+        .extracting(RaftRecord::index)
+        .containsExactly(0, 1);
+  }
+
+  @Test
   void repairsConflictingSuffixAfterPartition() {
     var cluster = new Cluster(3);
     cluster.startAll();

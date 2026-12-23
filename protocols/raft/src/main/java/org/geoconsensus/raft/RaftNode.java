@@ -43,12 +43,22 @@ import org.geoconsensus.transport.PeerTransport;
  */
 public final class RaftNode {
   public static final int REPLICATION_WINDOW = 4;
+  public static final int MAX_REPLICATION_WINDOW = 64;
 
-  public record Timing(long heartbeatNanos, long electionMinNanos, long electionMaxNanos) {
+  public record Timing(
+      long heartbeatNanos,
+      long electionMinNanos,
+      long electionMaxNanos,
+      long initialElectionNanos) {
+    public Timing(long heartbeatNanos, long electionMinNanos, long electionMaxNanos) {
+      this(heartbeatNanos, electionMinNanos, electionMaxNanos, 0);
+    }
+
     public Timing {
       if (heartbeatNanos <= 0
           || heartbeatNanos >= electionMinNanos
-          || electionMinNanos >= electionMaxNanos) {
+          || electionMinNanos >= electionMaxNanos
+          || initialElectionNanos < 0) {
         throw new IllegalArgumentException("Invalid Raft timer range");
       }
     }
@@ -104,7 +114,7 @@ public final class RaftNode {
     void resume(Consumer<Effect> emit);
   }
 
-  private record Sync(RaftRecord record, DurableContinuation after) implements Effect {}
+  private record Sync(List<RaftRecord> records, DurableContinuation after) implements Effect {}
 
   private record Send(NodeId destination, RaftMessage message) implements Effect {
     Lane lane() {
@@ -150,6 +160,7 @@ public final class RaftNode {
   private final NodeId id;
   private final List<NodeId> peers;
   private final int majority;
+  private final int replicationWindow;
   private final TimerScheduler timers;
   private final MonotonicClock clock;
   private final RandomGenerator random;
@@ -263,14 +274,47 @@ public final class RaftNode {
       RaftSnapshot.Restored recovery,
       int capacity,
       MonotonicClock clock) {
+    this(
+        id,
+        members,
+        eventLoop,
+        execution,
+        timers,
+        random,
+        timing,
+        store,
+        transport,
+        recovery,
+        capacity,
+        clock,
+        REPLICATION_WINDOW);
+  }
+
+  public RaftNode(
+      NodeId id,
+      List<NodeId> members,
+      Executor eventLoop,
+      Executor execution,
+      TimerScheduler timers,
+      RandomGenerator random,
+      Timing timing,
+      DurableStore<RaftRecord> store,
+      PeerTransport<RaftMessage> transport,
+      RaftSnapshot.Restored recovery,
+      int capacity,
+      MonotonicClock clock,
+      int replicationWindow) {
     this.id = Objects.requireNonNull(id);
     List<NodeId> membership = List.copyOf(members);
     if (!membership.contains(id)
         || Set.copyOf(membership).size() != membership.size()
-        || capacity <= 0) {
+        || capacity <= 0
+        || replicationWindow < 1
+        || replicationWindow > MAX_REPLICATION_WINDOW) {
       throw new IllegalArgumentException("Invalid Raft membership or capacity");
     }
     this.peers = membership.stream().filter(peer -> !peer.equals(id)).toList();
+    this.replicationWindow = replicationWindow;
     this.majority = membership.size() / 2 + 1;
     this.timers = Objects.requireNonNull(timers);
     this.clock = Objects.requireNonNull(clock);
@@ -292,7 +336,8 @@ public final class RaftNode {
             effect ->
                 switch (effect) {
                   case Recover ignored -> store.replay().thenApply(Replayed::new);
-                  case Sync sync -> store.appendAndSync(sync.record()).thenApply(ignored -> null);
+                  case Sync sync ->
+                      store.appendAllAndSync(sync.records()).thenApply(ignored -> null);
                   case Send send ->
                       transport.send(send.destination(), send.message()).thenApply(ignored -> null);
                   case Apply apply ->
@@ -311,7 +356,7 @@ public final class RaftNode {
                           execution);
                 },
             Math.incrementExact(capacity),
-            Math.addExact(Math.multiplyExact(peers.size(), 2 * REPLICATION_WINDOW + 2), 4));
+            Math.addExact(Math.multiplyExact(peers.size(), 2 * replicationWindow + 2), 4));
     runtime
         .termination()
         .whenComplete((ignored, failure) -> {
@@ -488,9 +533,7 @@ public final class RaftNode {
               .reply()
               .completeExceptionally(new LeadershipException("Local node is not leader", false));
         } else {
-          int index = Math.incrementExact(log.size());
-          proposals.put(index, new PendingProposal(proposal.reply(), clock.nanoTime()));
-          appendLocally(index, new Entry(term, proposal.command()), emit);
+          appendProposals(proposal, emit);
         }
       }
     }
@@ -548,11 +591,15 @@ public final class RaftNode {
     switch (event.effect()) {
       case Recover ignored -> {
         replay(((Replayed) event.result()).records());
-        resetTimer();
+        if (walSequence == 0 && timing.initialElectionNanos() > 0) {
+          scheduleTimer(timing.initialElectionNanos());
+        } else {
+          resetTimer();
+        }
         ready.complete(null);
       }
       case Sync sync -> {
-        install(sync.record());
+        sync.records().forEach(this::install);
         sync.after().resume(emit);
       }
       default -> throw new IllegalStateException("Expected Raft durable effect");
@@ -563,7 +610,7 @@ public final class RaftNode {
   }
 
   private void sync(RaftRecord record, DurableContinuation after, Consumer<Effect> emit) {
-    waiting = new Sync(record, after);
+    waiting = new Sync(List.of(record), after);
     emit.accept(waiting);
   }
 
@@ -699,6 +746,32 @@ public final class RaftNode {
     }
   }
 
+  private void appendProposals(Proposal first, Consumer<Effect> emit) {
+    // Only contiguous local proposals can share this fence. Stop at a peer, timer, or
+    // snapshot event so no dependent transition observes an unsynced log or a stale term.
+    var records = new ArrayList<RaftRecord>();
+    addProposal(first, records);
+    while (deferred.peekFirst() instanceof Proposal next) {
+      deferred.removeFirst();
+      intake.release();
+      addProposal(next, records);
+    }
+    waiting =
+        new Sync(
+            List.copyOf(records),
+            next -> {
+              advanceCommit(next);
+              replicateAll(next, false);
+            });
+    emit.accept(waiting);
+  }
+
+  private void addProposal(Proposal proposal, List<RaftRecord> records) {
+    int index = Math.incrementExact(Math.addExact(log.size(), records.size()));
+    proposals.put(index, new PendingProposal(proposal.reply(), clock.nanoTime()));
+    records.add(new RaftRecord(term, votedFor, index, new Entry(term, proposal.command())));
+  }
+
   private void appendLocally(int index, Entry entry, Consumer<Effect> emit) {
     sync(
         new RaftRecord(term, votedFor, index, entry),
@@ -730,10 +803,29 @@ public final class RaftNode {
     int matched = append.lastMatchedIndex();
     Entry entry = append.entry();
     if (entry != null && (matched > log.size() || termAt(matched) != entry.term())) {
-      sync(
-          new RaftRecord(term, votedFor, matched, entry),
-          next -> acknowledgeAppend(from, append, next),
-          emit);
+      var appends = new ArrayList<Append>();
+      var records = new ArrayList<RaftRecord>();
+      appends.add(append);
+      records.add(new RaftRecord(term, votedFor, matched, entry));
+      Append previous = append;
+      while (deferred.peekFirst() instanceof Peer peer
+          && peer.from().equals(from)
+          && peer.message() instanceof Append next
+          && next.term() == term
+          && next.entry() != null
+          && next.previousIndex() == previous.lastMatchedIndex()
+          && next.previousTerm() == previous.entry().term()) {
+        deferred.removeFirst();
+        intake.release();
+        records.add(new RaftRecord(term, votedFor, next.lastMatchedIndex(), next.entry()));
+        appends.add(next);
+        previous = next;
+      }
+      waiting =
+          new Sync(
+              List.copyOf(records),
+              next -> appends.forEach(accepted -> acknowledgeAppend(from, accepted, next)));
+      emit.accept(waiting);
     } else {
       if (entry != null && !entry.equals(log.get(matched - 1))) {
         throw new IllegalStateException("Different Raft entries at the same index and term");
@@ -836,7 +928,7 @@ public final class RaftNode {
       // Retry the oldest unconfirmed prefix even when newer requests or receipts are lost.
       send(peer, progress.pending.values().iterator().next(), emit);
     }
-    int window = progress.probing ? 1 : REPLICATION_WINDOW;
+    int window = progress.probing ? 1 : replicationWindow;
     while (progress.pending.size() < window && progress.next <= log.size()) {
       if (!sendAppend(peer, progress, log.get(progress.next - 1), emit)) {
         return;
@@ -864,8 +956,7 @@ public final class RaftNode {
   private boolean send(NodeId destination, RaftMessage message, Consumer<Effect> emit) {
     var send = new Send(destination, message);
     var inFlight = sends.computeIfAbsent(send.lane(), ignored -> new HashSet<>());
-    int capacity =
-        message instanceof Append || message instanceof Appended ? REPLICATION_WINDOW : 1;
+    int capacity = message instanceof Append || message instanceof Appended ? replicationWindow : 1;
     if (inFlight.size() == capacity || !inFlight.add(message)) {
       return false;
     }
@@ -878,14 +969,17 @@ public final class RaftNode {
   }
 
   private void resetTimer() {
+    scheduleTimer(
+        role == Role.LEADER
+            ? timing.heartbeatNanos()
+            : random.nextLong(timing.electionMinNanos(), timing.electionMaxNanos()));
+  }
+
+  private void scheduleTimer(long delay) {
     if (timer != null) {
       timer.cancel();
     }
     long generation = timerGeneration = Math.incrementExact(timerGeneration);
-    long delay =
-        role == Role.LEADER
-            ? timing.heartbeatNanos()
-            : random.nextLong(timing.electionMinNanos(), timing.electionMaxNanos());
     timer =
         timers.schedule(
             delay,
