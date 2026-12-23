@@ -6,16 +6,12 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
-import re
 from statistics import median, NormalDist, pstdev
 import subprocess
 import time
 
 from orchestrator.bench import Compose, Plan, ROOT, host_evidence, host_lock, identify, json_write, qdiscs, render, sha
-
-
-REPLY = re.compile(r"icmp_seq=(\d+).*?time[=<]([\d.]+)\s*ms")
-TOTAL = re.compile(r"(\d+) packets transmitted, (\d+) received(?:, \+(\d+) duplicates)?")
+from orchestrator.network import PING_REPLY, PING_TOTAL
 
 
 def loss_interval(sent, lost, confidence):
@@ -29,7 +25,7 @@ def loss_interval(sent, lost, confidence):
 
 
 def summarize_probe(stdout, link, policy):
-    totals = TOTAL.search(stdout)
+    totals = PING_TOTAL.search(stdout)
     if not totals:
         raise ValueError("Ping output is missing packet totals")
     sent, received, duplicates = [int(value or 0) for value in totals.groups()]
@@ -39,7 +35,7 @@ def summarize_probe(stdout, link, policy):
     out_of_order = 0
     highest = 0
     observed_duplicates = 0
-    for sequence, rtt in REPLY.findall(stdout):
+    for sequence, rtt in PING_REPLY.findall(stdout):
         sequence = int(sequence)
         if not 1 <= sequence <= sent:
             raise ValueError("ICMP reply sequence lies outside the transmitted range")

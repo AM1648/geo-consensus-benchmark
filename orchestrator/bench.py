@@ -15,7 +15,7 @@ import statistics
 import subprocess
 import time
 
-from orchestrator.network import Matrix, clear_partition, drop_filter
+from orchestrator.network import Matrix, PING_REPLY, PING_TOTAL, clear_partition, drop_filter
 from orchestrator.checker import DEFAULT_MAX_OPERATIONS, DEFAULT_SECONDS, check_run
 from orchestrator.report import write_report
 
@@ -128,7 +128,7 @@ class Plan:
 
     def effective(self, image):
         return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
-                "shapingProfile": "netem-delay-jitter-loss-v1",
+                "shapingProfile": "netem-delay-jitter-loss-v1", "preflightProfile": "peer-rtt-confirmation-v1",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": self.preferred}
 
@@ -295,31 +295,51 @@ def preflight(compose, plan, target_ids=None):
     pairs = [(a, b) for a in plan.members for b in plan.members if a != b
              and (target_ids is None or a["id"] in target_ids or b["id"] in target_ids)]
 
+    def measure(a, b, expected, packets, interval):
+        result = compose.node(a, "ping", "-n", "-c", str(packets), "-i", interval, "-W", "2", b["host"],
+                              timeout=30, check=False)
+        totals = PING_TOTAL.search(result.stdout)
+        sent, received = map(int, totals.groups()[:2]) if totals else (0, 0)
+        replies = {}
+        for sequence, rtt in PING_REPLY.findall(result.stdout):
+            replies.setdefault(int(sequence), float(rtt))
+        values = list(replies.values())
+        median = statistics.median(values) if values else None
+        connected = (result.returncode in (0, 1) and sent == packets and received == len(values)
+                     and all(1 <= sequence <= sent for sequence in replies)
+                     and received >= packets * 7 // 10)
+        return {"packetsSent": sent, "packetsReceived": received, "observedMedianMs": median,
+                "rttMs": values, "stderr": result.stderr, "connected": connected,
+                "pass": connected and abs(median - expected) <= max(1, .05 * expected)}
+
     def probe(pair):
         a, b = pair
+        expected = plan.matrix.link(a["region"], b["region"]).rtt
         end = time.monotonic() + 35
         while True:
-            result = compose.node(a, "ping", "-n", "-c", "20", "-i", "0.1", "-W", "2", b["host"],
-                                  timeout=30, check=False)
-            values = [float(x) for x in re.findall(r"time[=<]([\d.]+)\s*ms", result.stdout)]
-            if values or target_ids is None or time.monotonic() >= end:
+            initial = measure(a, b, expected, 20, "0.1")
+            if initial["rttMs"] or target_ids is None or time.monotonic() >= end:
                 break
             time.sleep(.25)
-        expected = plan.matrix.link(a["region"], b["region"]).rtt
-        median = statistics.median(values) if values else None
-        return {"source": a["id"], "target": b["id"], "expectedRttMs": expected,
-                "observedMedianMs": median, "rttMs": values, "stderr": result.stderr,
-                "pass": len(values) >= 14 and abs(median - expected) <= max(1, .05 * expected)}
+        evidence = {"source": a["id"], "target": b["id"], "expectedRttMs": expected, **initial}
+        if target_ids is None and initial["connected"] and not initial["pass"]:
+            confirmation = measure(a, b, expected, 320, "0.012")
+            evidence.update(initialPass=False, rttConfirmation=confirmation)
+            evidence["pass"] = confirmation["pass"]
+        return evidence
 
     with ThreadPoolExecutor(max_workers=min(12, max(1, len(pairs)))) as pool:
         return list(pool.map(probe, pairs))
 
 
+def qdisc_stats(compose, member):
+    return json.loads(compose.node(member, "tc", "-s", "-j", "qdisc", "show", "dev", "eth0").stdout)
+
+
 def qdiscs(compose, plan, members):
     evidence = {}
     for member in members:
-        raw = compose.node(member, "tc", "-s", "-j", "qdisc", "show", "dev", "eth0").stdout
-        stats = json.loads(raw)
+        stats = qdisc_stats(compose, member)
         filters = json.loads(compose.node(member, "tc", "-j", "filter", "show", "dev", "eth0").stdout)
         expected = {(f"1:{peer['id'] + 10}", int(ipaddress.IPv4Address(peer["host"])))
                     for peer in plan.members if peer != member}
@@ -496,6 +516,9 @@ def run(plan, results):
                     env["qdiscsAfterHeal"] = qdiscs(compose, plan, restored)
                     if not all(p["pass"] for p in env["postHealPreflight"]):
                         raise RuntimeError("Post-heal peer connectivity failed verification")
+            env["qdiscStatsAfterRun"] = {
+                str(member["id"]): qdisc_stats(compose, member) for member in plan.members
+            }
             progress = compose.progress()
             json_write(directory / "node-progress.json", progress)
             if restored:

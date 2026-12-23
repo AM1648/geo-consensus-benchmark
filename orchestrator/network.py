@@ -2,7 +2,12 @@
 from dataclasses import dataclass
 import ipaddress
 import math
+import re
 import zlib
+
+
+PING_REPLY = re.compile(r"icmp_seq=(\d+).*?time[=<]([\d.]+)\s*ms")
+PING_TOTAL = re.compile(r"(\d+) packets transmitted, (\d+) received(?:, \+(\d+) duplicates)?")
 
 
 @dataclass(frozen=True)

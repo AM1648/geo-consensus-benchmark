@@ -71,7 +71,10 @@ paths and recorded 719 out-of-order replies in 9,600 ICMP probes.
 On the bare-metal host, all five three-replica smoke histories passed Porcupine. The T1 candidate
 started all 25 replicas and passed JVM clock and qdisc checks. The per-run RTT preflight rejected
 65 of 600 directed paths before clients started. The longer T2 network audit passed RTT, jitter
-and loss checks on all 56 paths with 3,200 probes per path. Production preflight, verification
-that HTB ceilings are nonbinding under load, and capacity calibration remain open.
+and loss checks on all 56 paths with 3,200 probes per path. With the approved confirmation rule,
+all 72 T1 paths that needed a second sample passed. At 50 offered operations/s, the T1 run reached
+its pending proposal limit and completed zero client operations during measurement. Production
+smoke runs at a lower load, validation of HTB ceilings under load, and capacity calibration remain
+open.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
