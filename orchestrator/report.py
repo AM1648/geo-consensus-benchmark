@@ -130,22 +130,40 @@ def recovery(timeline, completions, directory):
             continue
         minimum = .90 * len(reference) / 20
         maximum = 1.10 * percentile(reference, .95)
-        onset = None
-        for second in range(40, round(timeline["measureEnd"]) + 1):
+        end_second = int(timeline["measureEnd"])
+        healthy = {}
+        for second in range(40, end_second + 1):
             sample = [ns for t, ns in values if (second - 10) * SECOND <= t < second * SECOND]
-            if sample and len(sample) / 10 >= minimum and percentile(sample, .95) <= maximum:
+            healthy[second] = bool(sample) and len(sample) / 10 >= minimum and percentile(sample, .95) <= maximum
+
+        def confirmed(start):
+            onset = None
+            for second in range(start, end_second + 1):
+                if not healthy[second]:
+                    onset = None
+                    continue
                 onset = second if onset is None else onset
                 if second - onset >= 10:
-                    end = epoch + second * SECOND
-                    rows[region] = {"status": "CONFIRMED", "onsetSeconds": onset,
-                                    "confirmedSeconds": second,
-                                    "sinceInjectionNs": max(0, end - fault["injectMonoNs"]),
-                                    "sinceHealNs": max(0, end - fault["healMonoNs"])}
-                    break
-            else:
-                onset = None
-        if region not in rows:
-            rows[region] = {"status": "CENSORED", "throughSeconds": timeline["measureEnd"]}
+                    return {"status": "CONFIRMED", "onsetSeconds": onset, "confirmedSeconds": second}
+            return {"status": "CENSORED", "throughSeconds": end_second}
+
+        inject, heal = fault["injectMonoNs"], fault["healMonoNs"]
+        first_second = max(40, -((epoch - inject) // SECOND))
+        heal_second = max(first_second, -((epoch - heal) // SECOND))
+        injection = confirmed(first_second)
+        # Healing can expose a new outage after an earlier recovery. Measure recovery from
+        # the last unhealthy boundary after healing, and require a complete confirmation.
+        last_unhealthy = max((s for s in range(heal_second, end_second + 1) if not healthy[s]),
+                             default=heal_second - 1)
+        healing = confirmed(last_unhealthy + 1)
+        if injection["status"] == "CONFIRMED":
+            injection["elapsedNs"] = epoch + injection["confirmedSeconds"] * SECOND - inject
+        if healing["status"] == "CONFIRMED":
+            already_recovered = (last_unhealthy < heal_second and injection["status"] == "CONFIRMED"
+                                 and epoch + injection["confirmedSeconds"] * SECOND <= heal)
+            healing["elapsedNs"] = 0 if already_recovered else epoch + healing["confirmedSeconds"] * SECOND - heal
+        rows[region] = {**injection, "sinceInjectionNs": injection.get("elapsedNs"),
+                        "sinceHealNs": healing.get("elapsedNs"), "postHeal": healing}
     return {"regions": rows, "catchUpMonoNs": fault.get("catchUp")}
 
 
