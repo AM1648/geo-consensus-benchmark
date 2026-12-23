@@ -122,6 +122,7 @@ class NodeProcessTest {
   void servesConcurrentCommandsThroughARealRaftQuorum() throws Exception {
     try (var cluster = new Cluster(directory, 3)) {
       cluster.startAll();
+      cluster.awaitInitialRaftReadiness();
       NodeId leader = cluster.leader();
       List<CompletionStage<KvResult>> writes =
           IntStream.rangeClosed(1, 16)
@@ -465,6 +466,21 @@ class NodeProcessTest {
     void startAll() throws IOException {
       for (NodeConfig member : members) {
         start(member.id());
+      }
+    }
+
+    void awaitInitialRaftReadiness() throws IOException, InterruptedException {
+      long deadline = System.nanoTime() + SECONDS.toNanos(16);
+      for (NodeConfig member : members) {
+        NodeId id = member.id();
+        String output = Files.readString(log(id));
+        while (!output.contains(" INFO  raft_ready ")
+            && processes[id.value()].isAlive()
+            && System.nanoTime() < deadline) {
+          Thread.sleep(25);
+          output = Files.readString(log(id));
+        }
+        assertThat(output).as("Raft node %s startup log", id).contains(" INFO  raft_ready ");
       }
     }
 
