@@ -22,6 +22,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Project review — WAN | Allow delay/jitter-induced NetEm reordering. Remove the FIFO and NetEm rate-scheduling requirements. Record observed reordering without an acceptance threshold or an inference about real-world rates. Keep nonbinding HTB ceilings and preserve results with their original shaping configuration. |
 | M3 physical-host pilot — RTT preflight | The owner approved one 320-probe confirmation before load for paths that met the original reply requirement and missed the RTT tolerance. Retain both samples and apply the same RTT tolerance and 70% reply floor. Replaying the longer audit at its 12 ms cadence found 513 misses in 4,800 windows of 20 probes and zero in 300 windows of 320 probes on T1 region pairs. Live pilot validation is required. |
 | Post-M3 network review | Qualify all peer paths initially and after material changes. Reuse valid audit evidence and verify every replica's qdisc, classes and filters per run. Use deterministic representative probes with full replica coverage, and escalate failed preflight to all-pair diagnostics. Retain the RTT, reply and confirmation thresholds. |
+| Post-M3 T1 development preset | Use replication window 16 and the pilot's resource and queue caps for development. The controlled 4/8/16/32/64 pilot is a closed-loop comparison on one leader placement. Freeze the primary window in M9. |
 | Project review — linearizability | Require pinned Go Porcupine as the sole search engine. Retain the Python history adapter and immutable evidence. Preserve previous verdicts and store each offline recheck with engine version, limits and history hash. |
 
 ## Explicitly unresolved / engineering defaults
@@ -37,7 +38,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Retry/dedup | Same-ID conflict handling is conservative safety refinement; test interaction with generalized consensus and replay. |
 | Checker | Finalize checker bounds and validate evidence and clock mapping at production scale. Benchmark checks remain configurable. |
 | Timers / queue limits | Exact deterministic formulas, maximum outstanding and queue capacities pilot-determined. |
-| Calibration | Freeze numerical backlog criterion, rate increments/caps and repeat policy; no measured rates yet. |
+| Calibration | Freeze the backlog, rate increments, repetitions and treatment of Poisson arrival variation before primary calibration. A healthy pilot run can miss a nominal-rate threshold when the realized number of arrivals is low. |
 | Fault/recovery | Freeze target observation windows, exact recovery timing/censor conventions and protocol-native frontier capture. |
 | Experiment counts | Pre-dedup counts verified arithmetically; exact dedup only after rates and effective configs freeze. |
 | Network verification | Validate NetEm RTT, jitter and loss with statistically sufficient samples and confirm HTB ceilings are nonbinding. Record reordering as an observation; per-run short probe not loss certification. |

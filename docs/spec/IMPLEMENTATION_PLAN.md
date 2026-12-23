@@ -99,29 +99,42 @@ pilot. Controlled leader placement remains part of primary benchmark validation.
 - [x] Reuse qualified WAN evidence, check all replica traffic-control rules before workload, and probe representative paths covering every replica.
 - [x] Measure injection and post-heal recovery independently. Batch partition rules per replica, restore the original configuration, and retain phase and fault timings outside Git.
 - [x] Verify batched partition application, exact restoration, and independent recovery reporting on the physical host.
+- [x] Retain and distinguish infrastructure failures, unexpected protocol exits, non-executable faults, control mismatches and ambiguous attempts. Preserve completed attempts with measured unavailability.
+- [x] Include measurement boundary samples, per-incarnation traffic deltas and uncovered intervals. Require verified initial leader placement and record warmup and measurement leadership for controlled calibration.
+- [x] Test qualification reuse, invalidation and rejection. Extend the Raft simulation to the pilot windows under reordering, crash/restart and WAL failures.
+- [x] Complete the five-window T1 pilot and select window 16 for the development preset.
 
 The T1 historical 22 operations/s open-loop trial passed with its US East leader. The 25
 operations/s trial used a Western Europe leader, reached 256 pending proposals, and logged
 4,716 retries. Both used one-record WAL groups. The observed bracket includes that leader
 change.
 
-The post-review T1 pilot used eight closed-loop requests per region, the same resource limits,
-and replica 14 as the verified leader throughout all three measurement windows. Windows 4,
-16 and 64 delivered 34.3, 87.5 and 75.9 completions/s. All three histories passed Porcupine.
-Window 16 recorded 2,446 leader appends and 2,214 syncs in the sampled measurement interval.
-The leader reached a seven-record WAL group, and a replica reached 20 with window 64.
-These single trials leave the default at four and the final window choice open for primary
-validation. The T1 audit passed 600 directed checks and statistical qualification on 30
-representative paths. Subsequent runs reused it and probed 60 paths per preflight.
+The T1 pilot used eight closed-loop requests per region, the same image, group-commit WAL
+mode and resource limits, and replica 14 as the verified leader across warmup and measurement.
+Each setting ran once. All histories passed Porcupine and recorded zero measurement retries.
+Leader backlog is the largest sampled difference between last log index and commit index.
+
+| Window | Completions/s | p95 (ms) | Peak leader backlog | Sampled leader WAL appends/syncs | Mean WAL sync (ms) | Run (s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 34.33 | 1,600.66 | 39 | 996 / 985 | 2.20 | 91.4 |
+| 8 | 65.93 | 900.18 | 37 | 1,873 / 1,808 | 2.94 | 93.2 |
+| 16 | 87.50 | 899.54 | 32 | 2,446 / 2,214 | 3.67 | 89.0 |
+| 32 | 66.30 | 1,108.62 | 28 | 1,858 / 1,768 | 4.23 | 91.8 |
+| 64 | 75.87 | 991.60 | 26 | 2,112 / 2,038 | 4.11 | 88.1 |
+
+Window 16 had the highest observed throughput and lowest p95. The T1 audit passed 600
+directed checks and statistical qualification on 30 representative paths. Both extension
+trials reused it and probed 60 paths per preflight.
 
 The T1 partition rerun passed Porcupine. All 25 replicas applied their batches in 0.34 s and
 healed in 0.33 s, with the original qdisc and filter configuration verified. The first attempt
 is retained as an infrastructure failure after three short post-heal RTT misses. The rerun
-confirms eligible misses after client drain. The audit took 319 s, the three window trials
-took 88–91 s each, and the passing partition run took 192 s. Retained artifacts and timings
+confirms eligible misses after client drain. The audit took 319 s and the passing partition
+run took 192 s. Retained artifacts and timings
 are under the benchmark host’s ignored `results/post-m3` directory. The passing partition
-run confirmed global recovery 47.8 s after injection and 27.7 s after healing. Window
-selection, full capacity calibration and protocol admission checks remain open for primary
-experiments.
+run confirmed global recovery 47.8 s after injection and 27.7 s after healing. The post-M3
+development review is complete. Primary window freezing, the Poisson-arrival calibration
+criterion, full capacity calibration and the mandatory [benchmark-admission checks](TESTING_SPEC.md)
+remain open for primary experiments.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

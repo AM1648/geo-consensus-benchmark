@@ -171,11 +171,11 @@ def render(plan, directory, epoch_ms=0):
                                           plan.config["queuePackets"], plan.config["ceilingMbit"]))
         service = service_limits(plan.node_resources)
         service["environment"].update(BENCH_UID=str(os.getuid()), BENCH_GID=str(os.getgid()),
-                                      BENCH_PROGRESS="1")
+                                      BENCH_PROGRESS="1", BENCH_COUNTER_SCHEDULE="/sync/counter-schedule")
         service.update(image=plan.image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
                        cap_add=["NET_ADMIN", "NET_RAW", "SETUID", "SETGID"],
                        volumes=[f"{local}/node.json:/config/node.json:ro", f"{local}/shape.sh:/config/shape.sh:ro",
-                                f"{local}/data:/data"], networks={"bench": {"ipv4_address": member["host"]}})
+                                f"{local}/data:/data", f"{directory}/sync:/sync:ro"], networks={"bench": {"ipv4_address": member["host"]}})
         services[name] = service
     for index, region in enumerate(plan.regions):
         name = f"client-{index}"
@@ -286,7 +286,7 @@ def clock_evidence(image):
                 process.wait(timeout=5)
             process.stdout.close()
     if not all(lo <= nano <= hi for trial in trials for lo, nano, hi in trial):
-        raise RuntimeError("JVM and host monotonic clocks failed the common-origin check")
+        raise InfrastructureFailure("JVM and host monotonic clocks failed the common-origin check")
     return trials
 
 
@@ -294,7 +294,7 @@ def start_clock_evidence():
     samples = [(time.monotonic_ns(), time.time_ns(), time.monotonic_ns()) for _ in range(5)]
     before, wall, after = min(samples, key=lambda sample: sample[2] - sample[0])
     if after - before > 1_000_000:
-        raise RuntimeError("Could not sample the host start clock within 1 ms")
+        raise InfrastructureFailure("Could not sample the host start clock within 1 ms")
     epoch_ms = wall // 1_000_000 + 2_000
     epoch_ns = before + (after - before) // 2 + epoch_ms * 1_000_000 - wall
     return epoch_ms, epoch_ns, [before, wall, after]
@@ -304,10 +304,12 @@ def wait_leader(compose, members, seconds=70):
     limit = time.monotonic() + seconds
     while time.monotonic() < limit:
         latest = {row["node"]: row for row in compose.progress()}
-        if len(latest) == len(members):
+        now = time.monotonic_ns()
+        if len(latest) == len(members) and all(now - row["mono"] < 4_000_000_000 for row in latest.values()):
             leaders = [row for row in latest.values() if row["leader"] == row["node"] and row["commit"] > 0
-                       and row["applied"] >= row["commit"] and time.monotonic_ns() - row["mono"] < 4_000_000_000]
-            if len(leaders) == 1 and all(row["leader"] == leaders[0]["node"] for row in latest.values()):
+                       and row["applied"] >= row["commit"]]
+            if len(leaders) == 1 and all(row["leader"] == leaders[0]["node"] and row["term"] == leaders[0]["term"]
+                                         for row in latest.values()):
                 return leaders[0]
         time.sleep(0.25)
     raise RuntimeError("Raft did not establish a common ready leader")
@@ -395,7 +397,7 @@ def qdiscs(compose, plan, members):
                 or any(o.get("limit") != plan.config["queuePackets"] or o.get("rate")
                        or o.get("reorder") or o.get("gap") for o in options)
                 or routes != expected or any(f.get("pref") == 1 for f in filters)):
-            raise RuntimeError(f"Node {member['id']} qdisc or destination filter mismatch")
+            raise InfrastructureFailure(f"Node {member['id']} qdisc or destination filter mismatch")
         classes = compose.node(member, "tc", "-s", "class", "show", "dev", "eth0").stdout
         evidence[str(member["id"])] = {"qdiscs": stats, "filters": filters,
              "classes": sorted(line.strip() for line in classes.splitlines() if line.startswith("class ")),
@@ -424,12 +426,17 @@ def qdisc_configuration(evidence):
 
 def find_qualification(results, key, qdiscs_before):
     expected = qdisc_configuration(qdiscs_before)
-    for path in sorted(results.resolve().glob("network-audits/*/audit.json"), reverse=True):
+    paths = results.resolve().glob("network-audits/*/audit.json")
+    # Audit directory suffix is its UTC start time, independent of the run/config hash.
+    for path in sorted(paths, key=lambda p: p.parent.name.rsplit("-", 1)[-1], reverse=True):
         report = json.loads(path.read_text())
-        if (report["status"] == "PASS" and report.get("qualificationKey") == key
+        if report.get("qualificationKey") != key:
+            continue
+        if (report.get("status") == "PASS" and "qdiscsBefore" in report
                 and qdisc_configuration(report["qdiscsBefore"]) == expected):
             return {"path": str(path), "sha256": sha(path)}
-    raise RuntimeError("No matching network qualification. Run orchestrator.network_audit for this profile.")
+        break
+    raise RuntimeError("No matching passing network qualification. Run orchestrator.network_audit for this profile.")
 
 
 def sleep_until(deadline):
@@ -455,8 +462,45 @@ def partition_batches(compose, members, target_ids, *, heal):
         return list(pool.map(apply, members))
 
 
-def inject(compose, plan, epoch_s):
+class AttemptFailure(RuntimeError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def process_problem(states, ready_nodes, expected_stops=(), clients_finished=False):
+    ambiguous = None
+    for service, state in sorted(states.items()):
+        status, code = state["Status"], state["ExitCode"]
+        if state["Running"]:
+            if clients_finished and service.startswith("client-"):
+                ambiguous = ("AMBIGUOUS", f"{service} still running after client wait")
+            if service in expected_stops:
+                ambiguous = ("AMBIGUOUS", f"{service} still running after fault injection")
+            continue
+        if status == "exited" and not state["OOMKilled"] and not state["Error"]:
+            if service in expected_stops and code == 137:
+                continue
+            if clients_finished and service.startswith("client-") and code == 0:
+                continue
+            if service in ready_nodes and 0 <= code < 128:
+                return "PROTOCOL_FAILED", f"{service} unexpectedly exited ({code})"
+        ambiguous = ("AMBIGUOUS", f"{service} in state {status} with exit {code}")
+    return ambiguous
+
+
+def container_states(compose):
+    ids = compose("--profile", "clients", "ps", "-aq").stdout.split()
+    if not ids:
+        return {}
+    containers = json.loads(command("docker", "inspect", *ids, timeout=15).stdout)
+    return {entry["Config"]["Labels"]["com.docker.compose.service"]: entry["State"]
+            for entry in containers}
+
+
+def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     sleep_until(epoch_s + plan.timeline["inject"])
+    checkpoint("beforeFault")
     progress = compose.progress()
     latest = {row["node"]: row for row in progress}
     kinds = plan.kind
@@ -466,7 +510,11 @@ def inject(compose, plan, epoch_s):
                    and sum(v["term"] == r["term"] and v["leader"] == r["node"] for v in fresh)
                    > len(plan.members) // 2]
         if len(leaders) != 1:
-            raise RuntimeError("Targeted fault had no uniquely observed leader")
+            reason = "Targeted fault had no uniquely observed leader"
+            json_write(compose.directory / "fault.json",
+                       {"kind": kinds, "scheduledInjectSeconds": plan.timeline["inject"],
+                        "rolesBefore": latest, "error": reason})
+            raise AttemptFailure("FAULT_NOT_EXECUTABLE", reason)
         target = [plan.members[leaders[0]["node"]]]
     elif kinds == "node-crash":
         target = [plan.members[plan.fault["node"]]]
@@ -480,12 +528,14 @@ def inject(compose, plan, epoch_s):
         event["partitionApply"] = partition_batches(compose, plan.members, {m["id"] for m in target}, heal=False)
         if any(row["error"] is not None for row in event["partitionApply"]):
             json_write(compose.directory / "fault.json", event)
-            raise RuntimeError("Regional partition did not apply on every replica")
+            raise InfrastructureFailure("Regional partition did not apply on every replica")
     else:
         compose("kill", "-s", "SIGKILL", *names)
+        expected_stops.update(names)
     event["injectedMonoNs"] = time.monotonic_ns()
     json_write(compose.directory / "fault.json", event)
     sleep_until(epoch_s + plan.timeline["heal"])
+    checkpoint("beforeHeal")
     target_ids = {m["id"] for m in target}
     frontier_samples = {row["node"]: row for row in compose.progress() if row["node"] not in target_ids}
     sampled_at = time.monotonic_ns()
@@ -497,10 +547,11 @@ def inject(compose, plan, epoch_s):
         event["partitionHeal"] = partition_batches(compose, plan.members, target_ids, heal=True)
         if any(row["error"] is not None for row in event["partitionHeal"]):
             json_write(compose.directory / "fault.json", event)
-            raise RuntimeError("Regional partition did not heal on every replica")
+            raise InfrastructureFailure("Regional partition did not heal on every replica")
         restored = plan.members
     else:
         compose("start", *names)
+        expected_stops.clear()
         restored = target
     event["healedMonoNs"] = time.monotonic_ns()
     json_write(compose.directory / "fault.json", event)
@@ -549,7 +600,7 @@ def run(plan, results):
             if progress.exists() and json.loads(progress.read_text())["status"] == "RUNNING":
                 Compose(stale, f"geo-{run_id}-{int(stale.name.split('-')[-1])}")(
                     "--profile", "clients", "down", "--remove-orphans")
-                json_write(progress, {"status": "INFRA_FAILED", "error": "Interrupted attempt",
+                json_write(progress, {"status": "INTERRUPTED", "error": "Interrupted attempt",
                                      "correctness": "NOT_CHECKED"})
         directory = base / f"attempt-{attempt:03d}"
         directory.mkdir()
@@ -568,11 +619,30 @@ def run(plan, results):
         json_write(directory / "status.json", {"status": "RUNNING", "correctness": "NOT_CHECKED"})
         active = False
         failure = None
+        failure_status = "AMBIGUOUS"
         correctness = "NOT_CHECKED"
+        ready_nodes = set()
+        expected_stops = set()
+        clients_finished = False
+
+        def checkpoint(label):
+            states = container_states(compose)
+            env.setdefault("processChecks", {})[label] = states
+            if label == "beforeCleanup" and not ready_nodes:
+                ready_nodes.update(f"node-{row['node']}" for row in compose.progress())
+            problem = process_problem(states, ready_nodes, expected_stops, clients_finished)
+            if problem is not None:
+                raise AttemptFailure(*problem)
+            if label in ("beforeFault", "beforeHeal", "afterWorkload"):
+                expected = {f"node-{m['id']}" for m in plan.members}
+                expected.update(f"client-{i}" for i in range(len(plan.regions)))
+                if not expected <= states.keys():
+                    raise AttemptFailure("AMBIGUOUS", "Missing container state for a launched service")
+
         try:
             env.update(host_evidence(plan, base))
             if not plan.smoke and env["physicalQualificationBlockers"]:
-                raise RuntimeError("; ".join(env["physicalQualificationBlockers"]))
+                raise InfrastructureFailure("; ".join(env["physicalQualificationBlockers"]))
             if not plan.debug:
                 (directory / "network.json").write_bytes(plan.network_path.read_bytes())
             render(plan, directory)
@@ -584,6 +654,7 @@ def run(plan, results):
             compose("up", "-d", f"node-{plan.preferred}")
             compose("up", "-d")
             env["initialLeader"] = wait_leader(compose, plan.members)
+            ready_nodes.update(f"node-{m['id']}" for m in plan.members)
             advance("networkPreflight")
             env["containerTc"] = compose.node(plan.members[0], "tc", "-V").stdout.strip()
             env["qdiscsBefore"] = qdiscs(compose, plan, plan.members)
@@ -594,7 +665,7 @@ def run(plan, results):
             if not all(p["pass"] for p in env["preflight"]):
                 json_write(directory / "env.json", env)
                 env["preflightEscalation"] = preflight(compose, plan, all_pairs=True)
-                raise RuntimeError("Representative peer RTT or connectivity failed preflight")
+                raise InfrastructureFailure("Representative peer RTT or connectivity failed preflight")
             json_write(directory / "env.json", env)
             advance("clientStartup")
             clients = [f"client-{i}" for i in range(len(plan.regions))]
@@ -608,12 +679,22 @@ def run(plan, results):
                 elected = wait_leader(compose, plan.members, seconds=5)
                 env["leaderBeforeWorkload"] = elected
                 if elected["node"] != plan.preferred:
-                    raise RuntimeError(f"Requested leader {plan.preferred}, elected {elected['node']}")
+                    raise AttemptFailure("CONTROL_MISMATCH",
+                                         f"Requested leader {plan.preferred}, elected {elected['node']}")
             epoch_ms, epoch_ns, clock_bracket = start_clock_evidence()
             epoch_s = epoch_ns / 1e9
             env["startEpochMillis"] = epoch_ms
             env["startMonoNs"] = epoch_ns
             env["startClockBracketNs"] = clock_bracket
+            # Schedule nearby in-window samples without coordinating with the message path.
+            offsets = [plan.timeline["warmup"] + .005, plan.timeline["measureEnd"] - .10]
+            if plan.kind != "none":
+                offsets.append(plan.timeline["inject"] - .10)
+            schedule = directory / "sync" / "counter-schedule"
+            pending_schedule = schedule.with_suffix(".tmp")
+            pending_schedule.write_text("".join(f"{epoch_ns + round(offset * 1e9)}\n"
+                                                for offset in sorted(offsets)))
+            pending_schedule.replace(schedule)
             temporary = directory / "sync" / "epoch.tmp"
             temporary.write_text(f"{epoch_ms}\n")
             temporary.replace(directory / "sync" / "start-epoch-ms")
@@ -621,7 +702,7 @@ def run(plan, results):
             restored = None
             if plan.kind != "none":
                 try:
-                    fault, restored, ids = inject(compose, plan, epoch_s)
+                    fault, restored, ids = inject(compose, plan, epoch_s, checkpoint, expected_stops)
                 finally:
                     artifact = directory / "fault.json"
                     if artifact.exists():
@@ -635,8 +716,10 @@ def run(plan, results):
                 containers = [compose("ps", "-aq", name).stdout.strip() for name in clients]
                 exits = command("docker", "wait", *containers,
                                 timeout=max(20, epoch_s + plan.timeline["measureEnd"] + 20 - time.monotonic()))
-                if any(code != "0" for code in exits.stdout.split()):
-                    raise RuntimeError("At least one regional workload client failed")
+                clients_finished = True
+                checkpoint("afterWorkload")
+                if exits.stdout.split() != ["0"] * len(clients):
+                    raise AttemptFailure("AMBIGUOUS", "Unexpected client wait results")
                 if restored:
                     env["postHealPreflight"] = after.result()
                     advance("postHealVerification")
@@ -644,14 +727,23 @@ def run(plan, results):
                     env["qdiscsAfterHeal"] = qdiscs(compose, plan, restored)
                     before_heal = {str(m["id"]): env["qdiscsBefore"][str(m["id"])] for m in restored}
                     if qdisc_configuration(env["qdiscsAfterHeal"]) != qdisc_configuration(before_heal):
+                        failure_status = "INFRA_FAILED"
                         failure = "Restored qdisc configuration differs from the preflight"
                     elif not all(p["pass"] for p in env["postHealPreflight"]):
+                        failure_status = "INFRA_FAILED"
                         failure = "Post-heal peer RTT or connectivity failed verification"
             advance("evidenceCollection")
             env["qdiscStatsAfterRun"] = {
                 str(member["id"]): qdisc_stats(compose, member) for member in plan.members
             }
             progress = compose.progress()
+            if not progress:
+                raise AttemptFailure("AMBIGUOUS", "No replica progress evidence was collected")
+            for name in clients:
+                outputs = list((directory / name / "results").glob("region-*-client-*"))
+                if len(outputs) != 1 or any(not (outputs[0] / file).is_file()
+                                           for file in ("config.yaml", "operations.csv", "traffic.csv")):
+                    raise AttemptFailure("AMBIGUOUS", f"Missing workload evidence for {name}")
             json_write(directory / "node-progress.json", progress)
             if restored:
                 frontier = fault["referenceCommit"]
@@ -667,15 +759,31 @@ def run(plan, results):
                 quarantine.parent.mkdir(parents=True, exist_ok=True)
                 json_write(quarantine, {"image": effective["image"], "attempt": str(directory)})
         except KeyboardInterrupt:
+            failure_status = "INTERRUPTED"
             failure = "Run interrupted"
             raise
-        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
-            failure = str(error)
+        except AttemptFailure as error:
+            failure_status, failure = error.status, str(error)
+        except InfrastructureFailure as error:
+            failure_status, failure = "INFRA_FAILED", str(error)
+        except Exception as error:
+            failure = f"{type(error).__name__}: {error}"
             if isinstance(error, subprocess.CalledProcessError):
                 failure += "\n" + (error.stderr or error.stdout or "")
         finally:
             advance("cleanup")
             if active:
+                try:
+                    checkpoint("beforeCleanup")
+                except AttemptFailure as error:
+                    if failure_status != "INTERRUPTED" and (failure is None or
+                            failure_status == "INFRA_FAILED" or error.status == "PROTOCOL_FAILED"):
+                        failure_status = error.status
+                        failure = f"{failure}; {error}" if failure else str(error)
+                except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError) as error:
+                    if failure_status != "INTERRUPTED":
+                        failure_status = "AMBIGUOUS"
+                        failure = (failure or "") + f"\nCould not verify process status: {error}"
                 try:
                     (directory / "compose.log").write_text(compose.logs())
                 except (OSError, subprocess.SubprocessError) as error:
@@ -683,17 +791,23 @@ def run(plan, results):
                 try:
                     cleanup = compose("--profile", "clients", "down", "--remove-orphans", check=False)
                     if cleanup.returncode:
-                        failure = (failure or "") + "\nCleanup failed: " + cleanup.stderr
+                        env["cleanupError"] = cleanup.stderr or cleanup.stdout or f"Compose down exited {cleanup.returncode}"
                 except (OSError, subprocess.SubprocessError) as error:
-                    failure = (failure or "") + f"\nCleanup failed: {error}"
+                    env["cleanupError"] = str(error)
             advance("finished")
             json_write(directory / "env.json", env)
-            status = "PROTOCOL_FAILED" if correctness == "FAIL" else "INFRA_FAILED" if failure else "COMPLETED"
-            json_write(directory / "status.json", {"status": status, "error": failure, "correctness": correctness})
+            status = "PROTOCOL_FAILED" if correctness == "FAIL" else failure_status if failure else "COMPLETED"
+            json_write(directory / "status.json", {"schemaVersion": 2, "status": status, "error": failure,
+                        "correctness": correctness,
+                        **({"cleanupError": env["cleanupError"]} if env.get("cleanupError") else {})})
         if correctness == "FAIL":
             raise RuntimeError(f"{directory}: Raft failed linearizability checking")
+        if env.get("cleanupError"):
+            raise AttemptFailure("AMBIGUOUS", f"{directory}: cleanup failed: {env['cleanupError']}")
         if failure:
-            raise InfrastructureFailure(f"{directory}: {failure}")
+            if failure_status == "INFRA_FAILED":
+                raise InfrastructureFailure(f"{directory}: {failure}")
+            raise AttemptFailure(failure_status, f"{directory}: {failure}")
         return directory
 
 
@@ -724,11 +838,15 @@ def run_suite(path, results, resume=False):
             raise RuntimeError(f"Raft image is quarantined: {quarantine}")
         base = results.resolve() / "runs" / run_id
         attempts = sorted(base.glob("attempt-*/status.json"))
-        if any(json.loads(p.read_text())["status"] == "PROTOCOL_FAILED" for p in attempts):
-            raise RuntimeError(f"Run {run_id} has a retained protocol failure")
-        if resume and any(json.loads(p.read_text())["status"] == "COMPLETED" for p in attempts):
+        statuses = [json.loads(p.read_text()) for p in attempts]
+        if any(status.get("cleanupError") or status["status"] not in ("COMPLETED", "INFRA_FAILED")
+               for status in statuses):
+            raise RuntimeError(f"Run {run_id} has a retained attempt requiring review")
+        if resume and any(status["status"] == "COMPLETED" for status in statuses):
             continue
-        consumed = sum(json.loads(p.read_text())["status"] in ("INFRA_FAILED", "RUNNING") for p in attempts) if resume else 0
+        if any(status["status"] == "INFRA_FAILED" and status.get("schemaVersion") != 2 for status in statuses):
+            raise RuntimeError(f"Run {run_id} has a legacy failure classification requiring review")
+        consumed = sum(status["status"] == "INFRA_FAILED" for status in statuses) if resume else 0
         print(run_with_attempt_budget(run_plan, results, maximum - consumed))
 
 

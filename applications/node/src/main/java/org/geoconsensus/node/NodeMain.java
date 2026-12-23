@@ -6,6 +6,7 @@ import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.SplittableRandom;
@@ -210,11 +211,28 @@ public final class NodeMain {
           var termination = CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture());
           if ("1".equals(System.getenv("BENCH_PROGRESS"))) {
             var collectors = ManagementFactory.getGarbageCollectorMXBeans();
+            String schedulePath = System.getenv("BENCH_COUNTER_SCHEDULE");
+            var boundaries = new ArrayDeque<Long>();
+            boolean scheduleLoaded = schedulePath == null;
             while (true) {
+              long sampleTime = System.nanoTime();
+              if (!scheduleLoaded && Files.exists(Path.of(schedulePath))) {
+                for (String line : Files.readAllLines(Path.of(schedulePath))) {
+                  long boundary = Long.parseLong(line);
+                  if (boundary > sampleTime) {
+                    boundaries.addLast(boundary);
+                  }
+                }
+                scheduleLoaded = true;
+              }
+              while (!boundaries.isEmpty() && boundaries.getFirst() <= sampleTime) {
+                boundaries.removeFirst();
+              }
               var progress = raft.progress();
               Runtime memory = Runtime.getRuntime();
               LOG.atInfo()
-                  .addKeyValue("mono", System.nanoTime())
+                  .addKeyValue("mono", sampleTime)
+                  .addKeyValue("counterStartMono", incarnation)
                   .addKeyValue("incarnation", incarnation)
                   .addKeyValue("node", id.value())
                   .addKeyValue("term", progress.term())
@@ -250,7 +268,11 @@ public final class NodeMain {
                   .addKeyValue("cpuThrottledMicros", cpuThrottledMicros())
                   .log("raft_progress");
               try {
-                termination.get(1, TimeUnit.SECONDS);
+                long delay = TimeUnit.SECONDS.toNanos(1);
+                if (!boundaries.isEmpty()) {
+                  delay = Math.min(delay, Math.max(0, boundaries.getFirst() - System.nanoTime()));
+                }
+                termination.get(delay, TimeUnit.NANOSECONDS);
                 break;
               } catch (TimeoutException nextSample) {
                 // Capture another local sample while the process runs.

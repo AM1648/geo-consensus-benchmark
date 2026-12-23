@@ -50,3 +50,15 @@ class CalibrationTests(unittest.TestCase):
                                 "arrivalGoodputPerSecond": 100, "outcomes": {"CLIENT_CAPACITY": 1},
                                 "schedulerP99LagNs": 100}]}
         self.assertFalse(criteria(summary, 100, 0, 0)["pass"])
+
+    def test_controlled_trials_require_the_verified_leader_in_both_windows(self):
+        from orchestrator.calibration import comparable_leadership
+
+        phase = {"leaders": [2], "observedNodes": [0, 1, 2], "selfReportedLeaders": [2]}
+        evidence = {"verifiedBeforeWorkload": 2, "warmup": phase, "measurement": phase}
+        self.assertTrue(comparable_leadership(evidence, 2, {0, 1, 2}))
+        self.assertFalse(comparable_leadership(evidence, 1, {0, 1, 2}))
+        for different in ({"leaders": [1, 2]}, {"observedNodes": [0, 2]}, {"leaders": []},
+                          {"selfReportedLeaders": []}, {"observations": [{"node": 2, "leader": -1}]}):
+            self.assertFalse(comparable_leadership(dict(evidence, measurement=dict(phase, **different)),
+                                                   2, {0, 1, 2}))

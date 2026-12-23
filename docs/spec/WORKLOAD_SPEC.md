@@ -38,6 +38,11 @@ of lower concurrency.
 
 CAL-002 [F/P] Open-loop validation of estimated capacity for 60 s: >=99% successful logical operations and arrival-cohort goodput >=99% offered rate, zero client-capacity rejections, scheduler p99 delay <=5 ms, no sustained backlog growth. Decrease failed starting rate by 10%; explore higher rates on pass until failing upper bound or configured cap. Freeze increase increment/search termination, repetitions and numerical backlog stability criterion during pilot, not after seeing final results. Record highest validated sustainable offered rate S, failed bounds, raw results and capacity limits. No universal p99 SLO. No claim of exact theoretical capacity; rates are measured estimates/lower bounds. If no valid positive rate, block affected suite instead of fabricating capacity. Rate selection in EXPERIMENT_SPEC.
 
+Before M9, resolve how to apply the nominal offered-rate goodput criterion to Poisson arrivals.
+A finite window can realize fewer than 99% of nominal arrivals even when every operation succeeds.
+Keep both the nominal and realized rates, and freeze the treatment of sampling noise and required
+repetitions before the primary calibration matrix. The current positive-rate criterion is unchanged.
+
 ## Correctness histories
 
 CHECK-001 [F] Mandatory dedicated linearizability checks and protocol invariants before benchmark admission. During benchmarks lightweight invariants mandatory; compact history collection/checking configurable, default enabled and offline after measurement. Online checking supported as separate mode, record overhead. Use a Go adapter with the pinned `github.com/anishathalye/porcupine` dependency as the sole linearizability search engine. Record PASS/FAIL/UNKNOWN/NOT_CHECKED, never conflate. Mandatory correctness gates require PASS; primary analysis must distinguish unchecked/unknown runs, no claim of verified linearizability from them. Invalid histories quarantine affected implementation. Keep complete compressed collected histories, not just counterexamples.

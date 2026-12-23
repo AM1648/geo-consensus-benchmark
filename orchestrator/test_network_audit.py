@@ -48,3 +48,39 @@ class NetworkAuditTests(unittest.TestCase):
         members = [member(0, "east"), member(1, "east"), member(2, "west"), member(3, "west")]
         self.assertEqual({(a["id"], b["id"]) for a, b in representative_pairs(members)},
                          {(0, 1), (1, 0), (0, 2), (2, 0), (2, 3), (3, 2)})
+
+
+class QualificationReuseTests(unittest.TestCase):
+    def test_requires_matching_latest_pass_and_unchanged_rules(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from orchestrator.bench import find_qualification, sha
+
+        evidence = {"0": {"classes": ["htb rate 10Gbit"], "filters": [], "seedSupported": False,
+                          "qdiscs": [{"handle": "1:", "kind": "htb", "options": {"direct_packets_stat": 1}}]}}
+        key = {"bootId": "boot", "networkSha256": "manifest", "ceilingMbit": 10000}
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def save(name, status):
+                path = root / "network-audits" / name / "audit.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"status": status, "qualificationKey": key, "qdiscsBefore": evidence}))
+                return path
+
+            with self.assertRaises(RuntimeError):
+                find_qualification(root, key, evidence)
+            passing = save("aaa-20261223T010000", "PASS")
+            runtime = json.loads(json.dumps(evidence))
+            runtime["0"]["qdiscs"][0]["options"]["direct_packets_stat"] = 20
+            self.assertEqual(find_qualification(root, key, runtime), {"path": str(passing), "sha256": sha(passing)})
+            for change in ({"bootId": "new boot"}, {"networkSha256": "different"}, {"ceilingMbit": 1000}):
+                with self.assertRaises(RuntimeError):
+                    find_qualification(root, dict(key, **change), evidence)
+            runtime["0"]["classes"] = ["htb rate 1Gbit"]
+            with self.assertRaises(RuntimeError):
+                find_qualification(root, key, runtime)
+            save("000-20261223T020000", "FAIL")
+            with self.assertRaises(RuntimeError):
+                find_qualification(root, key, evidence)

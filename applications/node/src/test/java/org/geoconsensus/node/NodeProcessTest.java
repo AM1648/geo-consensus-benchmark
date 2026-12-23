@@ -244,6 +244,69 @@ class NodeProcessTest {
   }
 
   @Test
+  void samplesScheduledBoundariesAndLabelsTheRestartedIncarnation() throws Exception {
+    try (var cluster = new Cluster(directory, 1)) {
+      var id = new NodeId(0);
+      cluster.counterSchedule = directory.resolve("counter-schedule");
+      cluster.start(id);
+      assertThat(cluster.leader()).isEqualTo(id);
+
+      long first = System.nanoTime() + SECONDS.toNanos(2);
+      long second = first + 200_000_000;
+      var schedule =
+          Files.writeString(directory.resolve("schedule.tmp"), first + "\n" + second + "\n");
+      Files.move(schedule, cluster.counterSchedule, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+      var mono = java.util.regex.Pattern.compile("mono=\"(\\d+)\"");
+      var incarnation = java.util.regex.Pattern.compile("counterStartMono=\"(\\d+)\"");
+      long limit = second + SECONDS.toNanos(4);
+      while (System.nanoTime() < limit
+          && mono.matcher(Files.readString(cluster.log(id)))
+                  .results()
+                  .mapToLong(match -> Long.parseLong(match.group(1)))
+                  .filter(sample -> first <= sample && sample <= second + 350_000_000)
+                  .count()
+              < 2) {
+        Thread.sleep(25);
+      }
+      String before = Files.readString(cluster.log(id));
+      assertThat(
+              mono.matcher(before)
+                  .results()
+                  .mapToLong(match -> Long.parseLong(match.group(1)))
+                  .filter(sample -> first <= sample && sample <= second + 350_000_000)
+                  .count())
+          .isGreaterThanOrEqualTo(2);
+      var previous =
+          incarnation
+              .matcher(before)
+              .results()
+              .map(match -> match.group(1))
+              .findFirst()
+              .orElseThrow();
+
+      cluster.stop(id, true);
+      cluster.start(id);
+      assertThat(cluster.leader()).isEqualTo(id);
+      long restartLimit = System.nanoTime() + SECONDS.toNanos(4);
+      while (System.nanoTime() < restartLimit
+          && incarnation
+              .matcher(Files.readString(cluster.log(id)))
+              .results()
+              .noneMatch(match -> !previous.equals(match.group(1)))) {
+        Thread.sleep(25);
+      }
+      assertThat(
+              incarnation
+                  .matcher(Files.readString(cluster.log(id)))
+                  .results()
+                  .map(match -> match.group(1))
+                  .distinct()
+                  .count())
+          .isEqualTo(2);
+    }
+  }
+
+  @Test
   void invalidRaftWalPreventsProcessReadiness() throws Exception {
     try (var cluster = new Cluster(directory, 1)) {
       var id = new NodeId(0);
@@ -272,6 +335,7 @@ class NodeProcessTest {
     private final GrpcKvClient client;
     private final List<RaftPeerTransport> probes;
     private final AtomicLong sequence = new AtomicLong();
+    private Path counterSchedule;
 
     Cluster(Path directory, int size) throws IOException {
       this.directory = directory;
@@ -369,8 +433,13 @@ class NodeProcessTest {
       if (snapshot) {
         command.add("--snapshot-on-shutdown");
       }
+      var builder = new ProcessBuilder(command);
+      if (counterSchedule != null) {
+        builder.environment().put("BENCH_PROGRESS", "1");
+        builder.environment().put("BENCH_COUNTER_SCHEDULE", counterSchedule.toString());
+      }
       Process process =
-          new ProcessBuilder(command)
+          builder
               .redirectErrorStream(true)
               .redirectOutput(ProcessBuilder.Redirect.appendTo(log(id).toFile()))
               .start();

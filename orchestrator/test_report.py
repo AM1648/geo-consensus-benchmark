@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from orchestrator.report import SECOND, recovery
+from orchestrator.report import SECOND, recovery, summarize
 
 
 class RecoveryTests(unittest.TestCase):
@@ -39,3 +39,54 @@ class RecoveryTests(unittest.TestCase):
 
     def test_empty_reference_is_undefined(self):
         self.assertEqual(self.measure(range(20, 40)), {"status": "UNDEFINED_BASELINE"})
+
+
+class TrafficCoverageTests(unittest.TestCase):
+    def test_reports_crash_gap_and_counts_restarted_incarnation_from_zero(self):
+        from orchestrator.report import traffic
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "config.json").write_text(json.dumps({"members": [{"id": 0}, {"id": 1}]}))
+            (directory / "env.json").write_text(json.dumps({"startMonoNs": 1000}))
+            rows = [
+                {"node": 0, "incarnation": 900, "mono": 1002, "wanBytes": 100},
+                {"node": 0, "incarnation": 900, "mono": 1040, "wanBytes": 140},
+                {"node": 0, "incarnation": 1070, "counterStartMono": 1070, "mono": 1075, "wanBytes": 20},
+                {"node": 0, "incarnation": 1070, "counterStartMono": 1070, "mono": 1100, "wanBytes": 55},
+            ]
+            (directory / "node-progress.json").write_text(json.dumps(rows))
+            report = traffic(directory, 0, 100, 1)
+            self.assertEqual(report["sampledNodeCounters"]["wanBytes"], 95)
+            self.assertEqual([row["counters"]["wanBytes"] for row in report["sampleCoverage"]], [40, 55])
+            self.assertEqual(report["uncovered"], [{"node": 0, "startNs": 0, "endNs": 2},
+                                                  {"node": 0, "startNs": 40, "endNs": 70},
+                                                  {"node": 1, "startNs": 0, "endNs": 100}])
+            self.assertFalse(report["nodeCountersExact"])
+
+
+class WorkloadReportTests(unittest.TestCase):
+    def test_preserves_unsuccessful_workload_and_separate_leadership_phases(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            client = directory / "client-0/results/region-east-client-0"
+            client.mkdir(parents=True)
+            (client / "config.yaml").write_text('{"region": "east"}')
+            (client / "traffic.csv").write_text("observed_ns,kind,framed_bytes\n")
+            (client / "operations.csv").write_text(
+                "scheduled_ns,terminal_ns,outcome,attempts,operation,scheduler_lag_ns\n"
+                "1000000000,1500000000,TIMEOUT,2,GET,0\n")
+            artifacts = {
+                "config": {"timelineSeconds": {"warmup": 1, "measureEnd": 2}, "requestedInitialLeader": 0},
+                "env": {"startMonoNs": 0, "leaderBeforeWorkload": {"node": 0}},
+                "node-progress": [{"node": 0, "term": 1, "leader": 0, "mono": 1},
+                                  {"node": 0, "term": 2, "leader": -1, "mono": SECOND}],
+            }
+            for name, value in artifacts.items():
+                (directory / f"{name}.json").write_text(json.dumps(value))
+            summary, _ = summarize(directory)
+            cohort = next(row for row in summary["cohorts"] if row["region"] == row["operation"] == "all")
+            self.assertEqual((cohort["offered"], cohort["successes"], cohort["retryAttempts"]), (1, 0, 1))
+            self.assertEqual(cohort["outcomes"], {"TIMEOUT": 1})
+            self.assertIsNone(cohort["latency"]["p95Ns"])
+            self.assertEqual(summary["leadership"]["warmup"]["selfReportedLeaders"], [0])
+            self.assertEqual(summary["leadership"]["measurement"]["observations"][0]["leader"], -1)

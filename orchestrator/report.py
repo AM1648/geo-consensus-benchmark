@@ -54,7 +54,7 @@ def summarize(directory):
                     if success:
                         completions[(r, op)].append((done, ns))
     if not cohorts:
-        raise ValueError("No workload arrivals in the measurement window")
+        cohorts[("all", "all")] = []
     measurement = []
     for (region, op), rows in sorted(cohorts.items()):
         successful = [ns for _, ns in rows if ns is not None]
@@ -68,7 +68,8 @@ def summarize(directory):
                             "outcomes": outcomes, "retryAttempts": sum(max(0, n-1) for n in attempts),
                             "schedulerP99LagNs": percentile([int(row["scheduler_lag_ns"]) for row, _ in rows], .99),
                             "latency": latency(successful)})
-    result = {"schemaVersion": 1, "measurementSeconds": window, "cohorts": measurement,
+    result = {"schemaVersion": 2, "measurementSeconds": window, "cohorts": measurement,
+              "leadership": leadership(directory, effective, start, stop),
               "recovery": recovery(timeline, completions, directory),
               "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
                                                                if row["region"] == row["operation"] == "all"))}
@@ -95,20 +96,74 @@ def traffic(directory, start, stop, successes):
     fields = ("wanBytes", "intraBytes", "clientBytes", "wanMessages", "intraMessages", "clientMessages",
               "unsent", "walSyncs", "walSyncNanos", "walBytes", "proposalCommitCount",
               "proposalCommitNanos", "commitExecutionCount", "commitExecutionNanos")
-    for (node, incarnation), samples in groups.items():
-        covered = sorted((s for s in samples if start <= s["mono"] - epoch < stop),
+    for (node, incarnation), samples in sorted(groups.items()):
+        covered = sorted((s for s in samples if start <= s["mono"] - epoch <= stop),
                          key=lambda s: s["mono"])
-        if len(covered) < 2:
+        if not covered:
             continue
         first, last = covered[0], covered[-1]
+        origin = first.get("counterStartMono")
+        used_origin = origin is not None and start <= origin - epoch <= first["mono"] - epoch
+        if used_origin:
+            first = {"mono": origin}
+        if first["mono"] >= last["mono"]:
+            continue
+        actual_fields = [field for field in fields if field in last
+                         and (field in first or used_origin)]
+        if any(last[field] < first.get(field, 0) for field in actual_fields):
+            continue
+        deltas = {field: last[field] - first.get(field, 0) for field in actual_fields}
         coverage.append({"node": node, "incarnation": incarnation, "startNs": first["mono"] - epoch,
-                         "endNs": last["mono"] - epoch})
-        for field in fields:
-            result[field] += max(0, last.get(field, 0) - first.get(field, 0))
+                         "endNs": last["mono"] - epoch, "counters": deltas})
+        result.update(deltas)
+    config_path = directory / "config.json"
+    members = json.loads(config_path.read_text()).get("members", []) if config_path.exists() else []
+    nodes = sorted({m["id"] for m in members} | {node for node, _ in groups})
+    gaps = []
+    for node in nodes:
+        cursor = start
+        for interval in sorted((p for p in coverage if p["node"] == node), key=lambda p: p["startNs"]):
+            if interval["startNs"] > cursor:
+                gaps.append({"node": node, "startNs": cursor, "endNs": interval["startNs"]})
+            cursor = max(cursor, interval["endNs"])
+        if cursor < stop:
+            gaps.append({"node": node, "startNs": cursor, "endNs": stop})
     return {"clientRequestBytes": client_bytes, "clientRequests": client_messages,
-            "sampledNodeCounters": dict(result), "sampleCoverage": coverage,
+            "sampledNodeCounters": dict(result), "sampleCoverage": coverage, "uncovered": gaps,
+            "nodeCountersExact": False,
             "sampledPeerBytesPerSuccess": ((result["wanBytes"] + result["intraBytes"]) / successes
                                             if successes and coverage else None)}
+
+
+def leadership(directory, effective, start, stop):
+    env = json.loads((directory / "env.json").read_text())
+    epoch = env["startMonoNs"]
+    rows = json.loads((directory / "node-progress.json").read_text())
+    result = {"requested": effective.get("requestedInitialLeader"),
+              "verifiedBeforeWorkload": env.get("leaderBeforeWorkload", {}).get("node")}
+    for label, low, high in (("warmup", 0, start), ("measurement", start, stop)):
+        latest = {}
+        transitions = []
+        leaders = set()
+        self_reported = set()
+        for row in sorted(rows, key=lambda row: row["mono"]):
+            when = row["mono"] - epoch
+            if not low <= when < high:
+                continue
+            node, leader, term = row["node"], row["leader"], row["term"]
+            state = (term, leader, row.get("incarnation"))
+            if state != latest.get(node):
+                transitions.append({"node": node, "term": term, "leader": leader,
+                                    "observedNs": when, "incarnation": row.get("incarnation")})
+                latest[node] = state
+            if leader >= 0:
+                leaders.add(leader)
+            if leader == node:
+                self_reported.add(node)
+        result[label] = {"leaders": sorted(leaders), "selfReportedLeaders": sorted(self_reported),
+                         "observedNodes": sorted(latest),
+                         "observations": transitions}
+    return result
 
 
 def recovery(timeline, completions, directory):

@@ -35,11 +35,11 @@ def backlog_growth(attempt, timeline):
 
 def criteria(summary, offered_rate, growth, growth_limit):
     population = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
-    details = {"successRate": population["successes"] / population["offered"],
+    details = {"successRate": population["successes"] / population["offered"] if population["offered"] else None,
                "arrivalGoodputPerSecond": population["arrivalGoodputPerSecond"],
                "clientCapacityRejects": population["outcomes"].get("CLIENT_CAPACITY", 0),
                "schedulerP99LagNs": population["schedulerP99LagNs"], "outstandingSlopePerSecond": growth}
-    details["pass"] = (details["successRate"] >= .99 and details["arrivalGoodputPerSecond"] >= .99 * offered_rate
+    details["pass"] = (details["successRate"] is not None and details["successRate"] >= .99 and details["arrivalGoodputPerSecond"] >= .99 * offered_rate
                        and details["clientCapacityRejects"] == 0 and details["schedulerP99LagNs"] <= 5_000_000
                        and growth <= growth_limit)
     return details
@@ -86,6 +86,19 @@ def validate_rates(start, policy, measure):
     return best, upper, observations
 
 
+def comparable_leadership(evidence, requested, members):
+    if evidence.get("verifiedBeforeWorkload") != requested:
+        return False
+    for label in ("warmup", "measurement"):
+        phase = evidence.get(label, {})
+        if (phase.get("leaders") != [requested] or phase.get("selfReportedLeaders") != [requested]
+                or set(phase.get("observedNodes", [])) != members
+                or any(row["leader"] != requested for row in phase.get("observations", [])
+                       if row["node"] == requested)):
+            return False
+    return True
+
+
 def calibrate(config_path, policy_path, results, run, plan_type, json_write):
     base = plan_type(config_path)
     policy = json.loads(policy_path.read_text())
@@ -111,7 +124,8 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
     rows = []
 
     def step(stage, concurrency=None, rate=None):
-        config = dict(base.config, networkManifest=str(base.network_path), checkHistory=False)
+        config = dict(base.config, networkManifest=str(base.network_path), checkHistory=False,
+                      initialLeader=base.preferred, requireInitialLeader=True)
         config["calibration"] = {"phase": stage, "stepIndex": len(rows)}
         if concurrency:
             config["calibration"]["concurrency"] = concurrency
@@ -125,10 +139,16 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
         stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
         entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,
                  "offeredRate": rate, "measurement": stats}
+        entry["leadership"] = summary.get("leadership", {})
+        entry["comparable"] = comparable_leadership(entry["leadership"], base.preferred,
+                                                    {m["id"] for m in base.members})
+        rows.append(entry)
+        if not entry["comparable"]:
+            json_write(artifact / "measurements.json", rows)
+            raise RuntimeError(f"Leadership observations prevent controlled comparison: {attempt}")
         if rate:
             entry["validation"] = criteria(summary, rate, backlog_growth(attempt, plan.timeline),
                                            policy["maxBacklogGrowthPerSecond"])
-        rows.append(entry)
         json_write(artifact / "measurements.json", rows)
         return entry
 
