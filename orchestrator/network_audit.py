@@ -10,8 +10,8 @@ from statistics import median, NormalDist, pstdev
 import subprocess
 import time
 
-from orchestrator.bench import Compose, Plan, ROOT, host_evidence, host_lock, identify, json_write, qdiscs, render, sha
-from orchestrator.network import PING_REPLY, PING_TOTAL
+from orchestrator.bench import Compose, Plan, ROOT, host_evidence, host_lock, identify, json_write, network_qualification_key, preflight, qdiscs, render, sha
+from orchestrator.network import PING_REPLY, PING_TOTAL, representative_pairs
 
 
 def loss_interval(sent, lost, confidence):
@@ -76,19 +76,6 @@ def summarize_probe(stdout, link, policy):
         "checks": {**timing, "roundTripLoss": loss,
                    "duplicateReplies": "FAIL" if duplicates else "PASS"},
     }
-
-
-def representative_pairs(members):
-    regions = {}
-    for member in members:
-        regions.setdefault(member["region"], []).append(member)
-    for source_region, sources in regions.items():
-        for destination_region, destinations in regions.items():
-            if source_region != destination_region:
-                yield sources[0], destinations[0]
-            elif len(sources) >= 2:
-                yield sources[0], sources[1]
-                yield sources[1], sources[0]
 
 
 def validate_policy(policy):
@@ -158,11 +145,10 @@ def run_audit(plan, policy, output):
             compose("up", "-d")
             wait_until_shaped(compose, plan.members)
             report["qdiscsBefore"] = qdiscs(compose, plan, plan.members)
-            # Some iproute2 builds print HTB class details as text even with -j.
-            report["classesBefore"] = {
-                str(m["id"]): compose.node(m, "tc", "-s", "class", "show", "dev", "eth0").stdout
-                for m in plan.members
-            }
+            container_tc = compose.node(plan.members[0], "tc", "-V").stdout.strip()
+            report["qualificationKey"] = network_qualification_key(plan, report["host"], container_tc)
+            report["allPairPreflight"] = preflight(compose, plan, all_pairs=True)
+            json_write(directory / "audit.json", report)
 
             def measure(pair):
                 source, destination = pair
@@ -188,6 +174,8 @@ def run_audit(plan, policy, output):
                 report["links"] = list(pool.map(measure, representative_pairs(plan.members)))
             report["qdiscsAfter"] = qdiscs(compose, plan, plan.members)
             checks = {state for link in report["links"] for state in link["checks"].values()}
+            if not all(p["pass"] for p in report["allPairPreflight"]):
+                checks.add("FAIL")
             report["status"] = "FAIL" if "FAIL" in checks else "INCONCLUSIVE" if "INCONCLUSIVE" in checks else "PASS"
         except KeyboardInterrupt:
             report.update(status="INFRA_FAILED", error="Audit interrupted")

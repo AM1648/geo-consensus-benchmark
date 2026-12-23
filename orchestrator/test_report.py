@@ -24,6 +24,10 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result["postHeal"]["confirmedSeconds"], 98)
         self.assertEqual(result["sinceHealNs"], 38 * SECOND)
 
+    def test_reports_first_confirmed_recovery_after_a_post_heal_outage(self):
+        result = self.measure((*range(63, 79), *range(105, 120)))
+        self.assertEqual(result["postHeal"]["confirmedSeconds"], 98)
+
     def test_post_heal_confirmation_can_be_censored_independently(self):
         result = self.measure(range(105, 120))
         self.assertEqual(result["status"], "CONFIRMED")

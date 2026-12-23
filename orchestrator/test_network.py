@@ -49,3 +49,13 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(rule[rule.index("prio") + 1], "1")
         self.assertIn("10.76.0.4/32", rule)
         self.assertEqual(rule[-1], "drop")
+
+    def test_representative_probes_cover_every_replica_and_regional_direction(self):
+        from orchestrator.network import representative_pairs
+        members = [{"id": i, "region": region} for i, region in enumerate("aaabbbc")]
+        pairs = list(representative_pairs(members, cover_replicas=True))
+        self.assertEqual(pairs, list(representative_pairs(members[::-1], cover_replicas=True)))
+        self.assertEqual({(a["region"], b["region"]) for a, b in pairs},
+                         {(a, b) for a in "abc" for b in "abc" if a != b} | {("a", "a"), ("b", "b")})
+        self.assertEqual({a["id"] for a, _ in pairs}, set(range(7)))
+        self.assertEqual({b["id"] for _, b in pairs}, set(range(7)))

@@ -65,6 +65,8 @@ Build both launchers, the shared image and the host-side checker on Linux with D
 (cd checker && go build -o build/porcupine-checker .)
 docker build --build-arg BUILD_COMMIT="$(git rev-parse HEAD)" -t geoconsensus:local -f deployment/Dockerfile .
 python3 -m orchestrator.bench validate configurations/experiments/raft-smoke.json
+python3 -m orchestrator.network_audit configurations/experiments/raft-smoke.json \
+  --policy configurations/experiments/network-audit-smoke-policy.json
 python3 -m orchestrator.bench run configurations/experiments/raft-smoke.json
 ```
 
@@ -104,7 +106,7 @@ The pilot policy allows up to three infrastructure attempts per calibration step
 For Parquet export, install `orchestrator/requirements-report.txt` in a Python
 environment and pass `--parquet` to `report`.
 
-Run the longer ICMP audit independently of client load.
+Run the network qualification independently of client load. Supply the same results root to the audit and runner. A passing audit can be reused for the same host and network configuration.
 
 ```sh
 python3 -m orchestrator.network_audit configurations/experiments/raft-smoke.json \

@@ -11,11 +11,12 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shlex
 import statistics
 import subprocess
 import time
 
-from orchestrator.network import Matrix, PING_REPLY, PING_TOTAL, clear_partition, drop_filter
+from orchestrator.network import Matrix, PING_REPLY, PING_TOTAL, clear_partition, drop_filter, representative_pairs
 from orchestrator.checker import DEFAULT_MAX_OPERATIONS, DEFAULT_SECONDS, check_run
 from orchestrator.report import write_report
 
@@ -27,9 +28,9 @@ CLUSTER_PORT = 18080
 FAULTS = ("none", "node-crash", "region-crash", "region-partition", "leader-crash")
 
 
-def command(*args, timeout=90, check=True):
+def command(*args, timeout=90, check=True, input=None):
     return subprocess.run(list(map(str, args)), text=True, capture_output=True,
-                          timeout=timeout, check=check)
+                          timeout=timeout, check=check, input=input)
 
 
 def json_write(path, data):
@@ -95,6 +96,14 @@ class Plan:
         if self.kind == "node-crash" and self.fault.get("node") not in range(len(self.members)):
             raise ValueError("Node fault requires a member ID")
         self.preferred = self.config.get("initialLeader", self.seed % len(self.members))
+        self.require_initial_leader = self.config.get("requireInitialLeader", False)
+        if type(self.require_initial_leader) is not bool:
+            raise ValueError("requireInitialLeader must be boolean")
+        window = self.config["nodeLimits"].get("replicationWindow", 4)
+        if (type(window) is not int or not 1 <= window <= 64
+                or window > self.config["nodeLimits"]["intake"]
+                or 2 * window > self.config["nodeLimits"]["calls"] - self.config["nodeLimits"]["intake"]):
+            raise ValueError("Invalid replication window or insufficient peer call capacity")
         if self.preferred not in range(len(self.members)):
             raise ValueError("Requested initial leader is outside the topology")
         if self.smoke:
@@ -128,7 +137,7 @@ class Plan:
 
     def effective(self, image):
         return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
-                "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "peer-rtt-confirmation-v1",
+                "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "representative-peer-rtt-v2",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": self.preferred}
 
@@ -151,7 +160,9 @@ def render(plan, directory, epoch_ms=0):
         local.mkdir(exist_ok=True)
         (local / "data").mkdir(exist_ok=True)
         timing = dict(plan.timers)
-        # Production steady-state timers are identical. A preferred node starts first.
+        # Bias only the first election timer on a fresh replica. All votes follow normal Raft.
+        if plan.require_initial_leader and member["id"] != plan.preferred:
+            timing["initialElection"] = 30_000
         json_write(local / "node.json", {"nodeId": member["id"], "dataDirectory": "/data",
                    "seed": plan.seed + member["id"], "walMode": plan.config.get("walMode", "GROUP_COMMIT"),
                    "timingMs": timing, "limits": plan.config["nodeLimits"], "members": plan.members})
@@ -301,9 +312,12 @@ def wait_leader(compose, members, seconds=70):
     raise RuntimeError("Raft did not establish a common ready leader")
 
 
-def preflight(compose, plan, target_ids=None):
-    pairs = [(a, b) for a in plan.members for b in plan.members if a != b
-             and (target_ids is None or a["id"] in target_ids or b["id"] in target_ids)]
+def preflight(compose, plan, target_ids=None, *, all_pairs=False):
+    if all_pairs:
+        pairs = [(a, b) for a in plan.members for b in plan.members if a != b]
+    else:
+        pairs = [(a, b) for a, b in representative_pairs(plan.members, cover_replicas=True)
+                 if target_ids is None or a["id"] in target_ids or b["id"] in target_ids]
 
     def measure(a, b, expected, packets, interval):
         result = compose.node(a, "ping", "-n", "-c", str(packets), "-i", interval, "-W", "2", b["host"],
@@ -368,13 +382,63 @@ def qdiscs(compose, plan, members):
                        or o.get("reorder") or o.get("gap") for o in options)
                 or routes != expected or any(f.get("pref") == 1 for f in filters)):
             raise RuntimeError(f"Node {member['id']} qdisc or destination filter mismatch")
+        classes = compose.node(member, "tc", "-s", "class", "show", "dev", "eth0").stdout
         evidence[str(member["id"])] = {"qdiscs": stats, "filters": filters,
+             "classes": sorted(line.strip() for line in classes.splitlines() if line.startswith("class ")),
              "seedSupported": compose.node(member, "cat", "/run/geo/netem-seed-supported").stdout.strip() == "1"}
     return evidence
 
 
+def network_qualification_key(plan, host, container_tc):
+    return {"bootId": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "host": {field: host[field] for field in ("kernel", "docker", "compose", "hostTc")},
+            "containerTc": container_tc,
+            "networkSha256": plan.network_hash, "shapingProfile": plan.effective(plan.image)["shapingProfile"],
+            "members": plan.members, "subnet": plan.config["subnet"],
+            "queuePackets": plan.config["queuePackets"], "ceilingMbit": plan.config["ceilingMbit"]}
+
+
+def qdisc_configuration(evidence):
+    return {node: {"classes": value["classes"], "filters": value["filters"],
+                   "seedSupported": value["seedSupported"],
+                   "qdiscs": {q["handle"]: {"kind": q["kind"], "parent": q.get("parent"),
+                              "options": {k: v for k, v in q.get("options", {}).items()
+                                          if k not in ("direct_packets_stat", "seed")}}
+                              for q in value["qdiscs"]}}
+            for node, value in evidence.items()}
+
+
+def find_qualification(results, key, qdiscs_before):
+    expected = qdisc_configuration(qdiscs_before)
+    for path in sorted(results.resolve().glob("network-audits/*/audit.json"), reverse=True):
+        report = json.loads(path.read_text())
+        if (report["status"] == "PASS" and report.get("qualificationKey") == key
+                and qdisc_configuration(report["qdiscsBefore"]) == expected):
+            return {"path": str(path), "sha256": sha(path)}
+    raise RuntimeError("No matching network qualification. Run orchestrator.network_audit for this profile.")
+
+
 def sleep_until(deadline):
     time.sleep(max(0, deadline - time.monotonic()))
+
+
+def partition_batches(compose, members, target_ids, *, heal):
+    def apply(member):
+        started = time.monotonic_ns()
+        commands = ([clear_partition()] if heal else
+                    [drop_filter(peer["host"]) for peer in members
+                     if (member["id"] in target_ids) != (peer["id"] in target_ids)])
+        batch = "".join(shlex.join(args[1:]) + "\n" for args in commands)
+        try:
+            result = compose.node(member, "tc", "-batch", "-", input=batch, check=False)
+            error = (result.stderr or result.stdout or f"tc exited {result.returncode}") if result.returncode else None
+        except (OSError, subprocess.SubprocessError) as failure:
+            error = str(failure)
+        return {"node": member["id"], "startMonoNs": started, "endMonoNs": time.monotonic_ns(),
+                "error": error}
+
+    with ThreadPoolExecutor(max_workers=min(8, len(members))) as pool:
+        return list(pool.map(apply, members))
 
 
 def inject(compose, plan, epoch_s):
@@ -399,10 +463,10 @@ def inject(compose, plan, epoch_s):
              "scheduledHealSeconds": plan.timeline["heal"], "rolesBefore": latest,
              "injectMonoNs": time.monotonic_ns()}
     if kinds == "region-partition":
-        for a in plan.members:
-            for b in plan.members:
-                if (a in target) != (b in target):
-                    compose.node(a, *drop_filter(b["host"]))
+        event["partitionApply"] = partition_batches(compose, plan.members, {m["id"] for m in target}, heal=False)
+        if any(row["error"] is not None for row in event["partitionApply"]):
+            json_write(compose.directory / "fault.json", event)
+            raise RuntimeError("Regional partition did not apply on every replica")
     else:
         compose("kill", "-s", "SIGKILL", *names)
     event["injectedMonoNs"] = time.monotonic_ns()
@@ -416,8 +480,10 @@ def inject(compose, plan, epoch_s):
     event["referenceCommit"] = max((row["commit"] for row in fresh), default=None)
     event["healMonoNs"] = time.monotonic_ns()
     if kinds == "region-partition":
-        for a in plan.members:
-            compose.node(a, *clear_partition())
+        event["partitionHeal"] = partition_batches(compose, plan.members, target_ids, heal=True)
+        if any(row["error"] is not None for row in event["partitionHeal"]):
+            json_write(compose.directory / "fault.json", event)
+            raise RuntimeError("Regional partition did not heal on every replica")
         restored = plan.members
     else:
         compose("start", *names)
@@ -475,13 +541,22 @@ def run(plan, results):
         directory.mkdir()
         compose = Compose(directory, f"geo-{run_id}-{attempt}")
         json_write(directory / "config.json", effective)
-        env = host_evidence(plan, base)
-        json_write(directory / "env.json", env)
+        env = {}
+        timings = {}
+        phase, phase_start = "startup", time.monotonic_ns()
+
+        def advance(next_phase):
+            nonlocal phase, phase_start
+            now = time.monotonic_ns()
+            timings[phase] = now - phase_start
+            phase, phase_start = next_phase, now
+            json_write(directory / "timings.json", timings)
         json_write(directory / "status.json", {"status": "RUNNING", "correctness": "NOT_CHECKED"})
         active = False
         failure = None
         correctness = "NOT_CHECKED"
         try:
+            env.update(host_evidence(plan, base))
             if not plan.smoke and env["physicalQualificationBlockers"]:
                 raise RuntimeError("; ".join(env["physicalQualificationBlockers"]))
             if not plan.debug:
@@ -495,12 +570,19 @@ def run(plan, results):
             compose("up", "-d", f"node-{plan.preferred}")
             compose("up", "-d")
             env["initialLeader"] = wait_leader(compose, plan.members)
+            advance("networkPreflight")
             env["containerTc"] = compose.node(plan.members[0], "tc", "-V").stdout.strip()
             env["qdiscsBefore"] = qdiscs(compose, plan, plan.members)
+            if not plan.debug:
+                key = network_qualification_key(plan, env, env["containerTc"])
+                env["networkQualification"] = find_qualification(results, key, env["qdiscsBefore"])
             env["preflight"] = preflight(compose, plan)
-            json_write(directory / "env.json", env)
             if not all(p["pass"] for p in env["preflight"]):
-                raise RuntimeError("Peer RTT, connectivity, or sample count failed preflight")
+                json_write(directory / "env.json", env)
+                env["preflightEscalation"] = preflight(compose, plan, all_pairs=True)
+                raise RuntimeError("Representative peer RTT or connectivity failed preflight")
+            json_write(directory / "env.json", env)
+            advance("clientStartup")
             clients = [f"client-{i}" for i in range(len(plan.regions))]
             compose("up", "-d", "--no-deps", *clients)
             until = time.monotonic() + 100
@@ -508,6 +590,11 @@ def run(plan, results):
                 if time.monotonic() >= until:
                     raise RuntimeError("Regional clients did not initialize before the start barrier")
                 time.sleep(.1)
+            if plan.require_initial_leader:
+                elected = wait_leader(compose, plan.members, seconds=5)
+                env["leaderBeforeWorkload"] = elected
+                if elected["node"] != plan.preferred:
+                    raise RuntimeError(f"Requested leader {plan.preferred}, elected {elected['node']}")
             epoch_ms, epoch_ns, clock_bracket = start_clock_evidence()
             epoch_s = epoch_ns / 1e9
             env["startEpochMillis"] = epoch_ms
@@ -516,9 +603,19 @@ def run(plan, results):
             temporary = directory / "sync" / "epoch.tmp"
             temporary.write_text(f"{epoch_ms}\n")
             temporary.replace(directory / "sync" / "start-epoch-ms")
+            advance("workloadExecution")
             restored = None
             if plan.kind != "none":
-                fault, restored, ids = inject(compose, plan, epoch_s)
+                try:
+                    fault, restored, ids = inject(compose, plan, epoch_s)
+                finally:
+                    artifact = directory / "fault.json"
+                    if artifact.exists():
+                        event = json.loads(artifact.read_text())
+                        for label, start, end in (("faultApplication", "injectMonoNs", "injectedMonoNs"),
+                                                  ("faultHealing", "healMonoNs", "healedMonoNs")):
+                            if start in event:
+                                timings[label] = event.get(end, time.monotonic_ns()) - event[start]
             with ThreadPoolExecutor(max_workers=1) as pool:
                 after = pool.submit(preflight, compose, plan, ids) if restored else None
                 containers = [compose("ps", "-aq", name).stdout.strip() for name in clients]
@@ -529,8 +626,12 @@ def run(plan, results):
                 if restored:
                     env["postHealPreflight"] = after.result()
                     env["qdiscsAfterHeal"] = qdiscs(compose, plan, restored)
+                    before_heal = {str(m["id"]): env["qdiscsBefore"][str(m["id"])] for m in restored}
+                    if qdisc_configuration(env["qdiscsAfterHeal"]) != qdisc_configuration(before_heal):
+                        raise RuntimeError("Restored qdisc configuration differs from the preflight")
                     if not all(p["pass"] for p in env["postHealPreflight"]):
                         raise RuntimeError("Post-heal peer connectivity failed verification")
+            advance("evidenceCollection")
             env["qdiscStatsAfterRun"] = {
                 str(member["id"]): qdisc_stats(compose, member) for member in plan.members
             }
@@ -544,6 +645,7 @@ def run(plan, results):
                 json_write(directory / "fault.json", fault)
             json_write(directory / "env.json", env)
             write_report(directory)
+            advance("correctnessChecking")
             correctness = check_run(directory, enabled=plan.config.get("checkHistory", True))["status"]
             if correctness == "FAIL":
                 quarantine.parent.mkdir(parents=True, exist_ok=True)
@@ -556,11 +658,20 @@ def run(plan, results):
             if isinstance(error, subprocess.CalledProcessError):
                 failure += "\n" + (error.stderr or error.stdout or "")
         finally:
+            advance("cleanup")
             if active:
-                (directory / "compose.log").write_text(compose.logs())
-                cleanup = compose("--profile", "clients", "down", "--remove-orphans", check=False)
-                if cleanup.returncode:
-                    failure = (failure or "") + "\nCleanup failed: " + cleanup.stderr
+                try:
+                    (directory / "compose.log").write_text(compose.logs())
+                except (OSError, subprocess.SubprocessError) as error:
+                    failure = (failure or "") + f"\nLog collection failed: {error}"
+                try:
+                    cleanup = compose("--profile", "clients", "down", "--remove-orphans", check=False)
+                    if cleanup.returncode:
+                        failure = (failure or "") + "\nCleanup failed: " + cleanup.stderr
+                except (OSError, subprocess.SubprocessError) as error:
+                    failure = (failure or "") + f"\nCleanup failed: {error}"
+            advance("finished")
+            json_write(directory / "env.json", env)
             status = "PROTOCOL_FAILED" if correctness == "FAIL" else "INFRA_FAILED" if failure else "COMPLETED"
             json_write(directory / "status.json", {"status": status, "error": failure, "correctness": correctness})
         if correctness == "FAIL":

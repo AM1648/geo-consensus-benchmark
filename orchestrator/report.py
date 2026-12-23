@@ -152,14 +152,13 @@ def recovery(timeline, completions, directory):
         heal_second = max(first_second, -((epoch - heal) // SECOND))
         injection = confirmed(first_second)
         # Healing can expose a new outage after an earlier recovery. Measure recovery from
-        # the last unhealthy boundary after healing, and require a complete confirmation.
-        last_unhealthy = max((s for s in range(heal_second, end_second + 1) if not healthy[s]),
-                             default=heal_second - 1)
-        healing = confirmed(last_unhealthy + 1)
+        # the first unhealthy boundary after healing, ignoring the initial healthy interval.
+        outage = next((s for s in range(heal_second, end_second + 1) if not healthy[s]), None)
+        healing = confirmed(heal_second if outage is None else outage + 1)
         if injection["status"] == "CONFIRMED":
             injection["elapsedNs"] = epoch + injection["confirmedSeconds"] * SECOND - inject
         if healing["status"] == "CONFIRMED":
-            already_recovered = (last_unhealthy < heal_second and injection["status"] == "CONFIRMED"
+            already_recovered = (outage is None and injection["status"] == "CONFIRMED"
                                  and epoch + injection["confirmedSeconds"] * SECOND <= heal)
             healing["elapsedNs"] = 0 if already_recovered else epoch + healing["confirmedSeconds"] * SECOND - heal
         rows[region] = {**injection, "sinceInjectionNs": injection.get("elapsedNs"),

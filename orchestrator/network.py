@@ -103,3 +103,17 @@ def drop_filter(destination):
 
 def clear_partition():
     return ["tc", "filter", "del", "dev", "eth0", "parent", "1:", "protocol", "ip", "prio", "1"]
+
+
+def representative_pairs(members, *, cover_replicas=False):
+    regions = {}
+    for member in sorted(members, key=lambda member: member["id"]):
+        regions.setdefault(member["region"], []).append(member)
+    for source_region, sources in regions.items():
+        for destination_region, destinations in regions.items():
+            if source_region != destination_region:
+                yield sources[0], destinations[0]
+            elif len(sources) >= 2:
+                for peer in sources[1:] if cover_replicas else sources[1:2]:
+                    yield sources[0], peer
+                    yield peer, sources[0]
