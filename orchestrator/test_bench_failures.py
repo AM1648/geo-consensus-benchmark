@@ -30,7 +30,8 @@ class ProcessFailureTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             compose = Mock(directory=Path(tmp))
             compose.progress.return_value = []
-            plan = SimpleNamespace(kind="leader-crash", timeline={"inject": 0}, members=[{"id": 0}])
+            plan = SimpleNamespace(kind="leader-crash", timeline={"inject": 0},
+                                   members=[{"id": 0}], paxos=False)
             with self.assertRaises(AttemptFailure) as outcome:
                 inject(compose, plan, 0, Mock(), set())
             self.assertEqual(outcome.exception.status, "FAULT_NOT_EXECUTABLE")

@@ -158,7 +158,7 @@ The M7 timer, calibration and protocol-admission gates remain open.
 
 - [x] M5-001 — Complete the source, quorum and crash-recovery audit against R2 and R3.
 - [x] M5-002 — Implement durable Phase 1 and Phase 2, recovery with highest-ballot adoption, and bounded pipelining in a shared core. Verify both quorum policies in deterministic simulation.
-- [ ] M5-003 — Implement versioned WAL and snapshot recovery, peer transport, and local forwarding through the stable leader. Verify real-process restart and catch-up.
+- [x] M5-003 — Implement versioned WAL and snapshot recovery, peer transport, and local forwarding through the stable leader. Verify real-process restart and catch-up.
 - [ ] M5-004 — Run each variant as a separate benchmark entry with protocol-native catch-up evidence. Run focused regression and correctness checks. Retain all benchmark-admission gates for M7.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

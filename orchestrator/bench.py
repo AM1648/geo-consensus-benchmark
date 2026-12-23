@@ -1,4 +1,4 @@
-"""Run a fixed-membership Raft experiment with Docker Compose."""
+"""Run a fixed-membership consensus experiment with Docker Compose."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -60,7 +60,7 @@ class Plan:
         self.config = json.loads(path.read_text())
         self.config.update(overrides or {})
         self.protocol = self.config.get("protocol", "raft")
-        if self.protocol not in ("raft", "raft-geolm"):
+        if self.protocol not in ("raft", "raft-geolm", "multipaxos", "flexible-multipaxos"):
             raise ValueError(f"Unknown benchmark protocol: {self.protocol}")
         self.network_path = (path.parent / self.config.get("networkManifest", str(NETWORK))).resolve()
         manifest = json.loads(self.network_path.read_text()) if self.network_path.exists() else {}
@@ -88,6 +88,20 @@ class Plan:
                 self.members.append({"id": len(self.members), "region": region,
                                      "host": str(next(addresses)), "port": CLUSTER_PORT})
         self.client_ips = {region: str(next(addresses)) for region in self.regions}
+        self.paxos = self.protocol in ("multipaxos", "flexible-multipaxos")
+        self.quorums = None
+        if self.paxos:
+            size = len(self.members)
+            if self.protocol == "multipaxos":
+                self.quorums = dict.fromkeys(("phaseOne", "phaseTwo"), size // 2 + 1)
+            else:
+                if self.smoke and size <= 7:
+                    phase_two = max(2, size // 2)
+                elif not self.smoke and size in (21, 25):
+                    phase_two = 8
+                else:
+                    raise ValueError("Unsupported Flexible Multi-Paxos topology")
+                self.quorums = {"phaseOne": size - phase_two + 1, "phaseTwo": phase_two}
         self.node_resources = profile(self.config["nodeResources"])
         self.client_resources = profile(self.config["clientResources"])
         self.seed = self.config["workload"]["seed"]
@@ -112,6 +126,8 @@ class Plan:
                 raise ValueError("Invalid replication window or insufficient peer call capacity")
         if self.geo_scores and limits["calls"] - limits["intake"] < 2 * limits.get("replicationWindow", 4) + 1:
             raise ValueError("GeoLM requires a peer call slot for TimeoutNow")
+        if self.paxos and limits["calls"] - limits["intake"] < 2 * limits.get("replicationWindow", 4) + 8:
+            raise ValueError("Paxos peer call capacity is too small")
         if self.preferred not in range(len(self.members)):
             raise ValueError("Requested initial leader is outside the topology")
         if self.smoke:
@@ -148,7 +164,9 @@ class Plan:
                 "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "representative-peer-rtt-v2",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": self.preferred,
-                **({"protocol": self.protocol, "geoScoresMs": self.geo_scores} if self.geo_scores else {})}
+                **({"protocol": self.protocol} if self.protocol != "raft" else {}),
+                **({"geoScoresMs": self.geo_scores} if self.geo_scores else {}),
+                **({"quorums": self.quorums} if self.paxos else {})}
 
 
 def service_limits(resources):
@@ -177,6 +195,10 @@ def render(plan, directory, epoch_ms=0):
                    "timingMs": timing, "limits": plan.config["nodeLimits"], "members": plan.members}
         if plan.geo_scores:
             node_config["geoScoresMs"] = plan.geo_scores
+        if plan.paxos:
+            node_config["protocol"] = plan.protocol
+            if plan.smoke and plan.protocol == "flexible-multipaxos":
+                node_config["simulationQuorums"] = plan.quorums
         json_write(local / "node.json", node_config)
         (local / "shape.sh").write_text(plan.matrix.script(member, plan.members, plan.seed,
                                           plan.config["queuePackets"], plan.config["ceilingMbit"]))
@@ -226,8 +248,15 @@ class Compose:
         return self("--profile", "clients", "logs", "--no-color", check=False).stdout
 
     def progress(self, logs=None):
-        return [dict((k, int(v)) for k, v in PROGRESS.findall(line))
-                for line in (self.logs() if logs is None else logs).splitlines() if " raft_progress " in line]
+        rows = []
+        for line in (self.logs() if logs is None else logs).splitlines():
+            if " raft_progress " in line or " paxos_progress " in line:
+                row = {key: int(value) for key, value in PROGRESS.findall(line)}
+                if " paxos_progress " in line:
+                    tail = dict(LOG_VALUES.findall(line))["decidedTail"]
+                    row["decidedTail"] = [int(slot) for slot in tail.split(",") if slot]
+                rows.append(row)
+        return rows
 
 
 def transfer_events(logs):
@@ -325,19 +354,23 @@ def start_clock_evidence():
     return epoch_ms, epoch_ns, [before, wall, after]
 
 
-def wait_leader(compose, members, seconds=70):
+def ballot(row):
+    return row["term"], row.get("ballotOwner", -1)
+
+
+def wait_leader(compose, members, seconds=70, paxos=False):
     limit = time.monotonic() + seconds
     while time.monotonic() < limit:
         latest = {row["node"]: row for row in compose.progress()}
         now = time.monotonic_ns()
         if len(latest) == len(members) and all(now - row["mono"] < 4_000_000_000 for row in latest.values()):
-            leaders = [row for row in latest.values() if row["leader"] == row["node"] and row["commit"] > 0
-                       and row["applied"] >= row["commit"]]
-            if len(leaders) == 1 and all(row["leader"] == leaders[0]["node"] and row["term"] == leaders[0]["term"]
+            leaders = [row for row in latest.values() if row["leader"] == row["node"]
+                       and (paxos or row["commit"] > 0) and row["applied"] >= row["commit"]]
+            if len(leaders) == 1 and all(row["leader"] == leaders[0]["node"] and ballot(row) == ballot(leaders[0])
                                          for row in latest.values()):
                 return leaders[0]
         time.sleep(0.25)
-    raise RuntimeError("Raft did not establish a common ready leader")
+    raise RuntimeError("The replicas did not establish a common ready leader")
 
 
 def measure_peer(compose, a, b, expected, packets, interval):
@@ -531,9 +564,9 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     kinds = plan.kind
     if kinds == "leader-crash":
         fresh = [r for r in latest.values() if time.monotonic_ns() - r["mono"] < 3_000_000_000]
+        threshold = plan.quorums["phaseTwo"] if plan.paxos else len(plan.members) // 2 + 1
         leaders = [r for r in fresh if r["leader"] == r["node"]
-                   and sum(v["term"] == r["term"] and v["leader"] == r["node"] for v in fresh)
-                   > len(plan.members) // 2]
+                   and sum(ballot(v) == ballot(r) and v["leader"] == r["node"] for v in fresh) >= threshold]
         if len(leaders) != 1:
             reason = "Targeted fault had no uniquely observed leader"
             json_write(compose.directory / "fault.json",
@@ -567,6 +600,10 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     fresh = [row for row in frontier_samples.values() if sampled_at - row["mono"] < 3_000_000_000]
     event["survivingFrontierSamples"] = fresh
     event["referenceCommit"] = max((row["commit"] for row in fresh), default=None)
+    if plan.paxos:
+        prefix = event["referenceCommit"]
+        event["referenceDecidedTail"] = sorted({slot for row in fresh for slot in row["decidedTail"]
+                                                if slot > prefix})
     event["healMonoNs"] = time.monotonic_ns()
     if kinds == "region-partition":
         event["partitionHeal"] = partition_batches(compose, plan.members, target_ids, heal=True)
@@ -603,7 +640,8 @@ def identify(plan):
 
 
 def quarantine_path(results, effective):
-    return results / "raft-quarantine" / (effective["image"]["id"].removeprefix("sha256:") + ".json")
+    family = ("paxos" if effective.get("protocol") in ("multipaxos", "flexible-multipaxos") else "raft")
+    return results / f"{family}-quarantine" / (effective["image"]["id"].removeprefix("sha256:") + ".json")
 
 
 class InfrastructureFailure(RuntimeError):
@@ -617,7 +655,7 @@ def run(plan, results):
         base.mkdir(parents=True, exist_ok=True)
         quarantine = quarantine_path(results, effective)
         if quarantine.exists():
-            raise RuntimeError(f"Raft image is quarantined: {quarantine}")
+            raise RuntimeError(f"Benchmark implementation is quarantined: {quarantine}")
         previous = sorted(base.glob("attempt-*"))
         attempt = len(previous) + 1
         for stale in previous:
@@ -678,7 +716,7 @@ def run(plan, results):
             active = True
             compose("up", "-d", f"node-{plan.preferred}")
             compose("up", "-d")
-            env["initialLeader"] = wait_leader(compose, plan.members)
+            env["initialLeader"] = wait_leader(compose, plan.members, paxos=plan.paxos)
             ready_nodes.update(f"node-{m['id']}" for m in plan.members)
             advance("networkPreflight")
             env["containerTc"] = compose.node(plan.members[0], "tc", "-V").stdout.strip()
@@ -701,7 +739,7 @@ def run(plan, results):
                     raise RuntimeError("Regional clients did not initialize before the start barrier")
                 time.sleep(.1)
             if plan.require_initial_leader or plan.geo_scores:
-                elected = wait_leader(compose, plan.members, seconds=5)
+                elected = wait_leader(compose, plan.members, seconds=5, paxos=plan.paxos)
                 env["leaderBeforeWorkload"] = elected
                 if plan.require_initial_leader and elected["node"] != plan.preferred:
                     raise AttemptFailure("CONTROL_MISMATCH",
@@ -775,6 +813,8 @@ def run(plan, results):
                 json_write(directory / "geo-transfers.json", transfer_events(logs))
             if restored:
                 frontier = fault["referenceCommit"]
+                if fault.get("referenceDecidedTail"):
+                    frontier = max(frontier, max(fault["referenceDecidedTail"]))
                 fault["catchUp"] = {str(node): next(
                     (r["mono"] for r in progress if r["node"] == node and r["mono"] >= fault["healMonoNs"]
                      and frontier is not None and r["applied"] >= frontier), None) for node in ids}
@@ -829,7 +869,7 @@ def run(plan, results):
                         "correctness": correctness,
                         **({"cleanupError": env["cleanupError"]} if env.get("cleanupError") else {})})
         if correctness == "FAIL":
-            raise RuntimeError(f"{directory}: Raft failed linearizability checking")
+            raise RuntimeError(f"{directory}: {plan.protocol} failed linearizability checking")
         if env.get("cleanupError"):
             raise AttemptFailure("AMBIGUOUS", f"{directory}: cleanup failed: {env['cleanupError']}")
         if failure:
@@ -863,7 +903,7 @@ def run_suite(path, results, resume=False):
         run_id, effective = identify(run_plan)
         quarantine = quarantine_path(results, effective)
         if quarantine.exists():
-            raise RuntimeError(f"Raft image is quarantined: {quarantine}")
+            raise RuntimeError(f"Benchmark implementation is quarantined: {quarantine}")
         base = results.resolve() / "runs" / run_id
         attempts = sorted(base.glob("attempt-*/status.json"))
         statuses = [json.loads(p.read_text()) for p in attempts]

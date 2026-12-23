@@ -18,16 +18,16 @@ import org.geoconsensus.raft.proto.v1.Packet;
 import org.geoconsensus.raft.proto.v1.RaftPeerGrpc;
 import org.geoconsensus.raft.proto.v1.RequestVote;
 import org.geoconsensus.raft.proto.v1.Vote;
-import org.geoconsensus.transport.PeerTransport;
 import org.geoconsensus.transport.grpc.GrpcLimits;
 import org.geoconsensus.transport.grpc.GrpcPeerTransport;
 import org.geoconsensus.transport.grpc.GrpcServer;
 import org.geoconsensus.transport.grpc.KvWire;
+import org.geoconsensus.transport.grpc.RegisterPeerTransport;
 import org.geoconsensus.transport.proto.kv.v1.KvRequest;
 import org.geoconsensus.transport.proto.kv.v1.KvResponse;
 
 /** Protocol-owned encoding over the shared bounded unary transport. */
-public final class RaftPeerTransport implements PeerTransport<RaftMessage>, AutoCloseable {
+public final class RaftPeerTransport implements RegisterPeerTransport<RaftMessage> {
   private final GrpcPeerTransport<Packet> transport;
   private final int messageBytes;
 

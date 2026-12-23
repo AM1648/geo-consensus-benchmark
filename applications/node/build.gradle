@@ -8,6 +8,7 @@ application {
 
 dependencies {
     implementation project(':protocols:raft')
+    implementation project(':protocols:multipaxos')
     implementation libs.snakeyaml.engine
     implementation libs.slf4j.api
     runtimeOnly libs.logback.classic

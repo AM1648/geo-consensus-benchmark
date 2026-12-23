@@ -96,7 +96,8 @@ def traffic(directory, start, stop, successes):
     coverage = []
     fields = ("wanBytes", "intraBytes", "clientBytes", "wanMessages", "intraMessages", "clientMessages",
               "unsent", "walSyncs", "walSyncNanos", "walBytes", "proposalCommitCount",
-              "proposalCommitNanos", "commitExecutionCount", "commitExecutionNanos")
+              "proposalCommitNanos", "commitExecutionCount", "commitExecutionNanos", "phaseOneCount",
+              "phaseOneNanos", "phaseTwoCount", "phaseTwoNanos")
     for (node, incarnation), samples in sorted(groups.items()):
         covered = sorted((s for s in samples if start <= s["mono"] - epoch <= stop),
                          key=lambda s: s["mono"])
@@ -156,10 +157,11 @@ def leadership(directory, effective, start, stop):
             if not low <= when < high:
                 continue
             node, leader, term = row["node"], row["leader"], row["term"]
-            state = (term, leader, row.get("incarnation"))
+            state = (term, row.get("ballotOwner", -1), leader, row.get("incarnation"))
             if state != latest.get(node):
                 transitions.append({"node": node, "term": term, "leader": leader,
-                                    "observedNs": when, "incarnation": row.get("incarnation")})
+                                    "observedNs": when, "incarnation": row.get("incarnation"),
+                                    **({"ballotOwner": row["ballotOwner"]} if row.get("ballotOwner", -1) >= 0 else {})})
                 latest[node] = state
             if leader >= 0:
                 leaders.add(leader)

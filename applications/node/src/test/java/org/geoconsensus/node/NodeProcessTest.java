@@ -28,16 +28,19 @@ import org.geoconsensus.common.config.NodeConfig;
 import org.geoconsensus.common.kv.BenchmarkData;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.paxos.PaxosPeerTransport;
 import org.geoconsensus.raft.RaftPeerTransport;
 import org.geoconsensus.raft.RaftWal;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcLimits;
+import org.geoconsensus.transport.grpc.RegisterPeerTransport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class NodeProcessTest {
   private static final String KEY = BenchmarkData.key(0);
@@ -45,6 +48,45 @@ class NodeProcessTest {
   private static final Duration RPC_TIMEOUT = Duration.ofSeconds(2);
 
   @TempDir Path directory;
+
+  @ParameterizedTest
+  @ValueSource(strings = {"multipaxos", "flexible-multipaxos"})
+  void paxosServesThroughFailoverAndRestoresAReplicaSnapshot(String protocol) throws Exception {
+    try (var cluster = new Cluster(directory, 3, protocol)) {
+      cluster.startAll();
+      var firstLeader = cluster.leader();
+      var initial = new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(1));
+      var follower =
+          cluster.members.stream()
+              .map(NodeConfig::id)
+              .filter(node -> !node.equals(firstLeader))
+              .findFirst()
+              .orElseThrow();
+      assertThat(cluster.awaitProxy(follower, initial)).isEqualTo(KvResult.Put.OK);
+      var get = cluster.read();
+      var original = cluster.awaitProxy(follower, get);
+      cluster.stop(firstLeader, true);
+
+      var nextLeader = cluster.leader();
+      assertThat(nextLeader).isNotEqualTo(firstLeader);
+      assertThat(
+              cluster.awaitProxy(
+                  nextLeader,
+                  new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(2))))
+          .isEqualTo(KvResult.Put.OK);
+      cluster.start(firstLeader, true);
+      assertThat(cluster.awaitProxy(firstLeader, get)).isEqualTo(original);
+      assertThat(cluster.awaitProxy(firstLeader, cluster.read()))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
+      cluster.stop(firstLeader, false);
+      assertThat(cluster.data(firstLeader).resolve("paxos.snapshot")).exists();
+
+      cluster.start(firstLeader);
+      assertThat(cluster.awaitProxy(firstLeader, get)).isEqualTo(original);
+      assertThat(cluster.awaitProxy(firstLeader, cluster.read()))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
+    }
+  }
 
   @Test
   void geographicTransferUsesTheRealWalAndKeepsTheOriginalRequestResult() throws Exception {
@@ -363,13 +405,19 @@ class NodeProcessTest {
     private final List<NodeConfig> members;
     private final Process[] processes;
     private final GrpcKvClient client;
-    private final List<RaftPeerTransport> probes;
+    private final List<RegisterPeerTransport<?>> probes;
+    private final String protocol;
     private final AtomicLong sequence = new AtomicLong();
     private Path counterSchedule;
     private Path geoActivation;
 
     Cluster(Path directory, int size) throws IOException {
+      this(directory, size, "raft");
+    }
+
+    Cluster(Path directory, int size, String protocol) throws IOException {
       this.directory = directory;
+      this.protocol = protocol;
       var sockets = new ArrayList<ServerSocket>();
       var addresses = new ArrayList<NodeConfig>();
       try {
@@ -395,14 +443,22 @@ class NodeProcessTest {
       probes =
           members.stream()
               .limit(2)
-              .map(source ->
-                  new RaftPeerTransport(
-                      source.id(),
-                      config,
-                      (from, message) -> {},
-                      RPC_TIMEOUT,
-                      limits,
-                      ignored -> {}))
+              .<RegisterPeerTransport<?>>map(source ->
+                  protocol.equals("raft")
+                      ? new RaftPeerTransport(
+                          source.id(),
+                          config,
+                          (from, message) -> {},
+                          RPC_TIMEOUT,
+                          limits,
+                          ignored -> {})
+                      : new PaxosPeerTransport(
+                          source.id(),
+                          config,
+                          (from, message) -> {},
+                          RPC_TIMEOUT,
+                          limits,
+                          ignored -> {}))
               .toList();
     }
 
@@ -447,6 +503,12 @@ class NodeProcessTest {
         if (id.value() != 0) {
           int timing = yaml.indexOf("timingMs: {") + "timingMs: {".length();
           yaml.insert(timing, "initialElection: 10000, ");
+        }
+      }
+      if (!protocol.equals("raft")) {
+        yaml.insert(0, "protocol: " + protocol + "\n");
+        if (protocol.equals("flexible-multipaxos")) {
+          yaml.insert(0, "simulationQuorums: {phaseOne: 2, phaseTwo: 2}\n");
         }
       }
       for (NodeConfig member : members) {
@@ -574,7 +636,7 @@ class NodeProcessTest {
     @Override
     public void close() throws InterruptedException {
       client.close();
-      probes.forEach(RaftPeerTransport::close);
+      probes.forEach(RegisterPeerTransport::close);
       for (Process process : processes) {
         if (process != null && process.isAlive()) {
           process.destroyForcibly();

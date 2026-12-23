@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package geoconsensus.paxos.v1;
+
+import "geoconsensus/kv/v1/kv.proto";
+import "google/protobuf/empty.proto";
+
+option java_package = "org.geoconsensus.paxos.proto.v1";
+
+service PaxosPeer {
+  rpc Deliver(Packet) returns (google.protobuf.Empty);
+  rpc Forward(geoconsensus.kv.v1.KvRequest) returns (geoconsensus.kv.v1.KvResponse);
+}
+
+message Ballot {
+  uint64 counter = 1;
+  uint32 owner = 2;
+}
+
+message Position {
+  Ballot ballot = 1;
+  uint32 slot = 2;
+}
+
+message Value {
+  Position position = 1;
+  oneof body {
+    google.protobuf.Empty no_op = 2;
+    geoconsensus.kv.v1.KvRequest command = 3;
+  }
+}
+
+message Decision {
+  Value value = 1;
+  repeated uint32 voters = 2;
+}
+
+message PromisePage {
+  Position cursor = 1;
+  Value value = 2;
+}
+
+message Packet {
+  oneof body {
+    Position prepare = 1;
+    PromisePage page = 2;
+    Ballot preempted = 3;
+    Value accept = 4;
+    Position accepted = 5;
+    Decision learn = 6;
+    Position heartbeat = 7;
+    uint32 fetch = 8;
+  }
+}
+
+message WalEntry {
+  uint32 version = 1;
+  oneof body {
+    Ballot promise = 2;
+    Value acceptance = 3;
+    Decision decision = 4;
+  }
+}

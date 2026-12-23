@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -22,6 +23,7 @@ import java.util.random.RandomGenerator;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.runtime.ConsensusReplica;
 import org.geoconsensus.common.runtime.ProtocolEvent;
 import org.geoconsensus.common.runtime.ProtocolRuntime;
 import org.geoconsensus.common.runtime.ProtocolRuntime.Submission;
@@ -45,7 +47,7 @@ import org.geoconsensus.storage.DurableStore;
 import org.geoconsensus.transport.PeerTransport;
 
 /** Stable-leader Multi-Paxos with interchangeable cardinality quorum policies. */
-public final class PaxosNode {
+public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
   public record Timing(long heartbeat, long electionMin, long electionMax, long initialElection) {
     public Timing {
       if (heartbeat <= 0
@@ -63,21 +65,30 @@ public final class PaxosNode {
       int committed,
       int applied,
       int lastIndex,
+      String decidedTail,
+      long phaseOneCount,
+      long phaseOneNanos,
+      long phaseTwoCount,
+      long phaseTwoNanos,
       long proposalCommitCount,
       long proposalCommitNanos,
       long commitExecutionCount,
-      long commitExecutionNanos) {}
-
-  public static final class LeadershipException extends IllegalStateException {
-    private final boolean outcomeUnknown;
-
-    LeadershipException(String message, boolean outcomeUnknown) {
-      super(message);
-      this.outcomeUnknown = outcomeUnknown;
+      long commitExecutionNanos)
+      implements ConsensusReplica.Progress {
+    @Override
+    public long term() {
+      return ballot == null ? 0 : ballot.counter();
     }
 
-    public boolean outcomeUnknown() {
-      return outcomeUnknown;
+    @Override
+    public NodeId ballotOwner() {
+      return ballot == null ? null : ballot.owner();
+    }
+  }
+
+  public static final class LeadershipException extends ConsensusReplica.LeadershipException {
+    private LeadershipException(String message, boolean outcomeUnknown) {
+      super(message, outcomeUnknown);
     }
   }
 
@@ -121,7 +132,7 @@ public final class PaxosNode {
     private int complete;
   }
 
-  private record ProposalState(Value value, Set<NodeId> votes) {}
+  private record ProposalState(Value value, Set<NodeId> votes, long started) {}
 
   private static final class Client {
     private final CompletableFuture<KvResult> reply;
@@ -157,6 +168,7 @@ public final class PaxosNode {
   private final Map<Integer, ProposalState> active = new TreeMap<>();
   private final Map<Integer, Client> clients = new HashMap<>();
   private final Map<NodeId, Set<PaxosMessage>> sends = new HashMap<>();
+  private final Set<NodeId> prepared = new HashSet<>();
   private Role role = Role.FOLLOWER;
   private Ballot promised;
   private Ballot highestSeen;
@@ -178,7 +190,14 @@ public final class PaxosNode {
   private int applied;
   private int recoverThrough;
   private int nextSlot;
-  private volatile Progress progress = new Progress(null, null, 0, 0, 0, 0, 0, 0, 0);
+  private long campaignStarted;
+  private long phaseOneCount;
+  private long phaseOneNanos;
+  private long phaseTwoCount;
+  private long phaseTwoNanos;
+  private int reportedDecisions;
+  private volatile Progress progress =
+      new Progress(null, null, 0, 0, 0, "", 0, 0, 0, 0, 0, 0, 0, 0);
   private volatile NodeId leaderHint;
 
   public PaxosNode(
@@ -555,6 +574,7 @@ public final class PaxosNode {
     highestSeen = ballot;
     leadership = ballot;
     role = Role.CAMPAIGNING;
+    campaignStarted = clock.nanoTime();
     deferCampaign();
     sync(
         new Promise(ballot),
@@ -610,11 +630,19 @@ public final class PaxosNode {
   }
 
   private void page(NodeId from, Page page, Consumer<Effect> emit) {
+    if (role == Role.LEADER
+        && page.ballot().equals(leadership)
+        && page.after() == Integer.MAX_VALUE
+        && page.value() == null) {
+      prepared.add(from);
+      return;
+    }
     if (role != Role.CAMPAIGNING
         || !page.ballot().equals(leadership)
         || !Objects.equals(campaign.cursors.get(from), page.after())) {
       return;
     }
+    prepared.add(from);
     if (page.value() == null) {
       campaign.cursors.remove(from);
       campaign.complete++;
@@ -646,6 +674,8 @@ public final class PaxosNode {
     adopted = campaign.adopted;
     campaign = null;
     role = Role.LEADER;
+    phaseOneCount++;
+    phaseOneNanos += clock.nanoTime() - campaignStarted;
     leaderHint = id;
     nextSlot = committed + 1;
     recoverThrough = Math.max(lastSlot(adopted), lastSlot(decisions));
@@ -667,7 +697,7 @@ public final class PaxosNode {
 
   private void begin(int slot, KvCommand command, Consumer<Effect> emit) {
     var value = new Value(leadership, slot, command);
-    var proposal = new ProposalState(value, new HashSet<>());
+    var proposal = new ProposalState(value, new HashSet<>(), clock.nanoTime());
     active.put(slot, proposal);
     validateAcceptance(value);
     sync(
@@ -705,6 +735,7 @@ public final class PaxosNode {
       return;
     }
     var proposal = active.get(reply.slot());
+    prepared.add(from);
     if (proposal != null
         && proposal.votes().add(from)
         && proposal.votes().size() == quorums.phaseTwo()) {
@@ -712,6 +743,8 @@ public final class PaxosNode {
       sync(
           decision,
           next -> {
+            phaseTwoCount++;
+            phaseTwoNanos += clock.nanoTime() - proposal.started();
             settled(decision);
             for (NodeId peer : peers) {
               send(peer, new Learn(decision), next);
@@ -775,6 +808,7 @@ public final class PaxosNode {
     campaign = null;
     adopted.clear();
     active.clear();
+    prepared.clear();
     for (Client client : clients.values()) {
       client.reply.completeExceptionally(
           new LeadershipException("Paxos leadership lost, outcome unknown", true));
@@ -804,7 +838,9 @@ public final class PaxosNode {
     for (NodeId peer : peers) {
       send(peer, new Heartbeat(leadership, committed), emit);
       // A late or restarted acceptor still needs its own durable promise before Phase 2.
-      send(peer, new Prepare(leadership, Integer.MAX_VALUE), emit);
+      if (!prepared.contains(peer)) {
+        send(peer, new Prepare(leadership, Integer.MAX_VALUE), emit);
+      }
     }
   }
 
@@ -845,7 +881,15 @@ public final class PaxosNode {
         || !Objects.equals(previous.leader(), leaderHint)
         || previous.committed() != committed
         || previous.applied() != applied
-        || previous.lastIndex() != last) {
+        || previous.lastIndex() != last
+        || reportedDecisions != decisions.size()) {
+      String decidedTail = previous.decidedTail();
+      if (reportedDecisions != decisions.size()) {
+        var tail = new StringJoiner(",");
+        decisions.tailMap(committed, false).keySet().forEach(slot -> tail.add(slot.toString()));
+        decidedTail = tail.toString();
+        reportedDecisions = decisions.size();
+      }
       progress =
           new Progress(
               highestSeen,
@@ -853,6 +897,11 @@ public final class PaxosNode {
               committed,
               applied,
               last,
+              decidedTail,
+              phaseOneCount,
+              phaseOneNanos,
+              phaseTwoCount,
+              phaseTwoNanos,
               proposalCommitCount,
               proposalCommitNanos,
               commitExecutionCount,

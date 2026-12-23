@@ -25,6 +25,7 @@ import java.util.random.RandomGenerator;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.runtime.ConsensusReplica;
 import org.geoconsensus.common.runtime.ProtocolEvent;
 import org.geoconsensus.common.runtime.ProtocolRuntime;
 import org.geoconsensus.common.runtime.ProtocolRuntime.Submission;
@@ -45,7 +46,7 @@ import org.slf4j.LoggerFactory;
  * A fixed-membership Raft core with injected asynchronous storage, timers, transport and KV
  * execution.
  */
-public final class RaftNode {
+public final class RaftNode implements ConsensusReplica<RaftMessage> {
   private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(RaftNode.class);
   public static final int REPLICATION_WINDOW = 4;
   public static final int MAX_REPLICATION_WINDOW = 64;
@@ -79,7 +80,8 @@ public final class RaftNode {
       long proposalCommitCount,
       long proposalCommitNanos,
       long commitExecutionCount,
-      long commitExecutionNanos) {}
+      long commitExecutionNanos)
+      implements ConsensusReplica.Progress {}
 
   /** Per-node mean one-way delays and the optional benchmark startup gate. */
   public record GeographicLeadership(Map<NodeId, Double> scores, BooleanSupplier enabled) {
@@ -93,16 +95,9 @@ public final class RaftNode {
   }
 
   /** A proposal needs a leader. After leadership loss its outcome may be unknown. */
-  public static final class LeadershipException extends IllegalStateException {
-    private final boolean outcomeUnknown;
-
+  public static final class LeadershipException extends ConsensusReplica.LeadershipException {
     private LeadershipException(String message, boolean outcomeUnknown) {
-      super(message);
-      this.outcomeUnknown = outcomeUnknown;
-    }
-
-    public boolean outcomeUnknown() {
-      return outcomeUnknown;
+      super(message, outcomeUnknown);
     }
   }
 

@@ -14,6 +14,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -26,22 +27,34 @@ import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.config.NodeConfig;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.runtime.ConsensusReplica;
 import org.geoconsensus.common.runtime.ProtocolRuntime.State;
+import org.geoconsensus.common.time.TimerScheduler;
 import org.geoconsensus.metrics.MessageMetric;
+import org.geoconsensus.paxos.PaxosMessage;
+import org.geoconsensus.paxos.PaxosNode;
+import org.geoconsensus.paxos.PaxosPeerTransport;
+import org.geoconsensus.paxos.PaxosSnapshot;
+import org.geoconsensus.paxos.PaxosWal;
+import org.geoconsensus.raft.RaftMessage;
 import org.geoconsensus.raft.RaftNode;
 import org.geoconsensus.raft.RaftPeerTransport;
 import org.geoconsensus.raft.RaftSnapshot;
 import org.geoconsensus.raft.RaftWal;
+import org.geoconsensus.storage.DurableStore;
 import org.geoconsensus.storage.FileWal;
+import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcServer;
+import org.geoconsensus.transport.grpc.RegisterPeerTransport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Local entry point for one fixed-membership Raft replica. */
+/** Local entry point for one fixed-membership consensus replica. */
 public final class NodeMain {
   private static final Logger LOG = LoggerFactory.getLogger(NodeMain.class);
   private static final Duration FORWARD_TIMEOUT = Duration.ofSeconds(2);
@@ -82,10 +95,8 @@ public final class NodeMain {
     long incarnation = System.nanoTime();
     var id = settings.local().id();
     Files.createDirectories(settings.dataDirectory());
-    Path snapshot = settings.dataDirectory().resolve("raft.snapshot");
-    var members = settings.cluster().nodes().stream().map(NodeConfig::id).toList();
-    var node = new AtomicReference<RaftNode>();
-    var readiness = new AtomicReference<CompletableFuture<Void>>();
+    String family = settings.paxosQuorums() == null ? "raft" : "paxos";
+    Path snapshot = settings.dataDirectory().resolve(family + ".snapshot");
     var framedBytes = new EnumMap<MessageMetric.Path, LongAdder>(MessageMetric.Path.class);
     for (var path : MessageMetric.Path.values()) {
       framedBytes.put(path, new LongAdder());
@@ -111,9 +122,12 @@ public final class NodeMain {
     var walBytes = new LongAdder();
     var walQueuePeak = new LongAccumulator(Long::max, 0);
     var groupPeak = new LongAccumulator(Long::max, 0);
+    String activationFile = System.getenv("BENCH_START_FILE");
+    boolean benchmarkProgress = "1".equals(System.getenv("BENCH_PROGRESS"));
+    var geoEnabled = new AtomicBoolean(!benchmarkProgress || activationFile == null);
     try (var wal =
             FileWal.open(
-                settings.dataDirectory().resolve("raft.wal"),
+                settings.dataDirectory().resolve(family + ".wal"),
                 settings.walMode(),
                 settings.intakeCapacity(),
                 sample -> {
@@ -123,61 +137,33 @@ public final class NodeMain {
                   walQueuePeak.accumulate(sample.queueDepth());
                   groupPeak.accumulate(sample.groupSize());
                 });
-        var eventLoop = worker("raft-events");
-        var execution = worker("raft-execution");
+        var eventLoop = worker(family + "-events");
+        var execution = worker(family + "-execution");
         var timers =
-            new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().name("raft-timer").factory());
-        var transport =
-            new RaftPeerTransport(
-                id,
-                settings.cluster(),
-                (from, message) -> {
-                  requireReady(readiness.get());
-                  switch (node.get().receive(from, message)) {
-                    case ACCEPTED -> {}
-                    case OVERLOADED ->
-                        throw new RejectedExecutionException("Raft peer intake full");
-                    case NOT_RUNNING -> throw Status.UNAVAILABLE.asRuntimeException();
-                  }
+            new ScheduledThreadPoolExecutor(
+                1, Thread.ofPlatform().name(family + "-timer").factory());
+        var engine =
+            bind(
+                settings,
+                snapshot,
+                wal,
+                eventLoop,
+                execution,
+                (nanos, task) -> {
+                  var scheduled = timers.schedule(task, nanos, TimeUnit.NANOSECONDS);
+                  return () -> scheduled.cancel(false);
                 },
-                settings.peerTimeout(),
-                settings.grpc(),
+                geoEnabled,
                 metrics)) {
       timers.setRemoveOnCancelPolicy(true);
       timers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
-      String activationFile = System.getenv("BENCH_START_FILE");
-      boolean benchmarkProgress = "1".equals(System.getenv("BENCH_PROGRESS"));
-      var geoEnabled = new AtomicBoolean(!benchmarkProgress || activationFile == null);
-      var geographic =
-          settings.geoScoresMs().isEmpty()
-              ? null
-              : new RaftNode.GeographicLeadership(settings.geoScoresMs(), geoEnabled::get);
-      var raft =
-          new RaftNode(
-              id,
-              members,
-              eventLoop,
-              execution,
-              (nanos, task) -> {
-                var scheduled = timers.schedule(task, nanos, TimeUnit.NANOSECONDS);
-                return () -> scheduled.cancel(false);
-              },
-              new SplittableRandom(settings.seed()).split(),
-              settings.timing(),
-              new RaftWal(wal),
-              transport,
-              RaftSnapshot.loadOrGenesis(snapshot),
-              settings.intakeCapacity(),
-              System::nanoTime,
-              settings.replicationWindow(),
-              geographic);
-      node.set(raft);
-      var ready = raft.ready().toCompletableFuture();
-      readiness.set(ready);
+      var replica = engine.replica();
+      var ready = replica.ready().toCompletableFuture();
+      var transport = engine.transport();
       Consumer<KvCommand> admit =
           command -> {
             requireReady(ready);
-            if (stop.isDone() || raft.status().state() == State.FAILED) {
+            if (stop.isDone() || replica.status().state() == State.FAILED) {
               throw Status.ABORTED.withDescription("Node is closing").asRuntimeException();
             }
             transport.validateCommandSize(command);
@@ -185,18 +171,20 @@ public final class NodeMain {
       Function<KvCommand, CompletionStage<KvResult>> local =
           command -> {
             admit.accept(command);
-            return submitToLeader(raft, command);
+            return submitToLeader(replica, command);
           };
       var kv =
           GrpcKvClient.binding(command -> {
-            var leader = raft.leaderHint();
+            var leader = replica.leaderHint();
             if (id.equals(leader)) {
               return local.apply(command);
             }
             admit.accept(command);
             if (leader == null) {
               return CompletableFuture.failedStage(
-                  Status.ABORTED.withDescription("Raft leader is unknown").asRuntimeException());
+                  Status.ABORTED
+                      .withDescription("Consensus leader is unknown")
+                      .asRuntimeException());
             }
             return transport.forward(leader, command, FORWARD_TIMEOUT);
           });
@@ -208,23 +196,24 @@ public final class NodeMain {
               settings.intakeCapacity(),
               metrics,
               List.of(transport.binding(), transport.forwardBinding(local), kv))) {
-        raft.start();
+        replica.start();
         try {
           CompletableFuture.anyOf(stop, ready).join();
           if (!stop.isDone()) {
             LOG.atInfo()
                 .addKeyValue("node", id.value())
                 .addKeyValue("port", server.port())
-                .log("raft_ready");
+                .log(family + "_ready");
           }
-          var termination = CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture());
+          var termination =
+              CompletableFuture.anyOf(stop, replica.termination().toCompletableFuture());
           if (benchmarkProgress) {
             var collectors = ManagementFactory.getGarbageCollectorMXBeans();
             String schedulePath = System.getenv("BENCH_COUNTER_SCHEDULE");
             var boundaries = new ArrayDeque<Long>();
             boolean scheduleLoaded = schedulePath == null;
             while (true) {
-              if (geographic != null
+              if (!settings.geoScoresMs().isEmpty()
                   && !geoEnabled.get()
                   && Files.exists(Path.of(activationFile))) {
                 geoEnabled.set(true);
@@ -242,45 +231,61 @@ public final class NodeMain {
               while (!boundaries.isEmpty() && boundaries.getFirst() <= sampleTime) {
                 boundaries.removeFirst();
               }
-              var progress = raft.progress();
+              var progress = replica.progress();
               Runtime memory = Runtime.getRuntime();
-              LOG.atInfo()
-                  .addKeyValue("mono", sampleTime)
-                  .addKeyValue("counterStartMono", incarnation)
-                  .addKeyValue("incarnation", incarnation)
-                  .addKeyValue("node", id.value())
-                  .addKeyValue("term", progress.term())
-                  .addKeyValue("leader", progress.leader() == null ? -1 : progress.leader().value())
-                  .addKeyValue("commit", progress.committed())
-                  .addKeyValue("applied", progress.applied())
-                  .addKeyValue("lastIndex", progress.lastIndex())
-                  .addKeyValue("proposalCommitCount", progress.proposalCommitCount())
-                  .addKeyValue("proposalCommitNanos", progress.proposalCommitNanos())
-                  .addKeyValue("commitExecutionCount", progress.commitExecutionCount())
-                  .addKeyValue("commitExecutionNanos", progress.commitExecutionNanos())
-                  .addKeyValue("wanBytes", framedBytes.get(MessageMetric.Path.PEER_WAN).sum())
-                  .addKeyValue(
-                      "intraBytes", framedBytes.get(MessageMetric.Path.PEER_INTRA_REGION).sum())
-                  .addKeyValue("clientBytes", framedBytes.get(MessageMetric.Path.CLIENT).sum())
-                  .addKeyValue("wanMessages", messageCounts.get(MessageMetric.Path.PEER_WAN).sum())
-                  .addKeyValue(
-                      "intraMessages",
-                      messageCounts.get(MessageMetric.Path.PEER_INTRA_REGION).sum())
-                  .addKeyValue("clientMessages", messageCounts.get(MessageMetric.Path.CLIENT).sum())
-                  .addKeyValue("unsent", sendsRejected.sum())
-                  .addKeyValue("walSyncs", syncs.sum())
-                  .addKeyValue("walSyncNanos", syncNanos.sum())
-                  .addKeyValue("walBytes", walBytes.sum())
-                  .addKeyValue("walQueuePeak", walQueuePeak.get())
-                  .addKeyValue("walGroupPeak", groupPeak.get())
-                  .addKeyValue("heapUsedBytes", memory.totalMemory() - memory.freeMemory())
-                  .addKeyValue(
-                      "gcCollections",
-                      collectors.stream().mapToLong(c -> c.getCollectionCount()).sum())
-                  .addKeyValue(
-                      "gcMillis", collectors.stream().mapToLong(c -> c.getCollectionTime()).sum())
-                  .addKeyValue("cpuThrottledMicros", cpuThrottledMicros())
-                  .log("raft_progress");
+              var sample =
+                  LOG.atInfo()
+                      .addKeyValue("mono", sampleTime)
+                      .addKeyValue("counterStartMono", incarnation)
+                      .addKeyValue("incarnation", incarnation)
+                      .addKeyValue("node", id.value())
+                      .addKeyValue("term", progress.term())
+                      .addKeyValue(
+                          "ballotOwner",
+                          progress.ballotOwner() == null ? -1 : progress.ballotOwner().value())
+                      .addKeyValue("decidedTail", progress.decidedTail())
+                      .addKeyValue(
+                          "leader", progress.leader() == null ? -1 : progress.leader().value())
+                      .addKeyValue("commit", progress.committed())
+                      .addKeyValue("applied", progress.applied())
+                      .addKeyValue("lastIndex", progress.lastIndex())
+                      .addKeyValue("proposalCommitCount", progress.proposalCommitCount())
+                      .addKeyValue("proposalCommitNanos", progress.proposalCommitNanos())
+                      .addKeyValue("commitExecutionCount", progress.commitExecutionCount())
+                      .addKeyValue("commitExecutionNanos", progress.commitExecutionNanos())
+                      .addKeyValue("wanBytes", framedBytes.get(MessageMetric.Path.PEER_WAN).sum())
+                      .addKeyValue(
+                          "intraBytes", framedBytes.get(MessageMetric.Path.PEER_INTRA_REGION).sum())
+                      .addKeyValue("clientBytes", framedBytes.get(MessageMetric.Path.CLIENT).sum())
+                      .addKeyValue(
+                          "wanMessages", messageCounts.get(MessageMetric.Path.PEER_WAN).sum())
+                      .addKeyValue(
+                          "intraMessages",
+                          messageCounts.get(MessageMetric.Path.PEER_INTRA_REGION).sum())
+                      .addKeyValue(
+                          "clientMessages", messageCounts.get(MessageMetric.Path.CLIENT).sum())
+                      .addKeyValue("unsent", sendsRejected.sum())
+                      .addKeyValue("walSyncs", syncs.sum())
+                      .addKeyValue("walSyncNanos", syncNanos.sum())
+                      .addKeyValue("walBytes", walBytes.sum())
+                      .addKeyValue("walQueuePeak", walQueuePeak.get())
+                      .addKeyValue("walGroupPeak", groupPeak.get())
+                      .addKeyValue("heapUsedBytes", memory.totalMemory() - memory.freeMemory())
+                      .addKeyValue(
+                          "gcCollections",
+                          collectors.stream().mapToLong(c -> c.getCollectionCount()).sum())
+                      .addKeyValue(
+                          "gcMillis",
+                          collectors.stream().mapToLong(c -> c.getCollectionTime()).sum())
+                      .addKeyValue("cpuThrottledMicros", cpuThrottledMicros());
+              if (progress instanceof PaxosNode.Progress paxos) {
+                sample
+                    .addKeyValue("phaseOneCount", paxos.phaseOneCount())
+                    .addKeyValue("phaseOneNanos", paxos.phaseOneNanos())
+                    .addKeyValue("phaseTwoCount", paxos.phaseTwoCount())
+                    .addKeyValue("phaseTwoNanos", paxos.phaseTwoNanos());
+              }
+              sample.log(family + "_progress");
               try {
                 long delay = TimeUnit.SECONDS.toNanos(1);
                 if (!boundaries.isEmpty()) {
@@ -296,11 +301,11 @@ public final class NodeMain {
             termination.join();
           }
           if (snapshotOnShutdown && ready.state() == Future.State.SUCCESS) {
-            raft.snapshot(snapshot).toCompletableFuture().get(30, TimeUnit.SECONDS);
-            LOG.atInfo().addKeyValue("node", id.value()).log("raft_snapshot_published");
+            replica.snapshot(snapshot).toCompletableFuture().get(30, TimeUnit.SECONDS);
+            LOG.atInfo().addKeyValue("node", id.value()).log(family + "_snapshot_published");
           }
         } finally {
-          raft.abort(new IllegalStateException("Node is closing"));
+          replica.abort(new IllegalStateException("Node is closing"));
         }
       }
     } finally {
@@ -316,7 +321,123 @@ public final class NodeMain {
           .addKeyValue("walBytes", walBytes.sum())
           .addKeyValue("walQueuePeak", walQueuePeak.get())
           .addKeyValue("walGroupPeak", groupPeak.get())
-          .log("raft_stopped");
+          .log(family + "_stopped");
+    }
+  }
+
+  private record Engine(ConsensusReplica<?> replica, RegisterPeerTransport<?> transport)
+      implements AutoCloseable {
+    @Override
+    public void close() {
+      transport.close();
+    }
+  }
+
+  private record Inbox<M>(ConsensusReplica<M> replica, CompletableFuture<Void> ready) {
+    Inbox(ConsensusReplica<M> replica) {
+      this(replica, replica.ready().toCompletableFuture());
+    }
+
+    void receive(NodeId from, M message) {
+      requireReady(ready);
+      switch (replica.receive(from, message)) {
+        case ACCEPTED -> {}
+        case OVERLOADED -> throw new RejectedExecutionException("Peer intake full");
+        case NOT_RUNNING -> throw Status.UNAVAILABLE.asRuntimeException();
+      }
+    }
+  }
+
+  private static Engine bind(
+      NodeSettings settings,
+      Path snapshot,
+      DurableStore<WalRecord> wal,
+      Executor eventLoop,
+      Executor execution,
+      TimerScheduler scheduler,
+      AtomicBoolean geoEnabled,
+      Consumer<MessageMetric> metrics)
+      throws IOException {
+    NodeId id = settings.local().id();
+    var cluster = settings.cluster();
+    var members = cluster.nodes().stream().map(NodeConfig::id).toList();
+    var random = new SplittableRandom(settings.seed()).split();
+    if (settings.paxosQuorums() == null) {
+      var recovery = RaftSnapshot.loadOrGenesis(snapshot);
+      var geographic =
+          settings.geoScoresMs().isEmpty()
+              ? null
+              : new RaftNode.GeographicLeadership(settings.geoScoresMs(), geoEnabled::get);
+      var inbox = new AtomicReference<Inbox<RaftMessage>>();
+      var transport =
+          new RaftPeerTransport(
+              id,
+              cluster,
+              (from, message) -> inbox.get().receive(from, message),
+              settings.peerTimeout(),
+              settings.grpc(),
+              metrics);
+      try {
+        var replica =
+            new RaftNode(
+                id,
+                members,
+                eventLoop,
+                execution,
+                scheduler,
+                random,
+                settings.timing(),
+                new RaftWal(wal),
+                transport,
+                recovery,
+                settings.intakeCapacity(),
+                System::nanoTime,
+                settings.replicationWindow(),
+                geographic);
+        inbox.set(new Inbox<>(replica));
+        return new Engine(replica, transport);
+      } catch (RuntimeException failure) {
+        transport.close();
+        throw failure;
+      }
+    }
+    var recovery = PaxosSnapshot.loadOrGenesis(snapshot);
+    var timing = settings.timing();
+    var inbox = new AtomicReference<Inbox<PaxosMessage>>();
+    var transport =
+        new PaxosPeerTransport(
+            id,
+            cluster,
+            (from, message) -> inbox.get().receive(from, message),
+            settings.peerTimeout(),
+            settings.grpc(),
+            metrics);
+    try {
+      var replica =
+          new PaxosNode(
+              id,
+              members,
+              settings.paxosQuorums(),
+              eventLoop,
+              execution,
+              scheduler,
+              System::nanoTime,
+              random,
+              new PaxosNode.Timing(
+                  timing.heartbeatNanos(),
+                  timing.electionMinNanos(),
+                  timing.electionMaxNanos(),
+                  timing.initialElectionNanos()),
+              new PaxosWal(wal),
+              transport,
+              recovery,
+              settings.intakeCapacity(),
+              settings.replicationWindow());
+      inbox.set(new Inbox<>(replica));
+      return new Engine(replica, transport);
+    } catch (RuntimeException failure) {
+      transport.close();
+      throw failure;
     }
   }
 
@@ -332,18 +453,20 @@ public final class NodeMain {
     }
   }
 
-  private static CompletionStage<KvResult> submitToLeader(RaftNode raft, KvCommand command) {
-    return raft.propose(command)
+  private static CompletionStage<KvResult> submitToLeader(
+      ConsensusReplica<?> replica, KvCommand command) {
+    return replica
+        .propose(command)
         .exceptionally(failure -> {
           Throwable cause =
               failure instanceof CompletionException wrapped ? wrapped.getCause() : failure;
-          if (cause instanceof RaftNode.LeadershipException leadership) {
+          if (cause instanceof ConsensusReplica.LeadershipException leadership) {
             Status status = leadership.outcomeUnknown() ? Status.UNAVAILABLE : Status.ABORTED;
             throw status.withDescription(cause.getMessage()).asRuntimeException();
           }
-          if (raft.status().state() == State.FAILED) {
+          if (replica.status().state() == State.FAILED) {
             throw Status.UNAVAILABLE
-                .withDescription("Raft stopped, outcome unknown")
+                .withDescription("Consensus replica stopped, outcome unknown")
                 .asRuntimeException();
           }
           if (cause instanceof RuntimeException runtime) {
@@ -355,7 +478,9 @@ public final class NodeMain {
 
   private static void requireReady(CompletableFuture<Void> ready) {
     if (ready.state() != Future.State.SUCCESS) {
-      throw Status.UNAVAILABLE.withDescription("Raft is recovering").asRuntimeException();
+      throw Status.UNAVAILABLE
+          .withDescription("Consensus replica is recovering")
+          .asRuntimeException();
     }
   }
 

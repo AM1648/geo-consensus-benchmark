@@ -14,6 +14,7 @@ import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.RegionId;
 import org.geoconsensus.common.config.ClusterConfig;
 import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.paxos.PaxosQuorums;
 import org.geoconsensus.raft.RaftNode;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.storage.WalRecord;
@@ -32,24 +33,26 @@ record NodeSettings(
     int intakeCapacity,
     int replicationWindow,
     GrpcLimits grpc,
-    Map<NodeId, Double> geoScoresMs) {
+    Map<NodeId, Double> geoScoresMs,
+    PaxosQuorums paxosQuorums) {
 
   static NodeSettings load(Path path) throws IOException {
     var loader = new Load(LoadSettings.builder().build());
     Map<?, ?> config;
     try (var reader = Files.newBufferedReader(path)) {
-      config =
-          optionalFields(
-              loader.loadFromReader(reader),
-              "node configuration",
-              "geoScoresMs",
-              "nodeId",
-              "dataDirectory",
-              "members",
-              "timingMs",
-              "seed",
-              "walMode",
-              "limits");
+      Object raw = loader.loadFromReader(reader);
+      var required =
+          new ArrayList<>(
+              List.of(
+                  "nodeId", "dataDirectory", "members", "timingMs", "seed", "walMode", "limits"));
+      if (raw instanceof Map<?, ?> map) {
+        for (String optional : List.of("geoScoresMs", "protocol", "simulationQuorums")) {
+          if (map.containsKey(optional)) {
+            required.add(optional);
+          }
+        }
+      }
+      config = fields(raw, "node configuration", required.toArray(String[]::new));
     }
     var id = new NodeId(integer(config, "nodeId"));
     if (!(config.get("members") instanceof List<?> members)) {
@@ -104,6 +107,36 @@ record NodeSettings(
     if (grpc.messageBytes() < 2048 || grpc.messageBytes() > WalRecord.MAX_PAYLOAD_BYTES / 4) {
       throw new IllegalArgumentException("limits.messageBytes is outside the Raft frame bounds");
     }
+    String protocol = config.containsKey("protocol") ? string(config, "protocol") : "raft";
+    if (config.containsKey("simulationQuorums") && !protocol.equals("flexible-multipaxos")) {
+      throw new IllegalArgumentException("Only Flexible Multi-Paxos accepts test quorum sizes");
+    }
+    PaxosQuorums paxos =
+        switch (protocol) {
+          case "raft", "raft-geolm" -> null;
+          case "multipaxos" -> PaxosQuorums.majority(nodes.size());
+          case "flexible-multipaxos" -> {
+            if (config.containsKey("simulationQuorums")) {
+              if (nodes.size() > 7) {
+                throw new IllegalArgumentException("Test quorums require at most seven members");
+              }
+              var sizes =
+                  fields(
+                      config.get("simulationQuorums"), "simulationQuorums", "phaseOne", "phaseTwo");
+              yield new PaxosQuorums(
+                  nodes.size(), integer(sizes, "phaseOne"), integer(sizes, "phaseTwo"));
+            }
+            yield PaxosQuorums.productionFlexible(nodes.size());
+          }
+          default -> throw new IllegalArgumentException("Unknown node protocol: " + protocol);
+        };
+    if (config.containsKey("geoScoresMs") && paxos != null
+        || protocol.equals("raft-geolm") && !config.containsKey("geoScoresMs")) {
+      throw new IllegalArgumentException("Geographic scores apply only to GeoLM");
+    }
+    if (paxos != null && (2 * window + 8 > grpc.inFlightCalls() - intake || window > intake)) {
+      throw new IllegalArgumentException("Insufficient Paxos peer call capacity");
+    }
     var peerTimeout = duration(timing, "peerTimeout");
     var geoScores = new HashMap<NodeId, Double>();
     if (config.containsKey("geoScoresMs")) {
@@ -140,7 +173,8 @@ record NodeSettings(
         intake,
         window,
         grpc,
-        Map.copyOf(geoScores));
+        Map.copyOf(geoScores),
+        paxos);
   }
 
   private static Map<?, ?> fields(Object value, String label, String... names) {

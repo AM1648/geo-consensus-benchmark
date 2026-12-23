@@ -3,11 +3,43 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from orchestrator.bench import Plan, render, transfer_events
+from orchestrator.bench import Compose, Plan, render, transfer_events, wait_leader
 from orchestrator.network import Link, Matrix, drop_filter
 
 
 class NetworkTests(unittest.TestCase):
+    def test_paxos_entries_render_distinct_quorum_policies(self):
+        config = Path("configurations/experiments/raft-t1-pilot.json")
+        for protocol, expected in (("multipaxos", {"phaseOne": 13, "phaseTwo": 13}),
+                                   ("flexible-multipaxos", {"phaseOne": 18, "phaseTwo": 8})):
+            with self.subTest(protocol=protocol), tempfile.TemporaryDirectory() as tmp:
+                plan = Plan(config, {"protocol": protocol})
+                directory = Path(tmp)
+                render(plan, directory)
+                self.assertEqual(plan.effective(plan.image)["protocol"], protocol)
+                self.assertEqual(plan.effective(plan.image)["quorums"], expected)
+                config_json = json.loads((directory / "node-0/node.json").read_text())
+                self.assertEqual(config_json["protocol"], protocol)
+                self.assertNotIn("simulationQuorums", config_json)
+
+    def test_paxos_leader_evidence_preserves_full_ballot_and_sparse_decisions(self):
+        from unittest.mock import patch
+        import time
+
+        compose = Compose(Path("."), "test")
+        def logs(owner):
+            return "\n".join(f'node-{node} | INFO paxos_progress mono="{time.monotonic_ns()}" '
+                             f'node="{node}" term="2" ballotOwner="{ballot_owner}" leader="0" '
+                             f'commit="0" applied="0" decidedTail="2,4"'
+                             for node, ballot_owner in ((0, 0), (1, owner)))
+
+        with patch.object(compose, "logs", return_value=logs(0)):
+            ready = wait_leader(compose, [{}, {}], seconds=.01, paxos=True)
+            self.assertEqual(ready["decidedTail"], [2, 4])
+        with patch.object(compose, "logs", return_value=logs(1)), patch("orchestrator.bench.time.sleep"):
+            with self.assertRaises(RuntimeError):
+                wait_leader(compose, [{}, {}], seconds=.001, paxos=True)
+
     def test_geographic_scores_weight_other_regions_by_replica_count(self):
         manifest = {"intraRegion": {"rttMs": 1, "rttStddevMs": 0, "roundTripLoss": 0},
                     "links": [{"regions": [left, right], "rttMs": rtt, "rttStddevMs": 0, "roundTripLoss": 0}

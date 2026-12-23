@@ -1,0 +1,24 @@
+{
+  "maxInfrastructureAttempts": 1,
+  "runs": [
+    {
+      "config": "raft-smoke.json",
+      "protocol": "multipaxos",
+      "debugNetwork": true,
+      "initialLeader": 0,
+      "requireInitialLeader": true,
+      "fault": {"kind": "leader-crash"},
+      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 25}
+    },
+    {
+      "config": "raft-smoke.json",
+      "protocol": "flexible-multipaxos",
+      "regions": ["western-europe", "east-asia", "australia", "us-east"],
+      "debugNetwork": true,
+      "initialLeader": 0,
+      "requireInitialLeader": true,
+      "fault": {"kind": "leader-crash"},
+      "timelineSeconds": {"warmup": 3, "inject": 8, "heal": 13, "measureEnd": 25}
+    }
+  ]
+}
