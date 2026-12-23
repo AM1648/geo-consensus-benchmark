@@ -261,6 +261,28 @@ class RaftSimulationTest {
   }
 
   @Test
+  void leaderExposesAnOrderedGroupOnlyAfterTheWholeFenceIsDurable() {
+    var cluster = new Cluster(3);
+    cluster.startAll();
+    cluster.runTo(200);
+    cluster.propose(1, put(1));
+    var second = cluster.propose(1, put(2));
+    var third = cluster.propose(1, put(3));
+
+    cluster.runTo(214);
+    assertThat(cluster.stored(1, put(2))).isTrue();
+    assertThat(cluster.stored(1, put(3))).isFalse();
+    assertThat(cluster.node(1).progress().lastIndex()).isEqualTo(2);
+    assertThat(second).isNotDone();
+    assertThat(third).isNotDone();
+
+    cluster.runTo(300);
+    assertThat(second).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(third).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(cluster.hashes()).hasSize(1);
+  }
+
+  @Test
   void followerDoesNotAcknowledgeAQueuedPrefixAfterItsSyncFails() {
     var cluster = new Cluster(3);
     cluster.start(2);
