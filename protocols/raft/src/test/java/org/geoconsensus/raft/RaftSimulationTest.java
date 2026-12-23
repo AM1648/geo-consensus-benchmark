@@ -27,6 +27,7 @@ import org.geoconsensus.common.time.DeterministicScheduler;
 import org.geoconsensus.raft.RaftMessage.Append;
 import org.geoconsensus.raft.RaftMessage.Appended;
 import org.geoconsensus.raft.RaftMessage.RequestVote;
+import org.geoconsensus.raft.RaftMessage.TimeoutNow;
 import org.geoconsensus.raft.RaftMessage.Vote;
 import org.geoconsensus.raft.RaftRecord.Entry;
 import org.geoconsensus.statemachine.KvStateMachine;
@@ -41,6 +42,163 @@ import org.junit.jupiter.params.provider.ValueSource;
 class RaftSimulationTest {
   private static final String KEY = BenchmarkData.key(0);
   private static final int SEEDS = Integer.getInteger("raft.simulationSeeds", 24);
+
+  @Test
+  void drainsAcceptedProposalsBeforeTransferAndDurablyElectsTheBestPeer() {
+    var holdTarget = new AtomicBoolean();
+    var cluster =
+        new Cluster(
+            3,
+            0,
+            (from, to, message) ->
+                holdTarget.get()
+                        && to.equals(id(2))
+                        && message instanceof Append append
+                        && append.entry() != null
+                    ? List.of()
+                    : List.of(1L));
+    var enabled = new AtomicBoolean();
+    // Both peers have the same score. The lower node ID wins the tie.
+    cluster.geographic =
+        new RaftNode.GeographicLeadership(
+            Map.of(id(1), 10.0, id(2), 5.0, id(3), 5.0), enabled::get);
+    cluster.startAll();
+    cluster.runTo(170);
+    holdTarget.set(true);
+    var accepted = cluster.propose(1, put(1));
+    cluster.runTo(178);
+    enabled.set(true);
+    cluster.runTo(192);
+    var rejected = cluster.propose(1, put(2));
+    cluster.runTo(193);
+    assertThat(rejected)
+        .failsWithin(java.time.Duration.ZERO)
+        .withThrowableOfType(java.util.concurrent.ExecutionException.class)
+        .withCauseInstanceOf(RaftNode.LeadershipException.class);
+    assertThat(cluster.sent).noneMatch(packet -> packet.message() instanceof TimeoutNow);
+
+    holdTarget.set(false);
+    cluster.until(
+        () -> cluster.sent.stream().anyMatch(p -> p.message() instanceof TimeoutNow), 220);
+    long triggered = cluster.time.nanoTime();
+    assertThat(cluster.stored(2, put(1))).isTrue();
+    assertThat(accepted).isCompleted();
+    cluster.runTo(triggered + 6);
+    assertThat(cluster.sent).noneMatch(p -> p.from() == 2 && p.message() instanceof RequestVote);
+    cluster.runTo(triggered + 7);
+    assertThat(cluster.durable(2)).last().isEqualTo(new RaftRecord(2, id(2), 0, null));
+    cluster.runTo(330);
+    assertThat(cluster.lastSendingLeader()).isEqualTo(2);
+    assertThat(cluster.sent)
+        .filteredOn(p -> p.message() instanceof TimeoutNow)
+        .singleElement()
+        .satisfies(p -> assertThat(p.to()).isEqualTo(2));
+    var retried = cluster.propose(2, put(1));
+    cluster.runTo(400);
+    assertThat(retried).isCompletedWithValue(accepted.join());
+    assertThat(cluster.hashes()).hasSize(1);
+    cluster.assertElectionSafetyAndLogMatching();
+  }
+
+  @Test
+  void skipsUnreachableBestPeerAndCanOptimizeAgainAfterHealing() {
+    var cluster = new Cluster(3);
+    cluster.geographic =
+        new RaftNode.GeographicLeadership(Map.of(id(1), 10.0, id(2), 5.0, id(3), 1.0), () -> true);
+    cluster.network.setLinkBlocked(id(1), id(3), true);
+    cluster.network.setLinkBlocked(id(2), id(3), true);
+    cluster.startAll();
+    cluster.runTo(200);
+    assertThat(cluster.lastSendingLeader()).isEqualTo(2);
+    assertThat(cluster.sent)
+        .filteredOn(p -> p.message() instanceof TimeoutNow)
+        .singleElement()
+        .satisfies(p -> assertThat(p.to()).isEqualTo(2));
+    cluster.network.setLinkBlocked(id(1), id(3), false);
+    cluster.network.setLinkBlocked(id(2), id(3), false);
+    cluster.runTo(500);
+    assertThat(cluster.lastSendingLeader()).isEqualTo(3);
+    cluster.assertElectionSafetyAndLogMatching();
+  }
+
+  @Test
+  void lostPromptAbortsThePauseAndObservesCooldown() {
+    var cluster =
+        new Cluster(
+            3, 0, (from, to, message) -> message instanceof TimeoutNow ? List.of() : List.of(1L));
+    cluster.geographic =
+        new RaftNode.GeographicLeadership(Map.of(id(1), 10.0, id(2), 5.0, id(3), 15.0), () -> true);
+    cluster.startAll();
+    cluster.until(
+        () -> cluster.sent.stream().anyMatch(p -> p.message() instanceof TimeoutNow), 160);
+    long triggered = cluster.time.nanoTime();
+    var paused = cluster.propose(1, put(1));
+    cluster.runTo(triggered + 1);
+    assertThat(paused).isCompletedExceptionally();
+    cluster.runTo(triggered + 66);
+    var resumed = cluster.propose(1, put(2));
+    cluster.runTo(triggered + 100);
+    assertThat(resumed).isCompleted();
+    assertThat(cluster.sent).filteredOn(p -> p.message() instanceof TimeoutNow).hasSize(1);
+    cluster.assertElectionSafetyAndLogMatching();
+  }
+
+  @Test
+  void failedTransferSelfVoteSyncCannotCampaignAndRestartCanCatchUp() {
+    var enabled = new AtomicBoolean();
+    var cluster = new Cluster(3);
+    cluster.geographic =
+        new RaftNode.GeographicLeadership(
+            Map.of(id(1), 10.0, id(2), 5.0, id(3), 15.0), enabled::get);
+    cluster.startAll();
+    cluster.runTo(170);
+    cluster.nodes.get(2).disk.failNextSync();
+    enabled.set(true);
+    cluster.runTo(250);
+    assertThat(cluster.node(2).status().state()).isEqualTo(ProtocolRuntime.State.FAILED);
+    assertThat(cluster.sent).noneMatch(p -> p.from() == 2 && p.message() instanceof RequestVote);
+    enabled.set(false);
+    cluster.crash(2);
+    cluster.start(2);
+    cluster.runTo(251);
+    assertThat(cluster.durable(2)).allMatch(record -> record.term() == 1);
+    var result = cluster.propose(1, put(1));
+    cluster.runTo(350);
+    assertThat(result).isCompleted();
+    assertThat(cluster.hashes()).hasSize(1);
+    cluster.assertElectionSafetyAndLogMatching();
+  }
+
+  @Test
+  void staleAndUnscopedPromptsCannotInterfereWithAConcurrentElection() {
+    var cluster = new Cluster(3);
+    cluster.geographic =
+        new RaftNode.GeographicLeadership(
+            Map.of(id(1), 10.0, id(2), 5.0, id(3), 15.0), () -> false);
+    cluster.start(2);
+    cluster.listen(1);
+    cluster.listen(3);
+    cluster.deliver(1, 2, new Append(1, 1, 0, 0, new Entry(1, null), 1));
+    cluster.runTo(30);
+    cluster.deliver(3, 2, new TimeoutNow(1, 1, 1));
+    cluster.deliver(1, 2, new TimeoutNow(1, 2, 1));
+    cluster.deliver(1, 2, new TimeoutNow(9, 1, 9));
+    cluster.runTo(40);
+    assertThat(cluster.durable(2)).allMatch(record -> record.term() == 1);
+
+    cluster.deliver(1, 2, new TimeoutNow(1, 1, 1));
+    cluster.deliver(1, 2, new TimeoutNow(1, 1, 1));
+    cluster.deliver(3, 2, new RequestVote(2, 1, 1));
+    cluster.runTo(65);
+    assertThat(cluster.durable(2)).last().isEqualTo(new RaftRecord(2, id(2), 0, null));
+    assertThat(cluster.sent).filteredOn(p -> p.message() instanceof RequestVote).hasSize(2);
+    assertThat(cluster.sent).anyMatch(p -> p.to() == 3 && p.message().equals(new Vote(2, false)));
+    cluster.deliver(3, 2, new RequestVote(3, 1, 1));
+    cluster.deliver(1, 2, new TimeoutNow(1, 1, 1));
+    cluster.runTo(80);
+    assertThat(cluster.durable(2)).last().isEqualTo(new RaftRecord(3, id(3), 0, null));
+    assertThat(cluster.sent).filteredOn(p -> p.message() instanceof RequestVote).hasSize(2);
+  }
 
   @Test
   void doesNotCampaignBeforeSelfVoteSync() {
@@ -672,6 +830,7 @@ class RaftSimulationTest {
     private final SimulatedNetwork<RaftMessage> network;
     private final long seed;
     private int window = 4;
+    private RaftNode.GeographicLeadership geographic;
 
     Cluster(int size) {
       this(size, 0, (source, destination, message) -> List.of(1L));
@@ -738,7 +897,8 @@ class RaftSimulationTest {
               restored,
               64,
               time,
-              window);
+              window,
+              geographic);
       replica.node.start();
     }
 

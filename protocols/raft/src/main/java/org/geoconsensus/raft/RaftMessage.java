@@ -58,6 +58,16 @@ public sealed interface RaftMessage {
     }
   }
 
+  /** Directed election prompt scoped to the sending leader's term and final durable prefix. */
+  record TimeoutNow(long term, int lastIndex, long lastTerm) implements RaftMessage {
+    public TimeoutNow {
+      checkPosition(term, lastIndex, lastTerm);
+      if (lastIndex == 0 || lastTerm != term) {
+        throw new IllegalArgumentException("Invalid leadership transfer position");
+      }
+    }
+  }
+
   private static void checkPosition(long term, int index, long entryTerm) {
     if (term <= 0
         || index < 0

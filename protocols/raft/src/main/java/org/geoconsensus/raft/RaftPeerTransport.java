@@ -126,6 +126,11 @@ public final class RaftPeerTransport implements PeerTransport<RaftMessage>, Auto
                   .setRequestTerm(reply.requestTerm())
                   .setRequestId(reply.requestId())
                   .setSuccess(reply.success()));
+      case RaftMessage.TimeoutNow trigger ->
+          packet.setTimeoutNow(
+              org.geoconsensus.raft.proto.v1.TimeoutNow.newBuilder()
+                  .setLastIndex(trigger.lastIndex())
+                  .setLastTerm(trigger.lastTerm()));
     }
     return packet.build();
   }
@@ -152,6 +157,9 @@ public final class RaftPeerTransport implements PeerTransport<RaftMessage>, Auto
         yield new RaftMessage.Appended(
             term, reply.getRequestTerm(), reply.getRequestId(), reply.getSuccess());
       }
+      case TIMEOUT_NOW ->
+          new RaftMessage.TimeoutNow(
+              term, packet.getTimeoutNow().getLastIndex(), packet.getTimeoutNow().getLastTerm());
       case BODY_NOT_SET -> throw new IllegalArgumentException("Missing Raft message body");
     };
   }

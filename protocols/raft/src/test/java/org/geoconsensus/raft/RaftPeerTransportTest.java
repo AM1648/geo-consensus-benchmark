@@ -26,7 +26,8 @@ class RaftPeerTransportTest {
             new RaftMessage.Append(3, 11, 1, 2, new RaftRecord.Entry(3, get), 1),
             new RaftMessage.Append(3, 12, 1, 2, new RaftRecord.Entry(3, put), 1),
             new RaftMessage.Appended(3, 3, 12, true),
-            new RaftMessage.Appended(4, 3, 12, false));
+            new RaftMessage.Appended(4, 3, 12, false),
+            new RaftMessage.TimeoutNow(3, 2, 3));
     for (RaftMessage message : messages) {
       var packet = Packet.parseFrom(RaftPeerTransport.encode(message).toByteArray());
       assertThat(RaftPeerTransport.decode(packet)).isEqualTo(message);

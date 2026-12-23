@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -18,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.random.RandomGenerator;
 import org.geoconsensus.common.NodeId;
@@ -31,17 +33,20 @@ import org.geoconsensus.common.time.TimerScheduler;
 import org.geoconsensus.raft.RaftMessage.Append;
 import org.geoconsensus.raft.RaftMessage.Appended;
 import org.geoconsensus.raft.RaftMessage.RequestVote;
+import org.geoconsensus.raft.RaftMessage.TimeoutNow;
 import org.geoconsensus.raft.RaftMessage.Vote;
 import org.geoconsensus.raft.RaftRecord.Entry;
 import org.geoconsensus.statemachine.KvStateMachine;
 import org.geoconsensus.storage.DurableStore;
 import org.geoconsensus.transport.PeerTransport;
+import org.slf4j.LoggerFactory;
 
 /**
  * A fixed-membership Raft core with injected asynchronous storage, timers, transport and KV
  * execution.
  */
 public final class RaftNode {
+  private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(RaftNode.class);
   public static final int REPLICATION_WINDOW = 4;
   public static final int MAX_REPLICATION_WINDOW = 64;
 
@@ -75,6 +80,17 @@ public final class RaftNode {
       long proposalCommitNanos,
       long commitExecutionCount,
       long commitExecutionNanos) {}
+
+  /** Per-node mean one-way delays and the optional benchmark startup gate. */
+  public record GeographicLeadership(Map<NodeId, Double> scores, BooleanSupplier enabled) {
+    public GeographicLeadership {
+      scores = Map.copyOf(scores);
+      Objects.requireNonNull(enabled);
+      if (scores.values().stream().anyMatch(score -> !Double.isFinite(score) || score < 0)) {
+        throw new IllegalArgumentException("Invalid geographic leadership score");
+      }
+    }
+  }
 
   /** A proposal needs a leader. After leadership loss its outcome may be unknown. */
   public static final class LeadershipException extends IllegalStateException {
@@ -146,11 +162,16 @@ public final class RaftNode {
     }
   }
 
+  private record PendingAppend(Append message, long started) {}
+
+  private record Transfer(NodeId target, int lastIndex, long started, boolean triggered) {}
+
   private static final class FollowerProgress {
     private int match;
     private int next;
     private boolean probing = true;
-    private final Map<Long, Append> pending = new LinkedHashMap<>();
+    private Long lastProof;
+    private final Map<Long, PendingAppend> pending = new LinkedHashMap<>();
 
     FollowerProgress(int next) {
       this.next = next;
@@ -165,6 +186,8 @@ public final class RaftNode {
   private final MonotonicClock clock;
   private final RandomGenerator random;
   private final Timing timing;
+  private final GeographicLeadership geographic;
+  private final List<NodeId> betterLeaders;
   private final ProtocolRuntime<Input, Effect, Result> runtime;
   private final CompletableFuture<Void> ready = new CompletableFuture<>();
   private final Semaphore intake;
@@ -201,6 +224,8 @@ public final class RaftNode {
   private TimerScheduler.Timer timer;
   private long timerGeneration;
   private long requestId;
+  private Transfer transfer;
+  private long nextOptimization;
 
   /**
    * The supplied state machine starts at genesis and is owned by the execution executor after
@@ -304,6 +329,38 @@ public final class RaftNode {
       int capacity,
       MonotonicClock clock,
       int replicationWindow) {
+    this(
+        id,
+        members,
+        eventLoop,
+        execution,
+        timers,
+        random,
+        timing,
+        store,
+        transport,
+        recovery,
+        capacity,
+        clock,
+        replicationWindow,
+        null);
+  }
+
+  public RaftNode(
+      NodeId id,
+      List<NodeId> members,
+      Executor eventLoop,
+      Executor execution,
+      TimerScheduler timers,
+      RandomGenerator random,
+      Timing timing,
+      DurableStore<RaftRecord> store,
+      PeerTransport<RaftMessage> transport,
+      RaftSnapshot.Restored recovery,
+      int capacity,
+      MonotonicClock clock,
+      int replicationWindow,
+      GeographicLeadership geographic) {
     this.id = Objects.requireNonNull(id);
     List<NodeId> membership = List.copyOf(members);
     if (!membership.contains(id)
@@ -320,6 +377,22 @@ public final class RaftNode {
     this.clock = Objects.requireNonNull(clock);
     this.random = Objects.requireNonNull(random);
     this.timing = Objects.requireNonNull(timing);
+    this.geographic = geographic;
+    if (geographic == null) {
+      betterLeaders = List.of();
+    } else {
+      if (!geographic.scores().keySet().equals(Set.copyOf(membership))) {
+        throw new IllegalArgumentException("Geographic scores must cover the fixed membership");
+      }
+      var preference =
+          Comparator.comparingDouble((NodeId n) -> geographic.scores().get(n))
+              .thenComparingInt(NodeId::value);
+      betterLeaders =
+          peers.stream()
+              .filter(peer -> preference.compare(peer, id) < 0)
+              .sorted(preference)
+              .toList();
+    }
     Objects.requireNonNull(execution);
     Objects.requireNonNull(store);
     Objects.requireNonNull(transport);
@@ -356,7 +429,10 @@ public final class RaftNode {
                           execution);
                 },
             Math.incrementExact(capacity),
-            Math.addExact(Math.multiplyExact(peers.size(), 2 * replicationWindow + 2), 4));
+            Math.addExact(
+                Math.multiplyExact(
+                    peers.size(), 2 * replicationWindow + (geographic == null ? 2 : 3)),
+                4));
     runtime
         .termination()
         .whenComplete((ignored, failure) -> {
@@ -516,6 +592,7 @@ public final class RaftNode {
         if (timeout.generation() == timerGeneration) {
           if (role == Role.LEADER) {
             replicateAll(emit, true);
+            evaluateTransfer(emit);
             resetTimer();
           } else {
             startElection(emit);
@@ -532,6 +609,11 @@ public final class RaftNode {
           proposal
               .reply()
               .completeExceptionally(new LeadershipException("Local node is not leader", false));
+        } else if (transfer != null) {
+          proposal
+              .reply()
+              .completeExceptionally(
+                  new LeadershipException("Raft leadership transfer in progress", false));
         } else {
           appendProposals(proposal, emit);
         }
@@ -654,6 +736,18 @@ public final class RaftNode {
 
   private void handlePeer(Peer peer, Consumer<Effect> emit) {
     RaftMessage message = peer.message();
+    if (message instanceof TimeoutNow trigger) {
+      // Unlike an ordinary Raft message, this prompt has no authority outside the leader's term.
+      if (geographic != null
+          && role == Role.FOLLOWER
+          && trigger.term() == term
+          && peer.from().equals(leaderHint)
+          && log.size() == trigger.lastIndex()
+          && termAt(trigger.lastIndex()) == trigger.lastTerm()) {
+        startElection(emit);
+      }
+      return;
+    }
     if (message.term() > term) {
       stepDown();
       sync(
@@ -675,6 +769,7 @@ public final class RaftNode {
       }
       case Append append -> onAppend(peer.from(), append, emit);
       case Appended reply -> onAppended(peer.from(), reply, emit);
+      case TimeoutNow ignored -> throw new AssertionError("Election prompt handled before terms");
     }
   }
 
@@ -721,6 +816,7 @@ public final class RaftNode {
     }
     role = Role.LEADER;
     leaderHint = id;
+    nextOptimization = clock.nanoTime() + timing.electionMaxNanos();
     int nextIndex = Math.incrementExact(log.size());
     for (NodeId peer : peers) {
       followers.put(peer, new FollowerProgress(nextIndex));
@@ -732,6 +828,9 @@ public final class RaftNode {
 
   private void stepDown() {
     boolean wasLeader = role == Role.LEADER;
+    if (transfer != null) {
+      finishTransfer("stepped_down", clock.nanoTime());
+    }
     role = Role.FOLLOWER;
     leaderHint = null;
     followers.clear();
@@ -845,13 +944,21 @@ public final class RaftNode {
       return;
     }
     FollowerProgress progress = followers.get(from);
-    Append request = progress.pending.get(reply.requestId());
-    if (request == null) {
+    PendingAppend pending = progress.pending.get(reply.requestId());
+    if (pending == null) {
       return;
     }
+    Append request = pending.message();
     if (reply.success()) {
       progress.match = Math.max(progress.match, request.lastMatchedIndex());
-      progress.pending.values().removeIf(append -> append.lastMatchedIndex() <= progress.match);
+      progress
+          .pending
+          .values()
+          .removeIf(item -> item.message().lastMatchedIndex() <= progress.match);
+      if (geographic != null
+          && (progress.lastProof == null || pending.started() - progress.lastProof > 0)) {
+        progress.lastProof = pending.started();
+      }
       progress.next = Math.max(progress.next, Math.incrementExact(progress.match));
       progress.probing = false;
       advanceCommit(emit);
@@ -864,6 +971,70 @@ public final class RaftNode {
       progress.probing = true;
     }
     replicate(from, progress, emit, false);
+    if (transfer != null && transfer.target().equals(from)) {
+      continueTransfer(clock.nanoTime(), emit);
+    }
+  }
+
+  private void evaluateTransfer(Consumer<Effect> emit) {
+    if (geographic == null) {
+      return;
+    }
+    long now = clock.nanoTime();
+    if (transfer == null
+        && now - nextOptimization >= 0
+        && termAt(commitIndex) == term
+        && !betterLeaders.isEmpty()
+        && geographic.enabled().getAsBoolean()) {
+      for (NodeId peer : betterLeaders) {
+        if (recentProof(followers.get(peer), now)) {
+          transfer = new Transfer(peer, log.size(), now, false);
+          logTransfer("started", now);
+          break;
+        }
+      }
+    }
+    if (transfer != null) {
+      continueTransfer(now, emit);
+    }
+  }
+
+  private boolean recentProof(FollowerProgress follower, long now) {
+    return follower.lastProof != null && now - follower.lastProof < timing.electionMinNanos();
+  }
+
+  private void continueTransfer(long now, Consumer<Effect> emit) {
+    FollowerProgress follower = followers.get(transfer.target());
+    if (now - transfer.started() >= timing.electionMinNanos()) {
+      finishTransfer("deadline", now);
+    } else if (!recentProof(follower, now)) {
+      finishTransfer("target_unavailable", now);
+    } else if (!transfer.triggered()
+        && follower.match == transfer.lastIndex()
+        && send(transfer.target(), new TimeoutNow(term, transfer.lastIndex(), term), emit)) {
+      transfer = new Transfer(transfer.target(), transfer.lastIndex(), transfer.started(), true);
+      logTransfer("triggered", now);
+    }
+  }
+
+  private void finishTransfer(String event, long now) {
+    logTransfer(event, now);
+    transfer = null;
+    nextOptimization = now + timing.electionMaxNanos();
+  }
+
+  private void logTransfer(String event, long now) {
+    LOG.atInfo()
+        .addKeyValue("event", event)
+        .addKeyValue("mono", now)
+        .addKeyValue("node", id.value())
+        .addKeyValue("target", transfer.target().value())
+        .addKeyValue("term", term)
+        .addKeyValue("lastIndex", transfer.lastIndex())
+        .addKeyValue("elapsedNs", now - transfer.started())
+        .addKeyValue("leaderScoreMs", geographic.scores().get(id))
+        .addKeyValue("targetScoreMs", geographic.scores().get(transfer.target()))
+        .log("raft_transfer");
   }
 
   private void advanceCommit(Consumer<Effect> emit) {
@@ -926,7 +1097,7 @@ public final class RaftNode {
       NodeId peer, FollowerProgress progress, Consumer<Effect> emit, boolean heartbeat) {
     if (heartbeat && !progress.pending.isEmpty()) {
       // Retry the oldest unconfirmed prefix even when newer requests or receipts are lost.
-      send(peer, progress.pending.values().iterator().next(), emit);
+      send(peer, progress.pending.values().iterator().next().message(), emit);
     }
     int window = progress.probing ? 1 : replicationWindow;
     while (progress.pending.size() < window && progress.next <= log.size()) {
@@ -949,7 +1120,8 @@ public final class RaftNode {
       return false;
     }
     requestId = sequence;
-    progress.pending.put(sequence, append);
+    progress.pending.put(
+        sequence, new PendingAppend(append, geographic == null ? 0 : clock.nanoTime()));
     return true;
   }
 

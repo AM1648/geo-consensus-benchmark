@@ -20,6 +20,7 @@ message Packet {
     Vote vote = 3;
     Append append = 4;
     Appended appended = 5;
+    TimeoutNow timeout_now = 6;
   }
 }
 
@@ -52,4 +53,9 @@ message Appended {
   uint64 request_term = 1;
   uint64 request_id = 2;
   bool success = 3;
+}
+
+message TimeoutNow {
+  uint32 last_index = 1;
+  uint64 last_term = 2;
 }
