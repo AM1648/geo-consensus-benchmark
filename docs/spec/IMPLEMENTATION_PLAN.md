@@ -159,6 +159,20 @@ The M7 timer, calibration and protocol-admission gates remain open.
 - [x] M5-001 — Complete the source, quorum and crash-recovery audit against R2 and R3.
 - [x] M5-002 — Implement durable Phase 1 and Phase 2, recovery with highest-ballot adoption, and bounded pipelining in a shared core. Verify both quorum policies in deterministic simulation.
 - [x] M5-003 — Implement versioned WAL and snapshot recovery, peer transport, and local forwarding through the stable leader. Verify real-process restart and catch-up.
-- [ ] M5-004 — Run each variant as a separate benchmark entry with protocol-native catch-up evidence. Run focused regression and correctness checks. Retain all benchmark-admission gates for M7.
+- [x] M5-004 — Run each variant as a separate benchmark entry with protocol-native catch-up evidence. Run focused regression and correctness checks. Retain all benchmark-admission gates for M7.
+
+The expanded Paxos simulation passed 240 seeds across 3, 5 and 7 replicas, alternating quorum
+policies, in addition to the targeted durability, stale-message and quorum-boundary tests.
+Both variants passed real-JVM forwarding, crash recovery and snapshot replay.
+
+The initial Compose attempt stopped before workload when a nonpreferred replica won Phase 1.
+After the controlled-start fix, both debug-network smokes verified replica 0 as the initial
+leader, crashed and restarted it, recorded native catch-up, and passed Porcupine. Multi-Paxos
+used three replicas and quorums 2/2. It completed 129 of 215 measurement arrivals in a
+47.5-second run. Flexible Multi-Paxos used four replicas and quorums 3/2. It completed
+118 of 197 arrivals in a 48.8-second run. Both runs had further leader changes after restart.
+Retain the failed and completed attempts under the benchmark host's ignored `results/m5`
+directory. This evidence covers functional smoke validation. Measured WAN validation, timer
+calibration and the full admission gates remain open for M7.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

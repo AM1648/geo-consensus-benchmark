@@ -27,6 +27,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Project review — linearizability | Require pinned Go Porcupine as the sole search engine. Retain the Python history adapter and immutable evidence. Preserve previous verdicts and store each offline recheck with engine version, limits and history hash. |
 
 | Five-entry benchmark scope | The owner approved retaining Raft, Raft + GeoLM, Multi-Paxos, Flexible Multi-Paxos and WPaxos and retiring EPaxos* and SwiftPaxos C2. The smaller matrix focuses implementation and validation on geographic leader placement, quorum design and adaptive ownership. This decision supersedes the earlier selections of those two entries and their protocol-specific policies. Preserve M1–M4 evidence, the remaining experiment parameters and correctness gates. M5 covers the Multi-Paxos variants, M6 WPaxos, M7 full validation and M8 experiments and analysis. |
+| M5 Paxos controlled startup | Nonpreferred replicas participate in Phase 1 and Phase 2 during setup and wait for workload release to initiate campaigns. This preserves the requested starting placement during JVM startup while keeping the ordinary election and quorum rules. Validate timer and restart behavior on measured WAN topologies in M7. |
 
 ## Explicitly unresolved / engineering defaults
 

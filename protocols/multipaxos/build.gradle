@@ -31,3 +31,9 @@ protobuf {
 tasks.named('test') {
     systemProperty 'paxos.simulationSeeds', providers.gradleProperty('paxosSimulationSeeds').getOrElse('24')
 }
+
+spotless {
+    java {
+        target 'src/**/*.java'
+    }
+}
