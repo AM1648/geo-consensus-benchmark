@@ -2,6 +2,7 @@
   "minimumRate": 1,
   "maximumRate": 10000,
   "maxOpenTrials": 20,
+  "maxInfrastructureAttempts": 3,
   "growthFactor": 1.1,
   "maxBacklogGrowthPerSecond": 0.05
 }

@@ -88,11 +88,15 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
     base = plan_type(config_path)
     policy = json.loads(policy_path.read_text())
     required = {"minimumRate", "maximumRate", "maxOpenTrials", "growthFactor", "maxBacklogGrowthPerSecond"}
-    if (set(policy) != required or not 1 <= policy["minimumRate"] <= policy["maximumRate"]
+    maximum_attempts = policy.get("maxInfrastructureAttempts", 1)
+    if (set(policy) - {"maxInfrastructureAttempts"} != required
+            or type(maximum_attempts) is not int or maximum_attempts < 1
+            or not 1 <= policy["minimumRate"] <= policy["maximumRate"]
             or type(policy["maxOpenTrials"]) is not int or policy["maxOpenTrials"] < 1
             or not math.isfinite(policy["growthFactor"]) or policy["growthFactor"] <= 1
             or not math.isfinite(policy["maxBacklogGrowthPerSecond"]) or policy["maxBacklogGrowthPerSecond"] < 0):
-        raise ValueError(f"Supply a valid pilot policy with {sorted(required)}")
+        raise ValueError(f"Supply a valid pilot policy with {sorted(required)} and an optional positive "
+                         "maxInfrastructureAttempts")
     if base.kind != "none" or base.smoke:
         raise ValueError("Calibration requires a qualified production topology without an injected fault")
     if base.config["clientLimits"]["outstanding"] < CONCURRENCY[-1]:
@@ -101,7 +105,7 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
     root.mkdir(parents=True, exist_ok=True)
     artifact = root / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     artifact.mkdir()
-    json_write(artifact / "policy.json", policy)
+    json_write(artifact / "policy.json", dict(policy, maxInfrastructureAttempts=maximum_attempts))
     rows = []
 
     def step(stage, concurrency=None, rate=None):
@@ -114,7 +118,7 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
         path = artifact / f"step-{len(rows):02d}.json"
         json_write(path, config)
         plan = plan_type(path)
-        attempt = run(plan, results)
+        attempt = run(plan, results, maximum_attempts)
         summary = json.loads((attempt / "summary.json").read_text())
         stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
         entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,

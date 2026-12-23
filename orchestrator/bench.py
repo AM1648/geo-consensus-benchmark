@@ -128,7 +128,7 @@ class Plan:
 
     def effective(self, image):
         return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
-                "shapingProfile": "netem-delay-jitter-loss-v1", "preflightProfile": "peer-rtt-confirmation-v1",
+                "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "peer-rtt-confirmation-v1",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": self.preferred}
 
@@ -440,6 +440,10 @@ def quarantine_path(results, effective):
     return results / "raft-quarantine" / (effective["image"]["id"].removeprefix("sha256:") + ".json")
 
 
+class InfrastructureFailure(RuntimeError):
+    """A benchmark attempt recorded an infrastructure failure."""
+
+
 def run(plan, results):
     run_id, effective = identify(plan)
     with host_lock():
@@ -548,9 +552,22 @@ def run(plan, results):
                     failure = (failure or "") + "\nCleanup failed: " + cleanup.stderr
             status = "PROTOCOL_FAILED" if correctness == "FAIL" else "INFRA_FAILED" if failure else "COMPLETED"
             json_write(directory / "status.json", {"status": status, "error": failure, "correctness": correctness})
-        if failure or correctness == "FAIL":
-            raise RuntimeError(f"{directory}: {failure or 'Raft failed linearizability checking'}")
+        if correctness == "FAIL":
+            raise RuntimeError(f"{directory}: Raft failed linearizability checking")
+        if failure:
+            raise InfrastructureFailure(f"{directory}: {failure}")
         return directory
+
+
+def run_with_attempt_budget(plan, results, maximum):
+    if maximum < 1:
+        raise RuntimeError("Infrastructure attempt budget exhausted")
+    for remaining in range(maximum - 1, -1, -1):
+        try:
+            return run(plan, results)
+        except InfrastructureFailure:
+            if not remaining:
+                raise
 
 
 def run_suite(path, results, resume=False):
@@ -574,16 +591,7 @@ def run_suite(path, results, resume=False):
         if resume and any(json.loads(p.read_text())["status"] == "COMPLETED" for p in attempts):
             continue
         consumed = sum(json.loads(p.read_text())["status"] in ("INFRA_FAILED", "RUNNING") for p in attempts) if resume else 0
-        for _ in range(consumed, maximum):
-            try:
-                print(run(run_plan, results))
-                break
-            except RuntimeError:
-                last = sorted(base.glob("attempt-*/status.json"))
-                if not last or json.loads(last[-1].read_text())["status"] != "INFRA_FAILED":
-                    raise
-        else:
-            raise RuntimeError(f"Infrastructure attempt budget exhausted for {run_id}")
+        print(run_with_attempt_budget(run_plan, results, maximum - consumed))
 
 
 def main():
@@ -634,7 +642,7 @@ def main():
         run_suite(args.config, args.results, args.action == "resume")
     elif args.action == "calibrate":
         from orchestrator.calibration import calibrate
-        print(calibrate(args.config, args.policy, args.results, run, Plan, json_write))
+        print(calibrate(args.config, args.policy, args.results, run_with_attempt_budget, Plan, json_write))
     elif args.action == "validate":
         plan = Plan(args.config)
         print(json.dumps(plan.effective(plan.image), indent=2))

@@ -83,7 +83,8 @@ class Matrix:
             loss = link.loss_percent
             seed_value = 1 + zlib.crc32(f"{seed}:{source['id']}:{target['id']}".encode())
             lines.extend([
-                f"tc class add dev eth0 parent 1: classid 1:{index} htb rate {ceiling_mbit}mbit ceil {ceiling_mbit}mbit",
+                (f"tc class add dev eth0 parent 1: classid 1:{index} htb rate {ceiling_mbit}mbit "
+                 f"ceil {ceiling_mbit}mbit burst 1mb cburst 1mb"),
                 'seed_args=""',
                 f'if [ "$supports_seed" = 1 ] && [ "{loss:.9f}" != "0.000000000" ]; then seed_args="seed {seed_value}"; fi',
                 (f"tc qdisc add dev eth0 parent 1:{index} handle {index}: netem limit {queue_packets} "

@@ -21,7 +21,7 @@ class NetworkTests(unittest.TestCase):
             directory = Path(tmp)
             render(plan, directory)
             compose = json.loads((directory / "compose.json").read_text())
-            self.assertEqual(plan.effective(plan.image)["shapingProfile"], "netem-delay-jitter-loss-v1")
+            self.assertEqual(plan.effective(plan.image)["shapingProfile"], "netem-delay-jitter-loss-v2")
             services = compose["services"]
             self.assertEqual(len(services), 6)
             for service, cfg in services.items():
@@ -37,7 +37,7 @@ class NetworkTests(unittest.TestCase):
                         self.assertIn("distribution normal loss random", line)
                         self.assertTrue({"rate", "reorder", "gap"}.isdisjoint(line.split()))
                     ceiling = plan.config["ceilingMbit"]
-                    self.assertEqual(script.count(f"htb rate {ceiling}mbit ceil {ceiling}mbit"), 2)
+                    self.assertEqual(script.count(f"htb rate {ceiling}mbit ceil {ceiling}mbit burst 1mb cburst 1mb"), 2)
                     self.assertNotIn("pfifo", script)
                     self.assertTrue(all(addr not in script for addr in plan.client_ips.values()))
                 else:

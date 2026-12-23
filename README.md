@@ -100,6 +100,7 @@ python3 -m orchestrator.bench calibrate configurations/experiments/raft-t1-pilot
 Calibration runs fresh state at each concurrency and offered rate. It keeps the
 closed-loop sweep and confirmation separate from the open-loop validation, and
 records the highest passing offered rate and the observed failing bound.
+The pilot policy allows up to three infrastructure attempts per calibration step.
 For Parquet export, install `orchestrator/requirements-report.txt` in a Python
 environment and pass `--parquet` to `report`.
 

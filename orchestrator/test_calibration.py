@@ -1,9 +1,24 @@
 import unittest
+from unittest.mock import patch
 
+from orchestrator.bench import InfrastructureFailure, run_with_attempt_budget
 from orchestrator.calibration import CONCURRENCY, criteria, sweep, validate_rates
 
 
 class CalibrationTests(unittest.TestCase):
+    def test_only_recorded_infrastructure_failures_consume_the_retry_budget(self):
+        with patch("orchestrator.bench.run", side_effect=[InfrastructureFailure("RTT miss"), "attempt-002"]) as run:
+            self.assertEqual(run_with_attempt_budget(None, None, 2), "attempt-002")
+            self.assertEqual(run.call_count, 2)
+        with patch("orchestrator.bench.run", side_effect=InfrastructureFailure("RTT miss")) as run:
+            with self.assertRaises(InfrastructureFailure):
+                run_with_attempt_budget(None, None, 2)
+            self.assertEqual(run.call_count, 2)
+        with patch("orchestrator.bench.run", side_effect=RuntimeError("Raft failed linearizability")) as run:
+            with self.assertRaises(RuntimeError):
+                run_with_attempt_budget(None, None, 2)
+            self.assertEqual(run.call_count, 1)
+
     def test_sweep_requires_two_consecutive_small_improvements(self):
         measurements = iter([100, 125, 128, 129])
         limit, plateau, samples = sweep(lambda c: next(measurements))
