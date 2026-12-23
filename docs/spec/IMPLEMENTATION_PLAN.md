@@ -46,7 +46,9 @@ M2 accepted. The fixed-membership node runs over the file WAL and gRPC with loca
 
 M3 covers follower-to-leader client forwarding and the runnable container benchmark, including WAN shaping, the workload client, fault injection and checker validation. Benchmark admission still requires the mandatory linearizability checks, at least 1,000 randomized seeds per fundamental protocol and production-topology coverage under [TEST-002](TESTING_SPEC.md).
 
-## Current work — M3 / Raft benchmark vertical slice
+## M3 — Raft benchmark vertical slice
+
+M3 accepted on the qualified bare-metal pilot host.
 
 - [x] M3-001 — Forward GET and PUT from the receiving Raft replica to the current leader. Preserve request identity and return the leader's committed, applied result. Verify one-hop routing, retry through a follower after failover, and separate peer traffic accounting.
 - [x] M3-002 — Run the regional Java open-loop workload client with seeded arrivals, key locality and distributions, bounded requests, and deadline-aware retries. Record operation, attempt and traffic evidence. Validate the packaged client against Raft across a process crash and restart.
@@ -55,13 +57,13 @@ M3 covers follower-to-leader client forwarding and the runnable container benchm
 - [x] M3-005 — Validate the bounded Go Porcupine adapter on valid and invalid histories, including overlaps, indeterminate writes, retries, late results and offline rechecks. Retain the compressed history and per-run verdicts.
 - [x] M3-006 — Run the measured-WAN Compose smoke baseline, node crash, regional crash, regional partition and current-leader crash. The original smoke histories passed the former Python checker. The shortened windows can right-censor catch-up.
 - [x] M3-007 — Implement and test closed-loop capacity sweep, open-loop rate validation, and Parquet export. The production calibration runs depend on M3-008.
-- [ ] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. A 16-logical-CPU bare-metal host passed static checks with a local candidate resource profile. The checked-in T1 profile requests 21.25 CPUs before host reserve.
+- [x] M3-008 — Qualify the physical benchmark host and validate its measured network and resource envelope. The 16-logical-CPU bare-metal host passed with fixed pilot limits of 0.42 CPUs per replica and 0.34 per client. T1 uses 12.20 CPUs before host reserve at these limits. The original T1 allocation required 21.25 CPUs.
 
 Porcupine v1.3.1 passed all five fresh smoke histories under the revised profile using a
 local UID mapping for rootless Compose. Offline rechecks reproduced the verdicts without
 overwriting the captured evidence. The earlier Python-checked histories were unavailable for rechecking.
 
-M3 remains open at M3-008. The Raft smoke suite uses three replicas and shortened fault windows.
+The Raft smoke suite uses three replicas and shortened fault windows.
 Historical ICMP audits observed 859 out-of-order replies in 9,600 probes with the original
 FIFO qdisc setup and zero with the subsequent NetEm rate-scheduled setup, which passed the
 smoke RTT, jitter and loss checks on all six paths. These observations belong to those
@@ -83,6 +85,12 @@ image also passed all five three-replica smoke histories. At 50 offered operatio
 stress rerun recorded zero HTB overlimit events across 21 replicas, down from 1,527 with the
 default buckets at the same offered rate and leader. Host CPU idle remained at least 73% across
 five-second samples and there was no swapping during measurement. The v2 network audit passed
-all 56 paths with 3,200 probes per path. Production capacity calibration remains open.
+all 56 paths with 3,200 probes per path.
+
+The T1 capacity pilot validated 22 offered operations/s. All 1,365 measured operations
+succeeded, with no client capacity rejections and 0.263 ms scheduler p99 delay. The 25
+operations/s trial failed the open-loop criteria. The passing and failing trials had stable
+leaders in US East and Western Europe respectively, so this bracket describes the observed
+pilot. Controlled leader placement remains part of primary benchmark validation.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
