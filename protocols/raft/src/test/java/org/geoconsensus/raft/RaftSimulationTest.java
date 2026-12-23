@@ -35,6 +35,8 @@ import org.geoconsensus.storage.SimulatedDisk;
 import org.geoconsensus.transport.SimulatedNetwork;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class RaftSimulationTest {
   private static final String KEY = BenchmarkData.key(0);
@@ -282,9 +284,11 @@ class RaftSimulationTest {
     assertThat(cluster.hashes()).hasSize(1);
   }
 
-  @Test
-  void followerDoesNotAcknowledgeAQueuedPrefixAfterItsSyncFails() {
+  @ParameterizedTest
+  @ValueSource(ints = {4, 8, 16, 32, 64})
+  void followerDoesNotAcknowledgeAQueuedPrefixAfterItsSyncFails(int window) {
     var cluster = new Cluster(3);
+    cluster.window = window;
     cluster.start(2);
     cluster.listen(1);
     var first = new Append(1, 1, 0, 0, new Entry(1, put(1)), 0);
@@ -393,9 +397,11 @@ class RaftSimulationTest {
     assertThat(cluster.machine(1).appliedRequestCount()).isOne();
   }
 
-  @Test
-  void failedSyncCannotAcknowledgeAProposal() {
+  @ParameterizedTest
+  @ValueSource(ints = {4, 8, 16, 32, 64})
+  void failedSyncCannotAcknowledgeAProposal(int window) {
     var cluster = new Cluster(3);
+    cluster.window = window;
     cluster.startAll();
     cluster.runTo(170);
     cluster.network.setLinkBlocked(id(1), id(3), true);
@@ -501,9 +507,10 @@ class RaftSimulationTest {
     }
   }
 
-  @Test
-  void catchesUpAcrossSeededLossDuplicateAndReorderedDelivery() {
-    for (int seed = 0; seed < SEEDS; seed++) {
+  @ParameterizedTest
+  @ValueSource(ints = {4, 8, 16, 32, 64})
+  void catchesUpAcrossSeededLossDuplicateAndReorderedDelivery(int window) {
+    for (int seed = 0; seed < (window == 4 ? SEEDS : Math.min(SEEDS, 8)); seed++) {
       var random = new SplittableRandom(seed);
       var lossy = new AtomicBoolean(true);
       int size = 3 + 2 * (seed % 3);
@@ -522,23 +529,54 @@ class RaftSimulationTest {
                   default -> List.of(1L);
                 };
               });
+      cluster.window = window;
       cluster.startAll();
       cluster.runTo(200);
       var results =
-          IntStream.rangeClosed(1, 4).mapToObj(index -> cluster.propose(1, put(index))).toList();
+          IntStream.rangeClosed(1, window == 4 ? 4 : 12)
+              .mapToObj(index -> cluster.propose(1, put(index)))
+              .toList();
       cluster.runTo(330);
       lossy.set(false);
       cluster.runTo(700);
-      assertThat(results)
-          .as("seed %s, %s members, last packets %s", seed, size, cluster.tail())
-          .allSatisfy(result -> assertThat(result).isCompletedWithValue(KvResult.Put.OK));
+      if (window == 4) {
+        assertThat(results)
+            .as("seed %s, %s members, last packets %s", seed, size, cluster.tail())
+            .allSatisfy(result -> assertThat(result).isCompletedWithValue(KvResult.Put.OK));
+      } else {
+        for (var result : results) {
+          assertThat(result).isDone();
+          if (result.isCompletedExceptionally()) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(result::join)
+                .hasCauseInstanceOf(RaftNode.LeadershipException.class);
+          } else {
+            assertThat(result).isCompletedWithValue(KvResult.Put.OK);
+          }
+        }
+        // An election during the burst may leave a proposal's outcome unknown. Retry the
+        // same logical IDs after delivery stabilizes, then check convergence and deduplication.
+        int leader = cluster.lastSendingLeader();
+        var retries =
+            IntStream.rangeClosed(1, 12)
+                .mapToObj(index -> cluster.propose(leader, put(index)))
+                .toList();
+        cluster.until(() -> retries.stream().allMatch(CompletableFuture::isDone), 1400);
+        assertThat(retries)
+            .allSatisfy(result -> assertThat(result).isCompletedWithValue(KvResult.Put.OK));
+        cluster.runTo(1550);
+        for (NodeId member : cluster.members) {
+          assertThat(cluster.machine(member.value()).appliedRequestCount()).isEqualTo(12);
+        }
+        cluster.assertElectionSafetyAndLogMatching();
+      }
       assertThat(cluster.hashes()).as("seed %s, %s members", seed, size).hasSize(1);
     }
   }
 
-  @Test
-  void preservesCommittedPrefixAcrossSeededPartitionsAndCrashes() {
-    for (int seed = 0; seed < SEEDS; seed++) {
+  @ParameterizedTest
+  @ValueSource(ints = {4, 8, 16, 32, 64})
+  void preservesCommittedPrefixAcrossSeededPartitionsAndCrashes(int window) {
+    for (int seed = 0; seed < (window == 4 ? SEEDS : Math.min(SEEDS, 8)); seed++) {
       var random = new SplittableRandom(seed);
       var lossy = new AtomicBoolean();
       var cluster =
@@ -555,6 +593,7 @@ class RaftSimulationTest {
                   default -> List.of(random.nextLong(1, 7));
                 };
               });
+      cluster.window = window;
       cluster.startAll();
       cluster.runTo(180);
       var first = cluster.propose(1, put(1));
@@ -632,6 +671,7 @@ class RaftSimulationTest {
     private final List<Packet> sent = new ArrayList<>();
     private final SimulatedNetwork<RaftMessage> network;
     private final long seed;
+    private int window = 4;
 
     Cluster(int size) {
       this(size, 0, (source, destination, message) -> List.of(1L));
@@ -697,7 +737,8 @@ class RaftSimulationTest {
               replica.endpoint,
               restored,
               64,
-              time);
+              time,
+              window);
       replica.node.start();
     }
 

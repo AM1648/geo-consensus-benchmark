@@ -38,7 +38,8 @@ in group mode and each record in strict mode. Raft installs and exposes the pref
 whole fence succeeds. A crash may leave a durable prefix with no dependent reply. A failed fence
 fails closed. Replication continues to send one entry per RPC.
 
-The window defaults to 4 and is configurable from 1 to 64. Raft send lanes and completion
+The node fallback window is 4 for configurations without an explicit setting. The T1 development
+preset uses 16. The window is configurable from 1 to 64. Raft send lanes and completion
 capacity scale with the window. Node configuration checks that intake and reserved peer calls
 can accommodate the configured window. Controlled pilots delay only the initial election timeout
 on fresh nonpreferred replicas and verify the resulting leader before workload. The vote,
