@@ -85,6 +85,33 @@ PAX-001 [F] R2 fixed-membership stable leader; unique ordered ballots (counter,n
 
 PAX-002 [F] Majority Multi-Paxos Q1=Q2=M. Flexible Multi-Paxos Q2=8, Q1=N−7: for 21 nodes 14/8; 25 nodes 18/8. Any Phase 1 quorum intersects any Phase 2 quorum since Q1+Q2=N+1. Phase 1 tolerates up to seven unavailable replicas by count; stable Phase 2 up to N−8 if the valid leader is reachable. These are quorum availability bounds, not end-to-end availability guarantees. No same-ballot conflicting proposals even when Phase 2 quorums are disjoint. For small simulation configurations use explicitly validated Q1+Q2>N, not the production Q2=8.
 
+### Multi-Paxos transition and durability audit (M5-001)
+
+Sources retrieved 2026-12-23. [R2, ACM Computing Surveys 47(3), Article 42](https://paxos.systems/static/PaxosMMCAltinbukenVanRenesse.pdf),
+SHA-256 `d71574471b98a642c96ac4601e2d6092e2795f9c4b15b3706d4893d8277eb140`,
+§§2, 3.2–3.5 and 4.1, Figures 1 and 4–7.
+[R3, OPODIS 2016, Article 25](https://drops.dagstuhl.de/storage/00lipics/lipics-vol070-opodis2016/LIPIcs.OPODIS.2016.25/LIPIcs.OPODIS.2016.25.pdf),
+SHA-256 `546c308aaf585e30a22e7998207e52659a0c01a5f1cd16f47d113d7a1c43eacc`,
+§§2–4.2 and 5, especially Figure 2b. R3 refines the quorum-intersection requirement of R2.
+This project uses the cross-phase intersection construction and preserves the R2 ballot-equality
+guard at acceptors. One ballot owner assigns one value per slot even when Phase 2 quorums may
+be disjoint. R2 §4.1 permits retaining only the highest accepted value per slot in memory.
+
+| Input / source | Guard, transition and durable evidence | Regression |
+|---|---|---|
+| Startup and campaign, R2 §§3.2–3.5 | Recover promise, accepted values and learned decisions before serving. Choose a ballot strictly above both the recovered promise and any observed higher ballot. Persist the local promise before sending Phase 1, so a restart never reuses a campaign ballot. Timers and leader hints confer no voting authority. | Promise crash and higher-ballot tests |
+| Prepare and Phase 1 pages, R2 Fig. 4 and scout in §3.3 | Only the ballot owner requests a promise. Persist a strictly higher promise before replying. For an equal ballot, return one accepted value after the supplied slot cursor, or an end marker. Count one acceptor only after its ordered stream reaches the end. Lower ballots receive the durable current promise. While a candidate gathers pages, lower-ballot accepts are fenced at the promising acceptor and the candidate issues no accepts for its own ballot. Ignore stale ballots and cursor mismatches. | Incomplete Phase 1, replay and reordered reply tests |
+| Complete Phase 1, R2 Fig. 7; R3 §4.2 | Count distinct members toward Q1. Adopt the highest accepted ballot per undecided slot and use no-ops only for gaps with no accepted value in the collected evidence. Omit the locally durable contiguous decided prefix from requests. Hold a bounded window of immutable Phase 2 proposals, with increasing slots for new commands. | Highest accepted value, gap and quorum-boundary tests |
+| Accept and Accepted, R2 Figs. 4 and 6; R3 Fig. 2b | Accept only from the ballot owner at the durable promised ballot. Persist ballot, slot and value before acknowledging, or acknowledge an identical durable duplicate. Reject conflicts with accepted values at the same ballot or learned decisions at any ballot. Count replies only for the active proposal and distinct members. Q2 supplies the decision evidence. | Failed accept sync, duplicate reply and disjoint quorum tests |
+| Decision, resend and application, R2 Figs. 1 and 6 | Retain the deciding ballot and Q2 member evidence with the slot/value. Persist the decision before advertising or answering a missing-slot request. Apply only the next decided slot through the shared KV and deduplication state machine. Return the result after application. Retry Phase 1, Phase 2 and missing decisions under the active ballot or with a fresh campaign after timeout. | Chosen-but-unannounced recovery, ordered execution and dedup tests |
+| Preemption and async completion, R2 §§3.3–3.5 | Higher ballots deactivate the proposer. Previously assigned client requests can have unknown outcomes. Complete each disk fence before processing later consensus inputs. Fail closed on WAL errors. Transport receipts only free send capacity. | Concurrent campaigns, stale completion and crash tests |
+| Local snapshot and replay, R2 Fig. 1 and §4 | Capture the executed contiguous slot, the exact WAL sequence and the KV/dedup state at that cut. Retain the acceptor WAL. Verify the snapshot prefix against the WAL at its sequence and recover later promises, acceptances and decisions. Learn missing decisions by requesting their native per-slot evidence. | Snapshot/replay and real-process restart tests |
+
+Page and missing-decision requests carry slot positions and transfer one value at a time.
+Ballots, acceptances and decisions are durable. Phase 1 page cursors, Phase 2 acknowledgment
+sets, timers and client waiters last only for the process incarnation. The leader uses the
+shared topology timer policy for heartbeat and randomized campaign timing.
+
 ## WPaxos
 
 WP-001 [F] Each key has a separate Paxos instance stream and ownership ballot, not a separate JVM. All replicas store KV data and learn decisions. No static shard placement or workload locality hints. Use R6 §III–IV and §V-A, fixed membership. An owner can pipeline operations under its ballot; acquisition by a new leader requires valid Phase 1, adoption of previously accepted values, and gap recovery before ordered execution. An ownership hint is not authority to write.

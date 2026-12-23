@@ -1,3 +1,10 @@
 plugins {
     id 'java-library'
 }
+
+dependencies {
+    api project(':core:storage')
+    api project(':core:state-machine')
+    api project(':core:transport')
+    testImplementation libs.assertj.core
+}
