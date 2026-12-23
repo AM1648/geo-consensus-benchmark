@@ -1,6 +1,6 @@
 # Decision record
 
-All architectural selections through Round 13 and the subsequent lightweight development workflow were accepted in conversation. The latest explicit decisions override earlier recommendations.
+All architectural selections through Round 13 and the subsequent lightweight development workflow were accepted in conversation. The latest explicit decisions override earlier rounds.
 
 | Round | Accepted decisions |
 |---|---|
@@ -22,18 +22,18 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Project review — WAN | Allow delay/jitter-induced NetEm reordering. Remove the FIFO and NetEm rate-scheduling requirements. Record observed reordering without an acceptance threshold or an inference about real-world rates. Keep nonbinding HTB ceilings and preserve results with their original shaping configuration. |
 | M3 physical-host pilot — RTT preflight | The owner approved one 320-probe confirmation before load for paths that met the original reply requirement and missed the RTT tolerance. Retain both samples and apply the same RTT tolerance and 70% reply floor. Replaying the longer audit at its 12 ms cadence found 513 misses in 4,800 windows of 20 probes and zero in 300 windows of 320 probes on T1 region pairs. Live pilot validation is required. |
 | Post-M3 network review | Qualify all peer paths initially and after material changes. Reuse valid audit evidence and verify every replica's qdisc, classes and filters per run. Use deterministic representative probes with full replica coverage, and escalate failed preflight to all-pair diagnostics. Retain the RTT, reply and confirmation thresholds. |
-| Post-M3 T1 development preset | Use replication window 16 and the pilot's resource and queue caps for development. The controlled 4/8/16/32/64 pilot is a closed-loop comparison on one leader placement. Freeze the primary window in M9. |
-| M4 GeoLM pilot policy | Use shared Raft timers for reachability freshness, abort and cooldown. During benchmark setup verify the requested initial leader before releasing GeoLM's native optimization at the workload start barrier. Freeze the transfer policy in M9. |
+| Post-M3 T1 development preset | Use replication window 16 and the pilot's resource and queue caps for development. The controlled 4/8/16/32/64 pilot is a closed-loop comparison on one leader placement. Freeze the primary window in M7. |
+| M4 GeoLM pilot policy | Use shared Raft timers for reachability freshness, abort and cooldown. During benchmark setup verify the requested initial leader before releasing GeoLM's native optimization at the workload start barrier. Freeze the transfer policy in M7. |
 | Project review — linearizability | Require pinned Go Porcupine as the sole search engine. Retain the Python history adapter and immutable evidence. Preserve previous verdicts and store each offline recheck with engine version, limits and history hash. |
+
+| Five-entry benchmark scope | The owner approved retaining Raft, Raft + GeoLM, Multi-Paxos, Flexible Multi-Paxos and WPaxos and retiring EPaxos* and SwiftPaxos C2. The smaller matrix focuses implementation and validation on geographic leader placement, quorum design and adaptive ownership. This decision supersedes the earlier selections of those two entries and their protocol-specific policies. Preserve M1–M4 evidence, the remaining experiment parameters and correctness gates. M5 covers the Multi-Paxos variants, M6 WPaxos, M7 full validation and M8 experiments and analysis. |
 
 ## Explicitly unresolved / engineering defaults
 
 | Item | Status and resolution |
 |---|---|
-| Network data | Seven IPv4 Atlas anchors and T1–T4 assignment recorded for the 2026-11-08 through 2026-12-08 UTC window. The versioned manifest records both directions, sample counts, source URLs and raw hashes. The M3 NetEm pilot audit passed on the physical host. The primary network profile remains subject to M9 validation. |
-| Physical host | M3 qualified a bare-metal Linux host with 16 logical CPUs, 31 GiB RAM and an ext4 SSD using 0.42 CPUs and 448 MiB per replica and 0.34 CPUs and 320 MiB per client. These settings are recorded in the T1 pilot configuration. The resource profile for primary experiments remains subject to M9 validation. |
-| EPaxos* | Optimized non-thrifty form and concrete f/e proposed; verify complete recovery transition map and crash-recovery adaptations. |
-| SwiftPaxos | C2 verified; nearest-peer quorum and proxy execution completion are explicit project policies; audit against all recovery branches. |
+| Network data | Seven IPv4 Atlas anchors and T1–T4 assignment recorded for the 2026-11-08 through 2026-12-08 UTC window. The versioned manifest records both directions, sample counts, source URLs and raw hashes. The M3 NetEm pilot audit passed on the physical host. The primary network profile remains subject to M7 validation. |
+| Physical host | M3 qualified a bare-metal Linux host with 16 logical CPUs, 31 GiB RAM and an ext4 SSD using 0.42 CPUs and 448 MiB per replica and 0.34 CPUs and 320 MiB per client. These settings are recorded in the T1 pilot configuration. The resource profile for primary experiments remains subject to M7 validation. |
 | WPaxos | Variable-zone local-majority quorum proof derived; validate source compatibility and implementation. Adaptive window/threshold/cooldown and balanced ownership genesis procedure require freeze. |
 | Snapshots/persistence | Shared WAL v1 and snapshot v1 are recorded in STORE-002 and STORE-003. Each protocol still requires a transition, safe-cut, and serialization audit before implementation. Primary experiments retain the WAL. |
 | Retry/dedup | Same-ID conflict handling is conservative safety refinement; test interaction with generalized consensus and replay. |
@@ -44,4 +44,4 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Experiment counts | Pre-dedup counts verified arithmetically; exact dedup only after rates and effective configs freeze. |
 | Network verification | Validate NetEm RTT, jitter and loss with statistically sufficient samples and confirm HTB ceilings are nonbinding. Record reordering as an observation; per-run short probe not loss certification. |
 
-These open items are disclosed rather than filled with invented measurements or protocol rules. Engineering defaults in supporting specs (e.g. C2 nearest-peer selection, WAL format, conservative same-ID dependency, WPaxos adaptive hysteresis, RTT fallback, clock mapping) are proposed concrete refinements of approved policies, not independently user-approved parameter values. Resolve or record before their affected implementation/experiment gates. No protocol code or experimental data is delivered by this package.
+These open items are disclosed rather than filled with invented measurements or protocol rules. Engineering defaults in supporting specs (e.g. WAL format, same-ID ordering, WPaxos adaptive hysteresis, RTT fallback and clock mapping) are proposed concrete refinements of approved policies, not independently user-approved parameter values. Resolve or record before their affected implementation/experiment gates. No protocol code or experimental data is delivered by this package.

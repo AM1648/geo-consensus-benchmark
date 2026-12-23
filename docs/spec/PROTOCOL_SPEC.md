@@ -4,7 +4,7 @@
 
 PROT-001 [F] All replicas are voters unless the protocol defines a particular quorum role. Quorum votes counted once per distinct eligible node and correct term/ballot/instance. Local vote counts only after required durable transition. A transport receipt is not a consensus acknowledgment. Reject stale or inconsistent votes; revalidate asynchronous completions. No assumption of message arrival order or perfect delivery. Eventual progress assumes eventual synchrony, reachable required quorums, fair retransmission and adequate resources.
 
-PROT-002 [F] Unique logical request ID separate from protocol instance IDs. Retried requests may enter more than one instance, but execute once; original result returned. The application conflict predicate is same key and at least one PUT. Duplicate IDs must be recognized as the same logical operation; conservatively order distinct instances of the same ID when necessary to preserve cached GET results and deduplication semantics. Validate this interaction under all generalized protocols; do not assume GET duplicates commute merely because both are reads. Different keys are independent; mismatched payload for same ID is invalid. Noop does not modify user data. Protocol-specific dependency, cycle and recovery rules supersede any generic graph executor.
+PROT-002 [F] Unique logical request ID separate from protocol instance IDs. Retried requests may enter more than one instance, but execute once; original result returned. The application conflict predicate is same key and at least one PUT. Duplicate IDs must be recognized as the same logical operation; conservatively order distinct instances of the same ID when necessary to preserve cached GET results and deduplication semantics. Validate this interaction under all generalized protocols; do not assume GET duplicates commute merely because both are reads. Different keys are independent; mismatched payload for same ID is invalid. Noop does not modify user data.
 
 ## Raft / Raft+GeoLM-style
 
@@ -76,7 +76,7 @@ leases nor the membership-change RequestVote suppression rule.
 The development policy uses the shared Raft timers. Recheck at heartbeat intervals, allow
 one minimum election timeout for a transfer and for AppendEntries freshness, and wait a maximum
 election timeout after election or abort before attempting another transfer. Freeze these choices
-after pilot validation in M9. The timeout bounds the admission pause under normal event-loop
+after pilot validation in M7. The timeout bounds the admission pause under normal event-loop
 and storage progress. It does not impose a new guarantee during a stalled durability fence.
 
 ## Multi-Paxos / Flexible Multi-Paxos
@@ -84,18 +84,6 @@ and storage progress. It does not impose a new guarantee during a stalled durabi
 PAX-001 [F] R2 fixed-membership stable leader; unique ordered ballots (counter,node ID), durable promise before Phase 1 response, durable accepted ballot/value per slot before Phase 2 acknowledgment. Phase 1 retrieves accepted values; adopt highest accepted ballot per slot, fill required gaps with safe noops. Stable leader pipelines Phase 2; learn decisions, execute only contiguous decided slot prefix, recover/repair holes. Persist ballot generation and adopted metadata as required; never overwrite a decided value. Snapshot safe executed prefix, retained acceptor history and dedup state. Failure detector proposes higher ballots, not authority to bypass Phase 1.
 
 PAX-002 [F] Majority Multi-Paxos Q1=Q2=M. Flexible Multi-Paxos Q2=8, Q1=N−7: for 21 nodes 14/8; 25 nodes 18/8. Any Phase 1 quorum intersects any Phase 2 quorum since Q1+Q2=N+1. Phase 1 tolerates up to seven unavailable replicas by count; stable Phase 2 up to N−8 if the valid leader is reachable. These are quorum availability bounds, not end-to-end availability guarantees. No same-ballot conflicting proposals even when Phase 2 quorums are disjoint. For small simulation configurations use explicitly validated Q1+Q2>N, not the production Q2=8.
-
-## EPaxos*
-
-EPA-001 [F/G] Use R4. Proposed concrete selection: optimized non-thrifty §4 with f=(N−1)/2 and e=ceil((f+1)/2). Slow/recovery quorum N−f, fast quorum N−e. N=21: f=10,e=6, fast=15, slow=11. N=25: f=12,e=7, fast=18, slow=13. Both satisfy N>=max(2e+f−1,2f+1). For smaller test clusters derive the same valid parameters. Freeze optimized vs baseline at the protocol audit, do not mix recovery from different variants.
-
-EPA-002 [F] Implement command-specific coordination, preaccept/dependency negotiation, fast and slow paths, final decision dissemination, execution of dependencies using R4's exact execution algorithm and recovery validation including Nop outcomes, coordinator nomination and liveness mechanisms. Persist original payload and dependency proposals, current and accepted ballots, phase, chosen command/dependencies, execution/checkpoint information and unique ID allocation as required by the crash-recovery audit. Retain unresolved instances and dependencies; missing payload or instance is recovered, not considered executed. Distinguish application retry ID from instance ID. Do not use the original EPaxos recovery or generic majority repair as a replacement. Verify timing rules for fast-path waiting/fallback against R4.
-
-## SwiftPaxos C2
-
-SWIFT-001 [F] R5 §§3–5: one leader per ballot. Unique fixed fast quorum per ballot, majority including leader. Slow quorums are any majority including that ballot's leader. Construct FQ deterministically from the ballot's leader and nearest M−1 replicas (RTT then node ID); all nodes derive identical membership from frozen manifest. Ballot leader mapping follows paper (per-run node-ID permutation may control initial leader). A missing fast quorum member disables that fast quorum, not every slow path. Change quorum only via valid ballot transition/recovery.
-
-SWIFT-002 [F] Regional proxy performs the client's propagation to replicas and collects protocol evidence. Implement dependency proposals, FastAck, SlowAck/double voting, dependency path agreement, ballot recovery, command dissemination and application per R5. Committed dependencies must satisfy the paper's acyclicity and conflict-order requirements; do not import EPaxos SCC execution into SwiftPaxos. Preserve durable ballot/recovery state, proposals/votes, command/dependency metadata and decision state before dependent outputs. Paper's speculative execution is distinct from benchmark success: never expose optimistic result before valid durable commitment and safe execution. Maintain native agreement conditions; audit how proxy receives executed result and evidence. This response policy is a deliberate benchmark deviation.
 
 ## WPaxos
 

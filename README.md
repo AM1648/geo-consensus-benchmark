@@ -1,7 +1,9 @@
 # Geo-Consensus Benchmark
 
-This project compares consensus protocols for a linearizable key-value register under
-geo-distributed WAN conditions. The fixed-membership Raft node runs over gRPC and a file-backed WAL. A regional client generates open-loop workload and records raw results.
+This project compares five consensus entries for a linearizable key-value register under
+geo-distributed WAN conditions. The entries are Raft, Raft + GeoLM, Multi-Paxos,
+Flexible Multi-Paxos, and WPaxos. The fixed-membership Raft node runs over gRPC and a
+file-backed WAL. A regional client generates open-loop workload and records raw results.
 
 ## Run a Raft replica
 

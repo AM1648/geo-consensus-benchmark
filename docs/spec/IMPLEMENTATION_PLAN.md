@@ -6,12 +6,10 @@
 | M2 Raft | Complete source transition audit; elections, replication, durability, snapshot and recovery; deterministic correctness tests pass. |
 | M3 benchmark vertical slice | Java client, Python CLI, Docker Compose, network model, metrics/history, checker; Raft end-to-end smoke and failure tests. Obtain real WAN measurements and validate host. |
 | M4 GeoLM | Score, eligible target selection, safe leadership transfer and abort tests. |
-| M5 Multi-Paxos / Flexible | Fixed membership, stable leadership, slot recovery, majority and asymmetric quorum validation. |
-| M6 EPaxos* | Source audit, chosen variant, dependency/execution/recovery logic, crash-recovery adaptation and checker tests. |
-| M7 SwiftPaxos C2 | Source audit, deterministic ballot quorum, votes/dependencies/recovery, proxy/execution response adaptation. |
-| M8 WPaxos | Source audit, geographic quorum validation, genesis, adaptive ownership and per-object recovery. |
-| M9 full validation | All gates pass; freeze network, timer/ownership policies, host limits, checker, calibration thresholds, fault schedule, experiment schemas. |
-| M10 experiments | Calibrate, generate deduplicated frozen plan, execute paired suites, preserve raw evidence, regenerate analysis and report limitations. |
+| M5 Multi-Paxos / Flexible Multi-Paxos | Fixed membership, stable leadership, slot recovery, majority and asymmetric quorum validation. |
+| M6 WPaxos | Source audit, geographic quorum validation, genesis, adaptive ownership and per-object recovery. |
+| M7 Full validation | All gates pass; freeze network, timer/ownership policies, host limits, checker, calibration thresholds, fault schedule, experiment schemas. |
+| M8 Experiments and analysis | Calibrate, generate deduplicated frozen plan, execute paired suites, preserve raw evidence, regenerate analysis and report limitations. |
 
 PLAN-001 [F] Each protocol enters benchmark only after its gates pass. Do not substitute simplified versions. If blocked by source ambiguity or unsupported resource profile, record it; do not silently revise research scope. Keep independent implementation code provenance. Freeze all pilot-determined settings before final matrix.
 
@@ -143,7 +141,7 @@ remain open for primary experiments.
 - [x] M4-002 — Verify weighted scoring from the benchmark RTT manifest and deterministic eligible target selection.
 - [x] M4-003 — Implement bounded drain, term-scoped transfer and abort in shared Raft. Test durable election, in-flight work, stale triggers, concurrent elections and partition/recovery.
 - [x] M4-004 — Run `raft-geolm` as a separate benchmark entry with native leadership changes and transfer evidence. Verify baseline calibration still requires stable leadership.
-- [x] M4-005 — Run focused simulation and real-process validation. Leave primary timer freezing and all benchmark-admission gates for M9.
+- [x] M4-005 — Run focused simulation and real-process validation. Leave primary timer freezing and all benchmark-admission gates for M7.
 
 The focused validations passed with 120 baseline seeds per scenario across 3, 5 and 7 replicas,
 GeoLM transfer and fault simulations, a real JVM transfer and restart, and 48 orchestrator tests.
@@ -154,6 +152,6 @@ Replica 16 won the subsequent election, GeoLM transferred to replica 11, and rep
 transferred back to replica 10 after it rejoined. Porcupine passed. The run completed
 988 of 1,005 measured arrivals and took 182.8 s end to end. The attempt and transfer
 evidence are retained under the benchmark host's ignored `results/m4` directory.
-The M9 timer, calibration and protocol-admission gates remain open.
+The M7 timer, calibration and protocol-admission gates remain open.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

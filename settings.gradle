@@ -13,8 +13,6 @@ include 'core:common',
         'core:metrics',
         'protocols:raft',
         'protocols:multipaxos',
-        'protocols:epaxos',
-        'protocols:swiftpaxos',
         'protocols:wpaxos',
         'applications:node',
         'applications:client'
