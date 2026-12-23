@@ -24,6 +24,7 @@ from orchestrator.report import write_report
 ROOT = Path(__file__).resolve().parents[1]
 NETWORK = ROOT / "configurations/network/wan-atlas-2026-11.json"
 PROGRESS = re.compile(r'(\w+)="(-?\d+)"')
+LOG_VALUES = re.compile(r'(\w+)="([^"]*)"')
 CLUSTER_PORT = 18080
 FAULTS = ("none", "node-crash", "region-crash", "region-partition", "leader-crash")
 
@@ -58,6 +59,9 @@ class Plan:
     def __init__(self, path, overrides=None):
         self.config = json.loads(path.read_text())
         self.config.update(overrides or {})
+        self.protocol = self.config.get("protocol", "raft")
+        if self.protocol not in ("raft", "raft-geolm"):
+            raise ValueError(f"Unknown benchmark protocol: {self.protocol}")
         self.network_path = (path.parent / self.config.get("networkManifest", str(NETWORK))).resolve()
         manifest = json.loads(self.network_path.read_text()) if self.network_path.exists() else {}
         topology = self.config["topology"]
@@ -100,11 +104,14 @@ class Plan:
         if type(self.require_initial_leader) is not bool:
             raise ValueError("requireInitialLeader must be boolean")
         limits = self.config["nodeLimits"]
+        self.geo_scores = self.matrix.geographic_scores(self.members) if self.protocol == "raft-geolm" else {}
         if "replicationWindow" in limits:
             window = limits["replicationWindow"]
             if (type(window) is not int or not 1 <= window <= 64
                     or window > limits["intake"] or 2 * window > limits["calls"] - limits["intake"]):
                 raise ValueError("Invalid replication window or insufficient peer call capacity")
+        if self.geo_scores and limits["calls"] - limits["intake"] < 2 * limits.get("replicationWindow", 4) + 1:
+            raise ValueError("GeoLM requires a peer call slot for TimeoutNow")
         if self.preferred not in range(len(self.members)):
             raise ValueError("Requested initial leader is outside the topology")
         if self.smoke:
@@ -140,7 +147,8 @@ class Plan:
         return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
                 "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "representative-peer-rtt-v2",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
-                "requestedInitialLeader": self.preferred}
+                "requestedInitialLeader": self.preferred,
+                **({"protocol": self.protocol, "geoScoresMs": self.geo_scores} if self.geo_scores else {})}
 
 
 def service_limits(resources):
@@ -164,14 +172,19 @@ def render(plan, directory, epoch_ms=0):
         # Bias only the first election timer on a fresh replica. All votes follow normal Raft.
         if plan.require_initial_leader and member["id"] != plan.preferred:
             timing["initialElection"] = 30_000
-        json_write(local / "node.json", {"nodeId": member["id"], "dataDirectory": "/data",
+        node_config = {"nodeId": member["id"], "dataDirectory": "/data",
                    "seed": plan.seed + member["id"], "walMode": plan.config.get("walMode", "GROUP_COMMIT"),
-                   "timingMs": timing, "limits": plan.config["nodeLimits"], "members": plan.members})
+                   "timingMs": timing, "limits": plan.config["nodeLimits"], "members": plan.members}
+        if plan.geo_scores:
+            node_config["geoScoresMs"] = plan.geo_scores
+        json_write(local / "node.json", node_config)
         (local / "shape.sh").write_text(plan.matrix.script(member, plan.members, plan.seed,
                                           plan.config["queuePackets"], plan.config["ceilingMbit"]))
         service = service_limits(plan.node_resources)
         service["environment"].update(BENCH_UID=str(os.getuid()), BENCH_GID=str(os.getgid()),
                                       BENCH_PROGRESS="1", BENCH_COUNTER_SCHEDULE="/sync/counter-schedule")
+        if plan.geo_scores:
+            service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
         service.update(image=plan.image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
                        cap_add=["NET_ADMIN", "NET_RAW", "SETUID", "SETGID"],
                        volumes=[f"{local}/node.json:/config/node.json:ro", f"{local}/shape.sh:/config/shape.sh:ro",
@@ -212,9 +225,21 @@ class Compose:
     def logs(self):
         return self("--profile", "clients", "logs", "--no-color", check=False).stdout
 
-    def progress(self):
+    def progress(self, logs=None):
         return [dict((k, int(v)) for k, v in PROGRESS.findall(line))
-                for line in self.logs().splitlines() if " raft_progress " in line]
+                for line in (self.logs() if logs is None else logs).splitlines() if " raft_progress " in line]
+
+
+def transfer_events(logs):
+    events = []
+    for line in logs.splitlines():
+        if " raft_transfer " not in line:
+            continue
+        row = dict(LOG_VALUES.findall(line))
+        events.append({"event": row["event"], **{key: int(row[key]) for key in
+                                                ("mono", "node", "target", "term", "lastIndex", "elapsedNs")},
+                       **{key: float(row[key]) for key in ("leaderScoreMs", "targetScoreMs")}})
+    return sorted(events, key=lambda row: row["mono"])
 
 
 def host_evidence(plan, root):
@@ -675,10 +700,10 @@ def run(plan, results):
                 if time.monotonic() >= until:
                     raise RuntimeError("Regional clients did not initialize before the start barrier")
                 time.sleep(.1)
-            if plan.require_initial_leader:
+            if plan.require_initial_leader or plan.geo_scores:
                 elected = wait_leader(compose, plan.members, seconds=5)
                 env["leaderBeforeWorkload"] = elected
-                if elected["node"] != plan.preferred:
+                if plan.require_initial_leader and elected["node"] != plan.preferred:
                     raise AttemptFailure("CONTROL_MISMATCH",
                                          f"Requested leader {plan.preferred}, elected {elected['node']}")
             epoch_ms, epoch_ns, clock_bracket = start_clock_evidence()
@@ -736,7 +761,8 @@ def run(plan, results):
             env["qdiscStatsAfterRun"] = {
                 str(member["id"]): qdisc_stats(compose, member) for member in plan.members
             }
-            progress = compose.progress()
+            logs = compose.logs()
+            progress = compose.progress(logs)
             if not progress:
                 raise AttemptFailure("AMBIGUOUS", "No replica progress evidence was collected")
             for name in clients:
@@ -745,6 +771,8 @@ def run(plan, results):
                                            for file in ("config.yaml", "operations.csv", "traffic.csv")):
                     raise AttemptFailure("AMBIGUOUS", f"Missing workload evidence for {name}")
             json_write(directory / "node-progress.json", progress)
+            if plan.geo_scores:
+                json_write(directory / "geo-transfers.json", transfer_events(logs))
             if restored:
                 frontier = fault["referenceCommit"]
                 fault["catchUp"] = {str(node): next(

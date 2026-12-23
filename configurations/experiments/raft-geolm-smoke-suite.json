@@ -1,0 +1,13 @@
+{
+  "maxInfrastructureAttempts": 1,
+  "runs": [
+    {
+      "config": "raft-smoke.json",
+      "protocol": "raft-geolm",
+      "initialLeader": 2,
+      "requireInitialLeader": true,
+      "fault": {"kind": "leader-crash"},
+      "timelineSeconds": {"warmup": 5, "inject": 12, "heal": 18, "measureEnd": 38}
+    }
+  ]
+}

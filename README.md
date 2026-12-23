@@ -90,6 +90,11 @@ Run the shortened crash and partition cases with
 These runs use the smoke topology. Production runs use the T1–T4 membership and
 the experiment timings in the specs.
 
+Set `"protocol": "raft-geolm"` in an experiment configuration to use geographic
+leader selection and transfer. The default `raft` entry uses baseline Raft.
+The [GeoLM smoke suite](configurations/experiments/raft-geolm-smoke-suite.json)
+exercises a transfer followed by a crash and restart of the current leader.
+
 The T1 pilot configuration illustrates the production resource settings. Inspect
 the host before launching it.
 

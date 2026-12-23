@@ -20,6 +20,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
@@ -144,6 +145,13 @@ public final class NodeMain {
                 metrics)) {
       timers.setRemoveOnCancelPolicy(true);
       timers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+      String activationFile = System.getenv("BENCH_START_FILE");
+      boolean benchmarkProgress = "1".equals(System.getenv("BENCH_PROGRESS"));
+      var geoEnabled = new AtomicBoolean(!benchmarkProgress || activationFile == null);
+      var geographic =
+          settings.geoScoresMs().isEmpty()
+              ? null
+              : new RaftNode.GeographicLeadership(settings.geoScoresMs(), geoEnabled::get);
       var raft =
           new RaftNode(
               id,
@@ -161,7 +169,8 @@ public final class NodeMain {
               RaftSnapshot.loadOrGenesis(snapshot),
               settings.intakeCapacity(),
               System::nanoTime,
-              settings.replicationWindow());
+              settings.replicationWindow(),
+              geographic);
       node.set(raft);
       var ready = raft.ready().toCompletableFuture();
       readiness.set(ready);
@@ -209,12 +218,17 @@ public final class NodeMain {
                 .log("raft_ready");
           }
           var termination = CompletableFuture.anyOf(stop, raft.termination().toCompletableFuture());
-          if ("1".equals(System.getenv("BENCH_PROGRESS"))) {
+          if (benchmarkProgress) {
             var collectors = ManagementFactory.getGarbageCollectorMXBeans();
             String schedulePath = System.getenv("BENCH_COUNTER_SCHEDULE");
             var boundaries = new ArrayDeque<Long>();
             boolean scheduleLoaded = schedulePath == null;
             while (true) {
+              if (geographic != null
+                  && !geoEnabled.get()
+                  && Files.exists(Path.of(activationFile))) {
+                geoEnabled.set(true);
+              }
               long sampleTime = System.nanoTime();
               if (!scheduleLoaded && Files.exists(Path.of(schedulePath))) {
                 for (String line : Files.readAllLines(Path.of(schedulePath))) {

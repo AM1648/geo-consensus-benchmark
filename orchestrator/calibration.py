@@ -99,6 +99,15 @@ def comparable_leadership(evidence, requested, members):
     return True
 
 
+def calibration_leadership(evidence, protocol, requested, members):
+    if protocol == "raft-geolm":
+        # Native optimization is part of the treatment. Preserve the observed trace.
+        return (evidence.get("verifiedBeforeWorkload") == requested
+                and all(set(evidence.get(phase, {}).get("observedNodes", [])) == members
+                        for phase in ("warmup", "measurement")))
+    return comparable_leadership(evidence, requested, members)
+
+
 def calibrate(config_path, policy_path, results, run, plan_type, json_write):
     base = plan_type(config_path)
     policy = json.loads(policy_path.read_text())
@@ -140,8 +149,8 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
         entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,
                  "offeredRate": rate, "measurement": stats}
         entry["leadership"] = summary.get("leadership", {})
-        entry["comparable"] = comparable_leadership(entry["leadership"], base.preferred,
-                                                    {m["id"] for m in base.members})
+        entry["comparable"] = calibration_leadership(entry["leadership"], base.protocol, base.preferred,
+                                                     {m["id"] for m in base.members})
         rows.append(entry)
         if not entry["comparable"]:
             json_write(artifact / "measurements.json", rows)

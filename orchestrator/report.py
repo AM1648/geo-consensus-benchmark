@@ -68,7 +68,8 @@ def summarize(directory):
                             "outcomes": outcomes, "retryAttempts": sum(max(0, n-1) for n in attempts),
                             "schedulerP99LagNs": percentile([int(row["scheduler_lag_ns"]) for row, _ in rows], .99),
                             "latency": latency(successful)})
-    result = {"schemaVersion": 2, "measurementSeconds": window, "cohorts": measurement,
+    result = {"schemaVersion": 2, "protocol": effective.get("protocol", "raft"),
+              "measurementSeconds": window, "cohorts": measurement,
               "leadership": leadership(directory, effective, start, stop),
               "recovery": recovery(timeline, completions, directory),
               "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
@@ -141,6 +142,10 @@ def leadership(directory, effective, start, stop):
     rows = json.loads((directory / "node-progress.json").read_text())
     result = {"requested": effective.get("requestedInitialLeader"),
               "verifiedBeforeWorkload": env.get("leaderBeforeWorkload", {}).get("node")}
+    transfers = directory / "geo-transfers.json"
+    if transfers.exists():
+        result["transfers"] = [dict(event, observedNs=event["mono"] - epoch)
+                               for event in json.loads(transfers.read_text())]
     for label, low, high in (("warmup", 0, start), ("measurement", start, stop)):
         latest = {}
         transitions = []

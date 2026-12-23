@@ -47,6 +47,36 @@ class NodeProcessTest {
   @TempDir Path directory;
 
   @Test
+  void geographicTransferUsesTheRealWalAndKeepsTheOriginalRequestResult() throws Exception {
+    try (var cluster = new Cluster(directory, 3)) {
+      var first = new NodeId(0);
+      var preferred = new NodeId(2);
+      cluster.geoActivation = directory.resolve("start-epoch-ms");
+      cluster.startAll();
+      assertThat(cluster.leader()).isEqualTo(first);
+      var write = new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(1));
+      var original = await(cluster.direct(first, write));
+      Files.createFile(cluster.geoActivation);
+      long limit = System.nanoTime() + SECONDS.toNanos(10);
+      while (System.nanoTime() < limit
+          && !Files.readString(cluster.log(preferred)).contains("leader=\"2\"")) {
+        Thread.sleep(25);
+      }
+      assertThat(cluster.leader()).isEqualTo(preferred);
+      assertThat(Files.readString(cluster.log(first)))
+          .contains("raft_transfer", "event=\"triggered\"");
+      await(
+          cluster.direct(
+              preferred, new KvCommand.Put(cluster.request(), KEY, BenchmarkData.writeValue(2))));
+      assertThat(await(cluster.direct(preferred, write))).isEqualTo(original);
+      cluster.stop(first, true);
+      cluster.start(first);
+      assertThat(cluster.awaitProxy(first, cluster.read()))
+          .isEqualTo(new KvResult.Get(BenchmarkData.writeValue(2)));
+    }
+  }
+
+  @Test
   void servesConcurrentCommandsThroughARealRaftQuorum() throws Exception {
     try (var cluster = new Cluster(directory, 3)) {
       cluster.startAll();
@@ -336,6 +366,7 @@ class NodeProcessTest {
     private final List<RaftPeerTransport> probes;
     private final AtomicLong sequence = new AtomicLong();
     private Path counterSchedule;
+    private Path geoActivation;
 
     Cluster(Path directory, int size) throws IOException {
       this.directory = directory;
@@ -411,6 +442,13 @@ class NodeProcessTest {
                       id.value(),
                       id.value() + 202,
                       id.value() == 0 ? "STRICT" : "GROUP_COMMIT"));
+      if (geoActivation != null) {
+        yaml.insert(0, "geoScoresMs: {'0': 20.0, '1': 10.0, '2': 5.0}\n");
+        if (id.value() != 0) {
+          int timing = yaml.indexOf("timingMs: {") + "timingMs: {".length();
+          yaml.insert(timing, "initialElection: 10000, ");
+        }
+      }
       for (NodeConfig member : members) {
         yaml.append(
             "  - {id: %d, region: loopback, host: '%s', port: %d}%n"
@@ -437,6 +475,10 @@ class NodeProcessTest {
       if (counterSchedule != null) {
         builder.environment().put("BENCH_PROGRESS", "1");
         builder.environment().put("BENCH_COUNTER_SCHEDULE", counterSchedule.toString());
+      }
+      if (geoActivation != null) {
+        builder.environment().put("BENCH_PROGRESS", "1");
+        builder.environment().put("BENCH_START_FILE", geoActivation.toString());
       }
       Process process =
           builder

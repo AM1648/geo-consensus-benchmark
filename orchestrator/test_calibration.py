@@ -62,3 +62,14 @@ class CalibrationTests(unittest.TestCase):
                           {"selfReportedLeaders": []}, {"observations": [{"node": 2, "leader": -1}]}):
             self.assertFalse(comparable_leadership(dict(evidence, measurement=dict(phase, **different)),
                                                    2, {0, 1, 2}))
+
+    def test_geolm_calibration_accepts_native_optimization_after_verified_start(self):
+        from orchestrator.calibration import calibration_leadership
+
+        evidence = {"verifiedBeforeWorkload": 2,
+                    "warmup": {"leaders": [1, 2], "observedNodes": [0, 1, 2]},
+                    "measurement": {"leaders": [1], "observedNodes": [0, 1, 2]}}
+        self.assertTrue(calibration_leadership(evidence, "raft-geolm", 2, {0, 1, 2}))
+        self.assertFalse(calibration_leadership(evidence, "raft-geolm", 1, {0, 1, 2}))
+        self.assertFalse(calibration_leadership(dict(evidence, measurement={}), "raft-geolm", 2, {0, 1, 2}))
+        self.assertFalse(calibration_leadership(evidence, "raft", 2, {0, 1, 2}))

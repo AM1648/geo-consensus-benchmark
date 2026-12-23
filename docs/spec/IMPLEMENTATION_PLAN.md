@@ -142,7 +142,7 @@ remain open for primary experiments.
 - [x] M4-001 — Audit the geographic policy, transfer transitions, durability and failure cases against R1, R7 and RAFT-002. Record source versions and transition guards in the [GeoLM audit](PROTOCOL_SPEC.md#geolm-transfer-source-audit-m4-001).
 - [x] M4-002 — Verify weighted scoring from the benchmark RTT manifest and deterministic eligible target selection.
 - [x] M4-003 — Implement bounded drain, term-scoped transfer and abort in shared Raft. Test durable election, in-flight work, stale triggers, concurrent elections and partition/recovery.
-- [ ] M4-004 — Run `raft-geolm` as a separate benchmark entry with native leadership changes and transfer evidence. Verify baseline calibration still requires stable leadership.
+- [x] M4-004 — Run `raft-geolm` as a separate benchmark entry with native leadership changes and transfer evidence. Verify baseline calibration still requires stable leadership.
 - [ ] M4-005 — Run focused simulation and real-process validation. Leave primary timer freezing and all benchmark-admission gates for M9.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

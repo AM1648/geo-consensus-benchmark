@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,16 +31,18 @@ record NodeSettings(
     FileWal.Mode walMode,
     int intakeCapacity,
     int replicationWindow,
-    GrpcLimits grpc) {
+    GrpcLimits grpc,
+    Map<NodeId, Double> geoScoresMs) {
 
   static NodeSettings load(Path path) throws IOException {
     var loader = new Load(LoadSettings.builder().build());
     Map<?, ?> config;
     try (var reader = Files.newBufferedReader(path)) {
       config =
-          fields(
+          optionalFields(
               loader.loadFromReader(reader),
               "node configuration",
+              "geoScoresMs",
               "nodeId",
               "dataDirectory",
               "members",
@@ -102,6 +105,26 @@ record NodeSettings(
       throw new IllegalArgumentException("limits.messageBytes is outside the Raft frame bounds");
     }
     var peerTimeout = duration(timing, "peerTimeout");
+    var geoScores = new HashMap<NodeId, Double>();
+    if (config.containsKey("geoScoresMs")) {
+      if (!(config.get("geoScoresMs") instanceof Map<?, ?> scores)
+          || scores.size() != nodes.size()
+          || nodes.stream()
+              .anyMatch(
+                  node -> !(scores.get(Integer.toString(node.id().value())) instanceof Number))) {
+        throw new IllegalArgumentException("geoScoresMs must specify every member ID");
+      }
+      for (var node : nodes) {
+        double score = ((Number) scores.get(Integer.toString(node.id().value()))).doubleValue();
+        if (!Double.isFinite(score) || score < 0) {
+          throw new IllegalArgumentException("geoScoresMs must be finite and nonnegative");
+        }
+        geoScores.put(node.id(), score);
+      }
+      if (grpc.inFlightCalls() - intake < 2 * window + 1) {
+        throw new IllegalArgumentException("GeoLM requires a peer call slot for TimeoutNow");
+      }
+    }
     return new NodeSettings(
         local,
         path.toAbsolutePath().getParent().resolve(string(config, "dataDirectory")).normalize(),
@@ -116,7 +139,8 @@ record NodeSettings(
         FileWal.Mode.valueOf(string(config, "walMode")),
         intake,
         window,
-        grpc);
+        grpc,
+        Map.copyOf(geoScores));
   }
 
   private static Map<?, ?> fields(Object value, String label, String... names) {

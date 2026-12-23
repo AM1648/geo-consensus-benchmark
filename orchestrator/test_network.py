@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from orchestrator.bench import Plan, render
+from orchestrator.bench import Plan, render, transfer_events
 from orchestrator.network import Link, Matrix, drop_filter
 
 
@@ -17,6 +17,35 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(matrix.geographic_scores(members),
                          {0: 70 / 3, 1: 70 / 3, 2: 70 / 3, 3: 15, 4: 15, 5: 42})
         self.assertEqual(matrix.geographic_scores(members[:3]), dict.fromkeys(range(3), 0.0))
+
+    def test_geolm_is_a_distinct_entry_with_shared_topology_and_start_barrier(self):
+        config = Path("configurations/experiments/raft-smoke.json")
+        baseline = Plan(config)
+        geographic = Plan(config, {"protocol": "raft-geolm"})
+        self.assertEqual(baseline.members, geographic.members)
+        self.assertEqual(baseline.timers, geographic.timers)
+        self.assertFalse(baseline.geo_scores)
+        self.assertEqual(geographic.effective(geographic.image)["protocol"], "raft-geolm")
+        self.assertEqual(min(geographic.geo_scores, key=geographic.geo_scores.get), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            render(geographic, directory)
+            compose = json.loads((directory / "compose.json").read_text())
+            expected = {str(node): score for node, score in geographic.geo_scores.items()}
+            for member in geographic.members:
+                service = f"node-{member['id']}"
+                self.assertEqual(json.loads((directory / service / "node.json").read_text())["geoScoresMs"], expected)
+                self.assertEqual(compose["services"][service]["environment"]["BENCH_START_FILE"],
+                                 "/sync/start-epoch-ms")
+
+    def test_transfer_events_keep_scores_and_sort_by_monotonic_time(self):
+        log = ('node-2 | INFO raft_transfer event="triggered" mono="25" node="2" target="1" '
+               'term="3" lastIndex="8" elapsedNs="5" leaderScoreMs="135.04" targetScoreMs="94.38"\n'
+               'node-2 | INFO raft_transfer event="started" mono="20" node="2" target="1" '
+               'term="3" lastIndex="8" elapsedNs="0" leaderScoreMs="135.04" targetScoreMs="94.38"\n')
+        started, triggered = transfer_events(log)
+        self.assertEqual((started["event"], triggered["event"]), ("started", "triggered"))
+        self.assertEqual((triggered["target"], triggered["elapsedNs"], triggered["targetScoreMs"]), (1, 5, 94.38))
 
     def test_symmetric_model(self):
         link = Link(20, 2 ** .5, .19)
