@@ -145,10 +145,10 @@ remain open for primary experiments.
 - [x] M4-004 — Run `raft-geolm` as a separate benchmark entry with native leadership changes and transfer evidence. Verify baseline calibration still requires stable leadership.
 - [x] M4-005 — Run focused simulation and real-process validation. Leave primary timer freezing and all benchmark-admission gates for M9.
 
-The focused validations passed with 120 baseline simulation seeds per configured geometry,
+The focused validations passed with 120 baseline seeds per scenario across 3, 5 and 7 replicas,
 GeoLM transfer and fault simulations, a real JVM transfer and restart, and 48 orchestrator tests.
 The single 25-replica T1 leader-crash run reused the M3 WAN qualification. Replica 20 won
-the requested initial election and transferred to replica 10. The simulated WAN score fell
+the requested initial election and transferred to replica 10. The configured mean one-way score fell
 from 80.47 ms to 52.52 ms under the frozen scoring formula. The fault killed replica 10.
 Replica 16 won the subsequent election, GeoLM transferred to replica 11, and replica 11
 transferred back to replica 10 after it rejoined. Porcupine passed. The run completed
