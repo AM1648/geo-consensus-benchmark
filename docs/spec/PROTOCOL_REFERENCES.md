@@ -10,6 +10,7 @@ REF-001 [F] Implement independently from papers; use general-purpose libraries o
 | R4 | Ryabinin, Gotsman & Sutra, Making Democracy Work: Fixing and Simplifying Egalitarian Paxos, OPODIS 2025. https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.OPODIS.2025.22 ; extended v1 https://arxiv.org/html/2511.02743v1 | Corrected EPaxos*, especially §3–4 and recovery appendices. |
 | R5 | Ryabinin, Gotsman & Sutra, SwiftPaxos: Fast Geo-Replicated State Machines, NSDI 2024. https://www.usenix.org/conference/nsdi24/presentation/ryabinin ; https://www.usenix.org/system/files/nsdi24-ryabinin.pdf | C2 quorum system, dependencies, fast/slow voting and recovery. |
 | R6 | Ailijiang et al., WPaxos: Wide Area Network Flexible Consensus, IEEE TPDS 31(1), 2020. https://doi.org/10.1109/TPDS.2019.2929793 ; arXiv v4 https://arxiv.org/html/1703.08905v4 | §III–IV geographic quorums, per-object logs, Phase 1/2; §V-A majority-zone adaptive stealing. |
+| R7 | Diego Ongaro, Consensus: Bridging Theory and Practice, Stanford dissertation, August 2014. https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf | §3.10 leadership transfer, with Fig. 3.1 and §§3.4–3.6 supplying the unchanged Raft election, replication and persistence rules. |
 
 ## Deviations and configuration choices
 

@@ -4,10 +4,20 @@ import tempfile
 import unittest
 
 from orchestrator.bench import Plan, render
-from orchestrator.network import Link, drop_filter
+from orchestrator.network import Link, Matrix, drop_filter
 
 
 class NetworkTests(unittest.TestCase):
+    def test_geographic_scores_weight_other_regions_by_replica_count(self):
+        manifest = {"intraRegion": {"rttMs": 1, "rttStddevMs": 0, "roundTripLoss": 0},
+                    "links": [{"regions": [left, right], "rttMs": rtt, "rttStddevMs": 0, "roundTripLoss": 0}
+                              for left, right, rtt in (("a", "b", 20), ("a", "c", 100), ("b", "c", 60))]}
+        members = [{"id": i, "region": region} for i, region in enumerate("aaabbc")]
+        matrix = Matrix(manifest, "abc")
+        self.assertEqual(matrix.geographic_scores(members),
+                         {0: 70 / 3, 1: 70 / 3, 2: 70 / 3, 3: 15, 4: 15, 5: 42})
+        self.assertEqual(matrix.geographic_scores(members[:3]), dict.fromkeys(range(3), 0.0))
+
     def test_symmetric_model(self):
         link = Link(20, 2 ** .5, .19)
         self.assertEqual(link.delay_us, 10_000)

@@ -56,6 +56,29 @@ For M2 local snapshot integration, §7 / Fig. 12 supplies the frontier. Persist 
 
 For M3 forwarding, a replica uses its latest current-term AppendEntries sender as a routing hint and clears the hint when it campaigns or learns of a higher term. The proxy makes one peer RPC within the original attempt deadline, capped at two seconds. The receiving peer submits locally only while leader. Proposal success still requires durable commitment and application. The original request ID survives forwarding and retry. A missing hint or leadership rejection before proposal returns retryable `ABORTED`. Leadership loss after proposal returns `UNAVAILABLE` with an indeterminate outcome. Transport failures and deadlines can also leave the outcome indeterminate.
 
+### GeoLM transfer source audit (M4-001)
+
+The geographic preference comes from RAFT-002. The transfer mechanism comes from
+[Ongaro's Stanford dissertation, August 2014, §3.10](https://web.stanford.edu/~ouster/cgi-bin/papers/OngaroPhD.pdf),
+retrieved 2026-12-23, SHA-256 `c9b8a8141b3f3adb1e7299c3edb0f6c344b8519d25c440ae7187b3e0f6d9d0b6`.
+R1 Fig. 2 and §5 still govern the election and log. The pinned dissertation errata used
+in the Raft audit introduce no correction to §3.10. The Fig. 3.1 snapshot frontier
+correction still applies. The fixed-membership implementation uses neither quorum
+leases nor the membership-change RequestVote suppression rule.
+
+| Transition | Guard and durability |
+|---|---|
+| Select and drain | An elected leader with a committed current-term entry considers a better-ranked peer with fresh, correlated, successful current-term AppendEntries evidence. Stop new proposals before capturing the final local log position. The event loop handles this after any pending WAL fence. In-flight replication and committed application continue. |
+| Trigger | Wait for the selected peer to acknowledge the entire final prefix under the current leadership, including any previously accepted but uncommitted entries. Send a term- and log-scoped TimeoutNow. An RPC receipt only establishes transport delivery. |
+| Receive | Only the intended receiver of the directed RPC acts, as a follower in the exact term with that sender as its known leader and the indicated durable log position. Ignore stale, future, mismatched and duplicate triggers. Enter the ordinary election path, which syncs the next term and self-vote before sending any RequestVote. A normal majority and the usual log comparison still decide leadership. |
+| Abort or recover | Continue normal heartbeats during a transfer. End the pause when reachability expires, the deadline passes, or a higher term causes step-down. A delayed trigger after a local abort can at most initiate a normal election if its receiver still accepts the scope. Replicas restart as followers with term, vote and log from the existing WAL. Transfer state, eligibility, timing and telemetry are volatile. |
+
+The development policy uses the shared Raft timers. Recheck at heartbeat intervals, allow
+one minimum election timeout for a transfer and for AppendEntries freshness, and wait a maximum
+election timeout after election or abort before attempting another transfer. Freeze these choices
+after pilot validation in M9. The timeout bounds the admission pause under normal event-loop
+and storage progress. It does not impose a new guarantee during a stalled durability fence.
+
 ## Multi-Paxos / Flexible Multi-Paxos
 
 PAX-001 [F] R2 fixed-membership stable leader; unique ordered ballots (counter,node ID), durable promise before Phase 1 response, durable accepted ballot/value per slot before Phase 2 acknowledgment. Phase 1 retrieves accepted values; adopt highest accepted ballot per slot, fill required gaps with safe noops. Stable leader pipelines Phase 2; learn decisions, execute only contiguous decided slot prefix, recover/repair holes. Persist ballot generation and adopted metadata as required; never overwrite a decided value. Snapshot safe executed prefix, retained acceptor history and dedup state. Failure detector proposes higher ballots, not authority to bypass Phase 1.

@@ -1,5 +1,6 @@
 """Render per-destination IPv4 shaping from an RTT manifest."""
 from dataclasses import dataclass
+from collections import Counter
 import ipaddress
 import math
 import re
@@ -65,6 +66,17 @@ class Matrix:
         budget = max(60, math.ceil(worst))
         return {"heartbeat": math.ceil(budget / 2), "electionMin": 5 * budget,
                 "electionMax": 9 * budget, "peerTimeout": 2 * budget + 100}
+
+    def geographic_scores(self, members):
+        counts = Counter(member["region"] for member in members)
+        total = len(members)
+        scores = {
+            region: math.fsum(count * self.link(region, remote).rtt / 2
+                              for remote, count in counts.items() if remote != region)
+                    / (total - local_count) if total > local_count else 0.0
+            for region, local_count in counts.items()
+        }
+        return {member["id"]: scores[member["region"]] for member in members}
 
     def script(self, source, members, seed, queue_packets, ceiling_mbit):
         if queue_packets <= 0 or ceiling_mbit <= 0:
