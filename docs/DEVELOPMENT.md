@@ -12,7 +12,7 @@ For each coherent task:
 2. Implement the functionality, making routine decisions autonomously. For complex mechanisms, resolve safety-critical ambiguity and complete applicable source audits first.
 3. Run targeted tests; review the change yourself and fix findings. Request additional review only when risk warrants it.
 4. Verify the task's acceptance criteria and relevant regressions; record material limitations and tests not run.
-5. Update the existing milestone checklist and any affected requirements or significant decisions. Commit and push the validated step with a concise Conventional Commits-style message.
+5. Update the existing milestone checklist and any affected requirements or significant decisions. Commit and push the validated step with a concise Conventional Commits-style subject, followed by a blank line and a short paragraph explaining what changed and why.
 
 A few sentences describing objective, scope and expected behavior are sufficient for an ordinary task. Use more detail when it prevents a genuine correctness or integration error. Do not require a separate plan, implementation ticket file, review artifact or test report for every change. Refine later milestones when approaching them, not all at project bootstrap.
 
