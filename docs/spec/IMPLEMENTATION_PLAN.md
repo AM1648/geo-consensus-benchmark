@@ -73,8 +73,16 @@ started all 25 replicas and passed JVM clock and qdisc checks. The per-run RTT p
 65 of 600 directed paths before clients started. The longer T2 network audit passed RTT, jitter
 and loss checks on all 56 paths with 3,200 probes per path. With the approved confirmation rule,
 all 72 T1 paths that needed a second sample passed. At 50 offered operations/s, the T1 run reached
-its pending proposal limit and completed zero client operations during measurement. Production
-smoke runs at a lower load, validation of HTB ceilings under load, and capacity calibration remain
-open.
+its pending proposal limit and completed zero client operations during measurement.
+
+The v2 shaping profile and local pilot limits passed low-rate production smoke runs on T1–T4.
+At 5 offered operations/s, the runs completed 305/305, 313/313, 298/298 and 305/305 measurement
+operations respectively. Each history passed Porcupine. The T4 rerun used the revised clock
+sampler, and all client start mappings were within 0.975 ms of the host mapping. The rebuilt
+image also passed all five three-replica smoke histories. At 50 offered operations/s, the T2
+stress rerun recorded zero HTB overlimit events across 21 replicas, down from 1,527 with the
+default buckets at the same offered rate and leader. Host CPU idle remained at least 73% across
+five-second samples and there was no swapping during measurement. The v2 network audit passed
+all 56 paths with 3,200 probes per path. Production capacity calibration remains open.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

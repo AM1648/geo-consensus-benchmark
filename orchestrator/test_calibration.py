@@ -32,6 +32,13 @@ class CalibrationTests(unittest.TestCase):
         self.assertFalse(plateau)
         self.assertEqual(len(samples), len(CONCURRENCY))
 
+    def test_sweep_stops_after_consecutive_zero_rates_and_confirms_the_peak(self):
+        measurements = iter([40.0, 0.0, 0.0])
+        concurrency, plateau, samples = sweep(lambda concurrency: next(measurements))
+        self.assertEqual(concurrency, 8)
+        self.assertTrue(plateau)
+        self.assertEqual([row["concurrencyPerRegion"] for row in samples], [8, 16, 32])
+
     def test_open_loop_records_failure_and_validated_lower_bound(self):
         policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
         best, upper, observations = validate_rates(100, policy, lambda rate: rate <= 92)

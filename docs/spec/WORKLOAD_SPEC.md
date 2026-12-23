@@ -32,6 +32,10 @@ fails the client process.
 
 CAL-001 [F/P] For each required (protocol, topology, mix, distribution, locality) run closed-loop per-region concurrency sweep 8,16,32,64,128,256,512,1024; warmup 10 s and measurement 30 s per step, plateau when two successive increases improve throughput by less than 5%; 60 s confirmation. Reaching cap without plateau gives lower bound, not proven saturation. Use identical resource profile; fresh state for each independent run. Capture achieved throughput and saturation limitations.
 
+Consecutive zero-throughput steps count as a lack of improvement. Confirm for 60 seconds at the
+concurrency that produced the highest completion throughput in the sweep. Break ties in favor
+of lower concurrency.
+
 CAL-002 [F/P] Open-loop validation of estimated capacity for 60 s: >=99% successful logical operations and arrival-cohort goodput >=99% offered rate, zero client-capacity rejections, scheduler p99 delay <=5 ms, no sustained backlog growth. Decrease failed starting rate by 10%; explore higher rates on pass until failing upper bound or configured cap. Freeze increase increment/search termination, repetitions and numerical backlog stability criterion during pilot, not after seeing final results. Record highest validated sustainable offered rate S, failed bounds, raw results and capacity limits. No universal p99 SLO. No claim of exact theoretical capacity; rates are measured estimates/lower bounds. If no valid positive rate, block affected suite instead of fabricating capacity. Rate selection in EXPERIMENT_SPEC.
 
 ## Correctness histories

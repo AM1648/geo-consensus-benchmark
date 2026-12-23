@@ -52,11 +52,13 @@ def sweep(measure):
     for concurrency in CONCURRENCY:
         rate = measure(concurrency)
         samples.append({"concurrencyPerRegion": concurrency, "completionThroughputPerSecond": rate})
-        below = below + 1 if last and (rate / last - 1) < .05 else 0
+        small_gain = last is not None and (rate < last * 1.05 or rate == last == 0)
+        below = below + 1 if small_gain else 0
         if below == 2:
-            return concurrency, True, samples
+            break
         last = rate
-    return CONCURRENCY[-1], False, samples
+    best = max(samples, key=lambda row: row["completionThroughputPerSecond"])
+    return best["concurrencyPerRegion"], below == 2, samples
 
 
 def validate_rates(start, policy, measure):
