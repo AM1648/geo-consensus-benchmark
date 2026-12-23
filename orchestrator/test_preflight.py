@@ -2,7 +2,7 @@ import subprocess
 from types import SimpleNamespace
 import unittest
 
-from orchestrator.bench import preflight
+from orchestrator.bench import confirm_rtt, preflight
 
 
 def ping_result(sent, received, rtt, duplicate=False):
@@ -16,7 +16,7 @@ def ping_result(sent, received, rtt, duplicate=False):
 
 
 class PreflightTests(unittest.TestCase):
-    def run_probes(self, short, confirmation, target_ids=None):
+    def run_probes(self, short, confirmation, target_ids=None, *, confirm_after=False):
         members = [{"id": i, "region": str(i), "host": f"10.1.0.{i + 1}"} for i in range(2)]
         plan = SimpleNamespace(members=members, matrix=SimpleNamespace(
             link=lambda source, target: SimpleNamespace(rtt=100)))
@@ -28,8 +28,12 @@ class PreflightTests(unittest.TestCase):
             calls.append(args[args.index("-c") + 1])
             return short if calls[-1] == "20" else confirmation
 
-        result = preflight(SimpleNamespace(node=node), plan, target_ids)[0]
-        return result, calls
+        compose = SimpleNamespace(node=node)
+        results = preflight(compose, plan, target_ids)
+        if confirm_after:
+            self.assertEqual(calls, ["20"])
+            confirm_rtt(compose, plan, results)
+        return results[0], calls
 
     def test_confirms_only_an_rtt_miss_and_retains_both_samples(self):
         result, calls = self.run_probes(ping_result(20, 14, 106), ping_result(320, 224, 105))
@@ -59,3 +63,11 @@ class PreflightTests(unittest.TestCase):
         result, calls = self.run_probes(ping_result(20, 20, 106), None, target_ids={0})
         self.assertEqual(calls, ["20"])
         self.assertFalse(result["pass"])
+
+
+    def test_post_heal_confirmation_uses_the_retained_short_sample(self):
+        result, calls = self.run_probes(ping_result(20, 20, 106), ping_result(320, 320, 100),
+                                       target_ids={0}, confirm_after=True)
+        self.assertEqual(calls, ["20", "320"])
+        self.assertEqual(result["observedMedianMs"], 106)
+        self.assertTrue(result["pass"])

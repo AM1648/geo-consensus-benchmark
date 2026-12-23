@@ -76,11 +76,8 @@ record NodeSettings(
             "electionMin",
             "electionMax",
             "peerTimeout");
-    var rawTiming = (Map<?, ?>) config.get("timingMs");
     long initialElectionNanos =
-        rawTiming.containsKey("initialElection")
-            ? duration(rawTiming, "initialElection").toNanos()
-            : 0;
+        timing.containsKey("initialElection") ? duration(timing, "initialElection").toNanos() : 0;
     var limits =
         optionalFields(
             config.get("limits"), "limits", "replicationWindow", "intake", "calls", "messageBytes");
@@ -93,10 +90,11 @@ record NodeSettings(
     if (intake <= 0 || intake >= grpc.inFlightCalls()) {
       throw new IllegalArgumentException("limits.calls must exceed positive limits.intake");
     }
-    if (window < 1
-        || window > RaftNode.MAX_REPLICATION_WINDOW
-        || window > intake
-        || 2 * window > grpc.inFlightCalls() - intake) {
+    if (limits.containsKey("replicationWindow")
+        && (window < 1
+            || window > RaftNode.MAX_REPLICATION_WINDOW
+            || window > intake
+            || 2 * window > grpc.inFlightCalls() - intake)) {
       throw new IllegalArgumentException(
           "Invalid replication window or insufficient peer call capacity");
     }

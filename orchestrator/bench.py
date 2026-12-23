@@ -99,11 +99,12 @@ class Plan:
         self.require_initial_leader = self.config.get("requireInitialLeader", False)
         if type(self.require_initial_leader) is not bool:
             raise ValueError("requireInitialLeader must be boolean")
-        window = self.config["nodeLimits"].get("replicationWindow", 4)
-        if (type(window) is not int or not 1 <= window <= 64
-                or window > self.config["nodeLimits"]["intake"]
-                or 2 * window > self.config["nodeLimits"]["calls"] - self.config["nodeLimits"]["intake"]):
-            raise ValueError("Invalid replication window or insufficient peer call capacity")
+        limits = self.config["nodeLimits"]
+        if "replicationWindow" in limits:
+            window = limits["replicationWindow"]
+            if (type(window) is not int or not 1 <= window <= 64
+                    or window > limits["intake"] or 2 * window > limits["calls"] - limits["intake"]):
+                raise ValueError("Invalid replication window or insufficient peer call capacity")
         if self.preferred not in range(len(self.members)):
             raise ValueError("Requested initial leader is outside the topology")
         if self.smoke:
@@ -312,6 +313,23 @@ def wait_leader(compose, members, seconds=70):
     raise RuntimeError("Raft did not establish a common ready leader")
 
 
+def measure_peer(compose, a, b, expected, packets, interval):
+    result = compose.node(a, "ping", "-n", "-c", str(packets), "-i", interval, "-W", "2", b["host"],
+                          timeout=30, check=False)
+    totals = PING_TOTAL.search(result.stdout)
+    sent, received = map(int, totals.groups()[:2]) if totals else (0, 0)
+    replies = {}
+    for sequence, rtt in PING_REPLY.findall(result.stdout):
+        replies.setdefault(int(sequence), float(rtt))
+    values = list(replies.values())
+    median = statistics.median(values) if values else None
+    connected = (result.returncode in (0, 1) and sent == packets and received == len(values)
+                 and all(1 <= sequence <= sent for sequence in replies)
+                 and received >= packets * 7 // 10)
+    return {"packetsSent": sent, "packetsReceived": received, "observedMedianMs": median,
+            "rttMs": values, "stderr": result.stderr, "connected": connected,
+            "pass": connected and abs(median - expected) <= max(1, .05 * expected)}
+
 def preflight(compose, plan, target_ids=None, *, all_pairs=False):
     if all_pairs:
         pairs = [(a, b) for a in plan.members for b in plan.members if a != b]
@@ -319,41 +337,37 @@ def preflight(compose, plan, target_ids=None, *, all_pairs=False):
         pairs = [(a, b) for a, b in representative_pairs(plan.members, cover_replicas=True)
                  if target_ids is None or a["id"] in target_ids or b["id"] in target_ids]
 
-    def measure(a, b, expected, packets, interval):
-        result = compose.node(a, "ping", "-n", "-c", str(packets), "-i", interval, "-W", "2", b["host"],
-                              timeout=30, check=False)
-        totals = PING_TOTAL.search(result.stdout)
-        sent, received = map(int, totals.groups()[:2]) if totals else (0, 0)
-        replies = {}
-        for sequence, rtt in PING_REPLY.findall(result.stdout):
-            replies.setdefault(int(sequence), float(rtt))
-        values = list(replies.values())
-        median = statistics.median(values) if values else None
-        connected = (result.returncode in (0, 1) and sent == packets and received == len(values)
-                     and all(1 <= sequence <= sent for sequence in replies)
-                     and received >= packets * 7 // 10)
-        return {"packetsSent": sent, "packetsReceived": received, "observedMedianMs": median,
-                "rttMs": values, "stderr": result.stderr, "connected": connected,
-                "pass": connected and abs(median - expected) <= max(1, .05 * expected)}
-
     def probe(pair):
         a, b = pair
         expected = plan.matrix.link(a["region"], b["region"]).rtt
         end = time.monotonic() + 35
         while True:
-            initial = measure(a, b, expected, 20, "0.1")
+            initial = measure_peer(compose, a, b, expected, 20, "0.1")
             if initial["rttMs"] or target_ids is None or time.monotonic() >= end:
                 break
             time.sleep(.25)
-        evidence = {"source": a["id"], "target": b["id"], "expectedRttMs": expected, **initial}
-        if target_ids is None and initial["connected"] and not initial["pass"]:
-            confirmation = measure(a, b, expected, 320, "0.012")
-            evidence.update(initialPass=False, rttConfirmation=confirmation)
-            evidence["pass"] = confirmation["pass"]
-        return evidence
+        return {"source": a["id"], "target": b["id"], "expectedRttMs": expected, **initial}
 
     with ThreadPoolExecutor(max_workers=min(12, max(1, len(pairs)))) as pool:
-        return list(pool.map(probe, pairs))
+        results = list(pool.map(probe, pairs))
+    if target_ids is None:
+        confirm_rtt(compose, plan, results)
+    return results
+
+
+def confirm_rtt(compose, plan, results):
+    members = {member["id"]: member for member in plan.members}
+
+    def confirm(row):
+        result = measure_peer(compose, members[row["source"]], members[row["target"]],
+                              row["expectedRttMs"], 320, "0.012")
+        row.update(initialPass=False, rttConfirmation=result)
+        row["pass"] = result["pass"]
+
+    pending = [row for row in results if row["connected"] and not row["pass"]]
+    if pending:
+        with ThreadPoolExecutor(max_workers=min(12, len(pending))) as pool:
+            list(pool.map(confirm, pending))
 
 
 def qdisc_stats(compose, member):
@@ -625,12 +639,14 @@ def run(plan, results):
                     raise RuntimeError("At least one regional workload client failed")
                 if restored:
                     env["postHealPreflight"] = after.result()
+                    advance("postHealVerification")
+                    confirm_rtt(compose, plan, env["postHealPreflight"])
                     env["qdiscsAfterHeal"] = qdiscs(compose, plan, restored)
                     before_heal = {str(m["id"]): env["qdiscsBefore"][str(m["id"])] for m in restored}
                     if qdisc_configuration(env["qdiscsAfterHeal"]) != qdisc_configuration(before_heal):
-                        raise RuntimeError("Restored qdisc configuration differs from the preflight")
-                    if not all(p["pass"] for p in env["postHealPreflight"]):
-                        raise RuntimeError("Post-heal peer connectivity failed verification")
+                        failure = "Restored qdisc configuration differs from the preflight"
+                    elif not all(p["pass"] for p in env["postHealPreflight"]):
+                        failure = "Post-heal peer RTT or connectivity failed verification"
             advance("evidenceCollection")
             env["qdiscStatsAfterRun"] = {
                 str(member["id"]): qdisc_stats(compose, member) for member in plan.members

@@ -93,4 +93,35 @@ operations/s trial failed the open-loop criteria. The passing and failing trials
 leaders in US East and Western Europe respectively, so this bracket describes the observed
 pilot. Controlled leader placement remains part of primary benchmark validation.
 
+### Post-M3 review
+
+- [x] Configure the Raft replication window and bound send, intake and completion capacity. Group ordered WAL records behind a durability fence while retaining one entry per replication RPC.
+- [x] Reuse qualified WAN evidence, check all replica traffic-control rules before workload, and probe representative paths covering every replica.
+- [x] Measure injection and post-heal recovery independently. Batch partition rules per replica, restore the original configuration, and retain phase and fault timings outside Git.
+- [x] Verify batched partition application, exact restoration, and independent recovery reporting on the physical host.
+
+The T1 historical 22 operations/s open-loop trial passed with its US East leader. The 25
+operations/s trial used a Western Europe leader, reached 256 pending proposals, and logged
+4,716 retries. Both used one-record WAL groups. The observed bracket includes that leader
+change.
+
+The post-review T1 pilot used eight closed-loop requests per region, the same resource limits,
+and replica 14 as the verified leader throughout all three measurement windows. Windows 4,
+16 and 64 delivered 34.3, 87.5 and 75.9 completions/s. All three histories passed Porcupine.
+Window 16 recorded 2,446 leader appends and 2,214 syncs in the sampled measurement interval.
+The leader reached a seven-record WAL group, and a replica reached 20 with window 64.
+These single trials leave the default at four and the final window choice open for primary
+validation. The T1 audit passed 600 directed checks and statistical qualification on 30
+representative paths. Subsequent runs reused it and probed 60 paths per preflight.
+
+The T1 partition rerun passed Porcupine. All 25 replicas applied their batches in 0.34 s and
+healed in 0.33 s, with the original qdisc and filter configuration verified. The first attempt
+is retained as an infrastructure failure after three short post-heal RTT misses. The rerun
+confirms eligible misses after client drain. The audit took 319 s, the three window trials
+took 88–91 s each, and the passing partition run took 192 s. Retained artifacts and timings
+are under the benchmark host’s ignored `results/post-m3` directory. The passing partition
+run confirmed global recovery 47.8 s after injection and 27.7 s after healing. Window
+selection, full capacity calibration and protocol admission checks remain open for primary
+experiments.
+
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
