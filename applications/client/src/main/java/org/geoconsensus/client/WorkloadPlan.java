@@ -50,7 +50,7 @@ final class WorkloadPlan {
             .sorted(Comparator.comparing(RegionId::value))
             .toList();
     home = regions.indexOf(settings.region());
-    if (regions.size() > BenchmarkData.KEY_COUNT
+    if (regions.size() > settings.workload().keys()
         || (regions.size() == 1
             && settings.workload().locality() != ClientSettings.Locality.GLOBAL)) {
       throw new IllegalArgumentException("Key locality requires a valid multi-region keyspace");
@@ -133,8 +133,8 @@ final class WorkloadPlan {
   }
 
   private int poolStart(int pool) {
-    return pool * (BenchmarkData.KEY_COUNT / regions.size())
-        + Math.min(pool, BenchmarkData.KEY_COUNT % regions.size());
+    return pool * (settings.workload().keys() / regions.size())
+        + Math.min(pool, settings.workload().keys() % regions.size());
   }
 
   private int poolSize(int pool) {

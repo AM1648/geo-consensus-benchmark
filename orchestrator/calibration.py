@@ -100,6 +100,9 @@ def comparable_leadership(evidence, requested, members):
 
 
 def calibration_leadership(evidence, protocol, requested, members):
+    if protocol == "wpaxos":
+        return all(set(evidence.get(phase, {}).get("observedNodes", [])) == members
+                   for phase in ("warmup", "measurement"))
     if protocol == "raft-geolm":
         # Native optimization is part of the treatment. Preserve the observed trace.
         return (evidence.get("verifiedBeforeWorkload") == requested
@@ -134,7 +137,7 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
 
     def step(stage, concurrency=None, rate=None):
         config = dict(base.config, networkManifest=str(base.network_path), checkHistory=False,
-                      initialLeader=base.preferred, requireInitialLeader=True)
+                      initialLeader=base.preferred, requireInitialLeader=base.protocol != "wpaxos")
         config["calibration"] = {"phase": stage, "stepIndex": len(rows)}
         if concurrency:
             config["calibration"]["concurrency"] = concurrency

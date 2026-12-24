@@ -178,7 +178,7 @@ calibration and the full admission gates remain open for M7.
 ## M6 — WPaxos
 
 - [x] M6-001 — Audit R6 and the unequal-region quorum construction. Verify cross-phase intersection, production quorum sizes and every single-region loss.
-- [ ] M6-002 — Implement durable per-key promises, acceptance, decision and gap recovery with a shared event loop and WAL. Verify recovery and alternate Phase 2 regions in simulation.
+- [x] M6-002 — Implement durable per-key promises, acceptance, decision and gap recovery with a shared event loop and WAL. Verify recovery and alternate Phase 2 regions in simulation.
 - [ ] M6-003 — Wire balanced initial Phase 1, local forwarding, adaptive stealing, failover, snapshot and full learner catch-up.
 - [ ] M6-004 — Run focused protocol and benchmark smoke checks. Keep primary parameters and production admission gates open for M7.
 

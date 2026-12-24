@@ -8,6 +8,25 @@ from orchestrator.network import Link, Matrix, drop_filter
 
 
 class NetworkTests(unittest.TestCase):
+    def test_wpaxos_balanced_setup_and_smoke_key_count_share_node_and_client_config(self):
+        config = Path("configurations/experiments/raft-smoke.json")
+        overrides = {"protocol": "wpaxos", "smokeKeys": 24,
+                     "nodeLimits": {"intake": 64, "calls": 96, "messageBytes": 65536}}
+        plan = Plan(config, overrides)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            render(plan, directory)
+            node = json.loads((directory / "node-0/node.json").read_text())
+            client = json.loads((directory / "client-0/client.json").read_text())
+            self.assertEqual(node["wpaxos"]["keys"], client["workload"]["keys"])
+            self.assertEqual(node["wpaxos"]["seed"], client["workload"]["seed"])
+            self.assertIsNone(plan.effective(plan.image)["requestedInitialLeader"])
+            self.assertNotIn("initialElection", node["timingMs"])
+            self.assertEqual(set(node["wpaxos"]["nearby"]), set(plan.regions))
+        with self.assertRaises(ValueError):
+            Plan(Path("configurations/experiments/raft-t1-pilot.json"),
+                 dict(overrides, requireInitialLeader=False))
+
     def test_paxos_entries_render_distinct_quorum_policies(self):
         config = Path("configurations/experiments/raft-t1-pilot.json")
         for protocol, expected in (("multipaxos", {"phaseOne": 13, "phaseTwo": 13}),

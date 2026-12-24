@@ -51,6 +51,12 @@ import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcServer;
 import org.geoconsensus.transport.grpc.RegisterPeerTransport;
+import org.geoconsensus.wpaxos.WpaxosGenesis;
+import org.geoconsensus.wpaxos.WpaxosNode;
+import org.geoconsensus.wpaxos.WpaxosPacket;
+import org.geoconsensus.wpaxos.WpaxosPeerTransport;
+import org.geoconsensus.wpaxos.WpaxosSnapshot;
+import org.geoconsensus.wpaxos.WpaxosWal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -95,7 +101,8 @@ public final class NodeMain {
     long incarnation = System.nanoTime();
     var id = settings.local().id();
     Files.createDirectories(settings.dataDirectory());
-    String family = settings.paxosQuorums() == null ? "raft" : "paxos";
+    String family =
+        settings.wpaxos() != null ? "wpaxos" : settings.paxosQuorums() == null ? "raft" : "paxos";
     Path snapshot = settings.dataDirectory().resolve(family + ".snapshot");
     var framedBytes = new EnumMap<MessageMetric.Path, LongAdder>(MessageMetric.Path.class);
     for (var path : MessageMetric.Path.values()) {
@@ -175,6 +182,10 @@ public final class NodeMain {
           };
       var kv =
           GrpcKvClient.binding(command -> {
+            if (replica instanceof WpaxosNode wpaxos) {
+              admit.accept(command);
+              return routeWpaxos(wpaxos, transport, id, command);
+            }
             var leader = replica.leaderHint();
             if (id.equals(leader)) {
               return local.apply(command);
@@ -188,6 +199,13 @@ public final class NodeMain {
             }
             return transport.forward(leader, command, FORWARD_TIMEOUT);
           });
+      var forwarding =
+          transport instanceof WpaxosPeerTransport peer && replica instanceof WpaxosNode wpaxos
+              ? peer.forwardFrom((origin, command) -> {
+                admit.accept(command);
+                return replicaResult(replica, wpaxos.propose(command, origin, false));
+              })
+              : transport.forwardBinding(local);
       try (var server =
           GrpcServer.start(
               settings.local(),
@@ -195,7 +213,7 @@ public final class NodeMain {
               settings.grpc(),
               settings.intakeCapacity(),
               metrics,
-              List.of(transport.binding(), transport.forwardBinding(local), kv))) {
+              List.of(transport.binding(), forwarding, kv))) {
         replica.start();
         try {
           CompletableFuture.anyOf(stop, ready).join();
@@ -210,6 +228,11 @@ public final class NodeMain {
           if (benchmarkProgress) {
             var collectors = ManagementFactory.getGarbageCollectorMXBeans();
             String schedulePath = System.getenv("BENCH_COUNTER_SCHEDULE");
+            String evidencePath = System.getenv("BENCH_WPAXOS_EVIDENCE");
+            var evidence =
+                evidencePath == null
+                    ? null
+                    : new WpaxosEvidence(Path.of(evidencePath), settings.dataDirectory());
             var boundaries = new ArrayDeque<Long>();
             boolean scheduleLoaded = schedulePath == null;
             while (true) {
@@ -230,6 +253,15 @@ public final class NodeMain {
               }
               while (!boundaries.isEmpty() && boundaries.getFirst() <= sampleTime) {
                 boundaries.removeFirst();
+              }
+              if (evidence != null && replica instanceof WpaxosNode wpaxos) {
+                try {
+                  evidence.sample(wpaxos);
+                } catch (java.util.concurrent.ExecutionException
+                    | IOException
+                    | TimeoutException failure) {
+                  LOG.atWarn().setCause(failure).log("wpaxos_evidence_unavailable");
+                }
               }
               var progress = replica.progress();
               Runtime memory = Runtime.getRuntime();
@@ -284,6 +316,17 @@ public final class NodeMain {
                     .addKeyValue("phaseOneNanos", paxos.phaseOneNanos())
                     .addKeyValue("phaseTwoCount", paxos.phaseTwoCount())
                     .addKeyValue("phaseTwoNanos", paxos.phaseTwoNanos());
+              }
+              if (progress instanceof WpaxosNode.Progress wpaxos) {
+                sample
+                    .addKeyValue("initialized", wpaxos.initialized() ? 1 : 0)
+                    .addKeyValue("keysOwned", wpaxos.keysOwned())
+                    .addKeyValue("recentOwnedKeys", wpaxos.recentOwnedKeys())
+                    .addKeyValue("ownershipMoves", wpaxos.moves())
+                    .addKeyValue("ownershipAcquired", wpaxos.acquired())
+                    .addKeyValue("adaptiveOwnershipAcquired", wpaxos.adaptiveAcquired())
+                    .addKeyValue("localOwnershipRequests", wpaxos.localRequests())
+                    .addKeyValue("ownershipRequests", wpaxos.requests());
               }
               sample.log(family + "_progress");
               try {
@@ -362,6 +405,52 @@ public final class NodeMain {
     var cluster = settings.cluster();
     var members = cluster.nodes().stream().map(NodeConfig::id).toList();
     var random = new SplittableRandom(settings.seed()).split();
+    if (settings.wpaxos() != null) {
+      var wp = settings.wpaxos();
+      var recovery = WpaxosSnapshot.loadOrGenesis(snapshot, wp.keys());
+      var inbox = new AtomicReference<Inbox<WpaxosPacket>>();
+      var transport =
+          new WpaxosPeerTransport(
+              id,
+              cluster,
+              (from, message) -> inbox.get().receive(from, message),
+              settings.peerTimeout(),
+              settings.grpc(),
+              metrics);
+      try {
+        var timing = settings.timing();
+        var policy =
+            new WpaxosNode.Settings(
+                timing.heartbeatNanos(),
+                timing.electionMinNanos(),
+                timing.electionMaxNanos(),
+                settings.intakeCapacity(),
+                settings.replicationWindow(),
+                64,
+                8,
+                TimeUnit.SECONDS.toNanos(15),
+                TimeUnit.SECONDS.toNanos(30));
+        var replica =
+            new WpaxosNode(
+                id,
+                wp.quorums(),
+                new WpaxosGenesis(members, wp.keys(), wp.seed()),
+                policy,
+                eventLoop,
+                execution,
+                scheduler,
+                System::nanoTime,
+                random,
+                new WpaxosWal(wal),
+                transport,
+                recovery);
+        inbox.set(new Inbox<>(replica));
+        return new Engine(replica, transport);
+      } catch (RuntimeException failure) {
+        transport.close();
+        throw failure;
+      }
+    }
     if (settings.paxosQuorums() == null) {
       var recovery = RaftSnapshot.loadOrGenesis(snapshot);
       var geographic =
@@ -454,27 +543,58 @@ public final class NodeMain {
     }
   }
 
+  private static CompletionStage<KvResult> routeWpaxos(
+      WpaxosNode node, RegisterPeerTransport<?> transport, NodeId local, KvCommand command) {
+    NodeId owner = node.ownerHint(command);
+    if (local.equals(owner)) {
+      return submitToLeader(node, command);
+    }
+    return transport
+        .forward(owner, command, FORWARD_TIMEOUT)
+        .exceptionallyCompose(error -> {
+          var status = Status.fromThrowable(error).getCode();
+          return switch (status) {
+            case ABORTED, UNAVAILABLE, DEADLINE_EXCEEDED ->
+                submitToLeader(node, command)
+                    .exceptionallyCompose(failure -> {
+                      if (status != Status.Code.ABORTED
+                          && Status.fromThrowable(failure).getCode() == Status.Code.ABORTED) {
+                        return CompletableFuture.failedStage(
+                            Status.UNAVAILABLE
+                                .withDescription("WPaxos forwarding outcome unknown")
+                                .asRuntimeException());
+                      }
+                      return CompletableFuture.failedStage(failure);
+                    });
+            default -> CompletableFuture.failedStage(error);
+          };
+        });
+  }
+
   private static CompletionStage<KvResult> submitToLeader(
       ConsensusReplica<?> replica, KvCommand command) {
-    return replica
-        .propose(command)
-        .exceptionally(failure -> {
-          Throwable cause =
-              failure instanceof CompletionException wrapped ? wrapped.getCause() : failure;
-          if (cause instanceof ConsensusReplica.LeadershipException leadership) {
-            Status status = leadership.outcomeUnknown() ? Status.UNAVAILABLE : Status.ABORTED;
-            throw status.withDescription(cause.getMessage()).asRuntimeException();
-          }
-          if (replica.status().state() == State.FAILED) {
-            throw Status.UNAVAILABLE
-                .withDescription("Consensus replica stopped, outcome unknown")
-                .asRuntimeException();
-          }
-          if (cause instanceof RuntimeException runtime) {
-            throw runtime;
-          }
-          throw new CompletionException(cause);
-        });
+    return replicaResult(replica, replica.propose(command));
+  }
+
+  private static CompletionStage<KvResult> replicaResult(
+      ConsensusReplica<?> replica, CompletionStage<KvResult> result) {
+    return result.exceptionally(failure -> {
+      Throwable cause =
+          failure instanceof CompletionException wrapped ? wrapped.getCause() : failure;
+      if (cause instanceof ConsensusReplica.LeadershipException leadership) {
+        Status status = leadership.outcomeUnknown() ? Status.UNAVAILABLE : Status.ABORTED;
+        throw status.withDescription(cause.getMessage()).asRuntimeException();
+      }
+      if (replica.status().state() == State.FAILED) {
+        throw Status.UNAVAILABLE
+            .withDescription("Consensus replica stopped, outcome unknown")
+            .asRuntimeException();
+      }
+      if (cause instanceof RuntimeException runtime) {
+        throw runtime;
+      }
+      throw new CompletionException(cause);
+    });
   }
 
   private static void requireReady(CompletableFuture<Void> ready) {

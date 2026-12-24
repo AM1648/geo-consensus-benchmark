@@ -14,11 +14,13 @@ import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.RegionId;
 import org.geoconsensus.common.config.ClusterConfig;
 import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.common.kv.BenchmarkData;
 import org.geoconsensus.paxos.PaxosQuorums;
 import org.geoconsensus.raft.RaftNode;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcLimits;
+import org.geoconsensus.wpaxos.WpaxosQuorums;
 import org.snakeyaml.engine.v2.api.Load;
 import org.snakeyaml.engine.v2.api.LoadSettings;
 
@@ -34,7 +36,9 @@ record NodeSettings(
     int replicationWindow,
     GrpcLimits grpc,
     Map<NodeId, Double> geoScoresMs,
-    PaxosQuorums paxosQuorums) {
+    PaxosQuorums paxosQuorums,
+    WpaxosSettings wpaxos) {
+  record WpaxosSettings(WpaxosQuorums quorums, long seed, int keys) {}
 
   static NodeSettings load(Path path) throws IOException {
     var loader = new Load(LoadSettings.builder().build());
@@ -46,7 +50,7 @@ record NodeSettings(
               List.of(
                   "nodeId", "dataDirectory", "members", "timingMs", "seed", "walMode", "limits"));
       if (raw instanceof Map<?, ?> map) {
-        for (String optional : List.of("geoScoresMs", "protocol", "simulationQuorums")) {
+        for (String optional : List.of("geoScoresMs", "protocol", "simulationQuorums", "wpaxos")) {
           if (map.containsKey(optional)) {
             required.add(optional);
           }
@@ -113,7 +117,7 @@ record NodeSettings(
     }
     PaxosQuorums paxos =
         switch (protocol) {
-          case "raft", "raft-geolm" -> null;
+          case "raft", "raft-geolm", "wpaxos" -> null;
           case "multipaxos" -> PaxosQuorums.majority(nodes.size());
           case "flexible-multipaxos" -> {
             if (config.containsKey("simulationQuorums")) {
@@ -130,12 +134,42 @@ record NodeSettings(
           }
           default -> throw new IllegalArgumentException("Unknown node protocol: " + protocol);
         };
-    if (config.containsKey("geoScoresMs") && paxos != null
+    if (config.containsKey("geoScoresMs") && (paxos != null || protocol.equals("wpaxos"))
         || protocol.equals("raft-geolm") && !config.containsKey("geoScoresMs")) {
       throw new IllegalArgumentException("Geographic scores apply only to GeoLM");
     }
     if (paxos != null && (2 * window + 8 > grpc.inFlightCalls() - intake || window > intake)) {
       throw new IllegalArgumentException("Insufficient Paxos peer call capacity");
+    }
+    if (config.containsKey("wpaxos") != protocol.equals("wpaxos")) {
+      throw new IllegalArgumentException("Only WPaxos uses the wpaxos node settings");
+    }
+    WpaxosSettings wpaxos = null;
+    if (protocol.equals("wpaxos")) {
+      var wp = fields(config.get("wpaxos"), "wpaxos", "seed", "keys", "nearby");
+      if (!(wp.get("nearby") instanceof Map<?, ?> distances)) {
+        throw new IllegalArgumentException(
+            "wpaxos.nearby must contain every region's ordered neighbors");
+      }
+      var nearby = new HashMap<RegionId, List<RegionId>>();
+      for (var entry : distances.entrySet()) {
+        if (!(entry.getKey() instanceof String region)
+            || !(entry.getValue() instanceof List<?> order)
+            || order.stream().anyMatch(value -> !(value instanceof String))) {
+          throw new IllegalArgumentException("Invalid WPaxos neighbors");
+        }
+        nearby.put(
+            new RegionId(region),
+            order.stream().map(value -> new RegionId((String) value)).toList());
+      }
+      int keys = integer(wp, "keys");
+      if (keys < 1
+          || keys > BenchmarkData.KEY_COUNT
+          || window > intake
+          || 3 * window + 8 > grpc.inFlightCalls() - intake) {
+        throw new IllegalArgumentException("Invalid WPaxos key or peer capacity");
+      }
+      wpaxos = new WpaxosSettings(new WpaxosQuorums(cluster, nearby), number(wp, "seed"), keys);
     }
     var peerTimeout = duration(timing, "peerTimeout");
     var geoScores = new HashMap<NodeId, Double>();
@@ -174,7 +208,8 @@ record NodeSettings(
         window,
         grpc,
         Map.copyOf(geoScores),
-        paxos);
+        paxos,
+        wpaxos);
   }
 
   private static Map<?, ?> fields(Object value, String label, String... names) {

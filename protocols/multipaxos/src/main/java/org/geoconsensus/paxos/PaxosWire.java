@@ -9,17 +9,17 @@ import org.geoconsensus.paxos.proto.v1.Peer;
 import org.geoconsensus.transport.grpc.KvWire;
 
 /** Wire encoding shared by the Paxos peer service and its versioned WAL payload. */
-final class PaxosWire {
+public final class PaxosWire {
   private PaxosWire() {}
 
-  static Peer.Ballot encode(PaxosRecord.Ballot ballot) {
+  public static Peer.Ballot encode(PaxosRecord.Ballot ballot) {
     return Peer.Ballot.newBuilder()
         .setCounter(ballot.counter())
         .setOwner(ballot.owner().value())
         .build();
   }
 
-  static PaxosRecord.Ballot decode(Peer.Ballot ballot) {
+  public static PaxosRecord.Ballot decode(Peer.Ballot ballot) {
     return new PaxosRecord.Ballot(ballot.getCounter(), new NodeId(ballot.getOwner()));
   }
 
@@ -27,7 +27,7 @@ final class PaxosWire {
     return Peer.Position.newBuilder().setBallot(encode(ballot)).setSlot(slot).build();
   }
 
-  static Peer.Value encode(PaxosRecord.Value value) {
+  public static Peer.Value encode(PaxosRecord.Value value) {
     var wire = Peer.Value.newBuilder().setPosition(position(value.ballot(), value.slot()));
     if (value.command() == null) {
       wire.setNoOp(Empty.getDefaultInstance());
@@ -37,7 +37,7 @@ final class PaxosWire {
     return wire.build();
   }
 
-  static PaxosRecord.Value decode(Peer.Value value) {
+  public static PaxosRecord.Value decode(Peer.Value value) {
     var position = value.getPosition();
     return new PaxosRecord.Value(
         decode(position.getBallot()),
@@ -49,7 +49,7 @@ final class PaxosWire {
         });
   }
 
-  static Peer.Decision encode(PaxosRecord.Decision decision) {
+  public static Peer.Decision encode(PaxosRecord.Decision decision) {
     var voters = new ArrayList<>(decision.voters());
     voters.sort(Comparator.comparingInt(NodeId::value));
     var wire = Peer.Decision.newBuilder().setValue(encode(decision.value()));
@@ -57,7 +57,7 @@ final class PaxosWire {
     return wire.build();
   }
 
-  static PaxosRecord.Decision decode(Peer.Decision decision) {
+  public static PaxosRecord.Decision decode(Peer.Decision decision) {
     var voters = Set.copyOf(decision.getVotersList().stream().map(NodeId::new).toList());
     if (voters.size() != decision.getVotersCount()) {
       throw new IllegalArgumentException("Duplicate Paxos decision voter");
@@ -65,7 +65,7 @@ final class PaxosWire {
     return new PaxosRecord.Decision(decode(decision.getValue()), voters);
   }
 
-  static Peer.Packet encode(PaxosMessage message) {
+  public static Peer.Packet encode(PaxosMessage message) {
     var packet = Peer.Packet.newBuilder();
     switch (message) {
       case PaxosMessage.Prepare prepare ->
@@ -89,7 +89,7 @@ final class PaxosWire {
     return packet.build();
   }
 
-  static PaxosMessage decode(Peer.Packet packet) {
+  public static PaxosMessage decode(Peer.Packet packet) {
     return switch (packet.getBodyCase()) {
       case PREPARE ->
           new PaxosMessage.Prepare(

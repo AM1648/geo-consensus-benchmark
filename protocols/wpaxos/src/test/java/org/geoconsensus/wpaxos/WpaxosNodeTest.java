@@ -1,0 +1,185 @@
+package org.geoconsensus.wpaxos;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
+import org.geoconsensus.common.ClientId;
+import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.RequestId;
+import org.geoconsensus.common.kv.BenchmarkData;
+import org.geoconsensus.common.kv.KvCommand;
+import org.geoconsensus.common.kv.KvResult;
+import org.geoconsensus.common.runtime.ProtocolRuntime;
+import org.geoconsensus.common.time.DeterministicScheduler;
+import org.geoconsensus.statemachine.KvStateMachine;
+import org.geoconsensus.storage.SimulatedDisk;
+import org.geoconsensus.transport.SimulatedNetwork;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class WpaxosNodeTest {
+  @Test
+  void bootstrapsBalancedOwnersThenMovesOneKeyAfterDistinctForwardedDemand() {
+    var cluster = new Cluster();
+    cluster.startAll();
+    cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().initialized()));
+    assertThat(cluster.nodes).allMatch(node -> node.progress().keysOwned() == 1);
+
+    var initialOwner = cluster.genesis.candidate(0);
+    var remote = new NodeId((initialOwner.value() + 1) % 3);
+    var original = cluster.nodes.get(initialOwner.value());
+    var replacement = cluster.nodes.get(remote.value());
+    var same = get(0, 1);
+    KvResult previous = null;
+    for (int retry = 0; retry < 5; retry++) {
+      var read = original.propose(same, remote, false).toCompletableFuture();
+      cluster.await(read);
+      assertThat(read.join()).isInstanceOf(KvResult.Get.class);
+      previous = read.join();
+    }
+    assertThat(original.progress().moves()).isZero();
+
+    var second = original.propose(get(0, 2), remote, false).toCompletableFuture();
+    var third = original.propose(get(0, 3), remote, false).toCompletableFuture();
+    cluster.await(second);
+    cluster.await(third);
+    cluster.until(
+        () -> replacement.progress().keysOwned() == 2 && original.progress().keysOwned() == 0);
+    assertThat(replacement.ownerHint(get(0, 4))).isEqualTo(remote);
+    var changed =
+        new KvCommand.Put(
+            new RequestId(new ClientId("test"), 4),
+            BenchmarkData.key(0),
+            BenchmarkData.writeValue(8));
+    cluster.await(replacement.propose(changed).toCompletableFuture());
+    var read = replacement.propose(same).toCompletableFuture();
+    cluster.await(read);
+    assertThat(read).isCompletedWithValue(previous);
+    assertThat(original.progress().moves()).isOne();
+  }
+
+  @Test
+  void survivingZonesAcquireAfterOwnerCrashAndRecoverLearnerFromSnapshot(@TempDir Path temp)
+      throws Exception {
+    var cluster = new Cluster();
+    cluster.startAll();
+    cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().initialized()));
+    var owner = cluster.genesis.candidate(0);
+    int target = owner.value();
+    var first = cluster.nodes.get(target);
+    var old = get(0, 1);
+    var value = first.propose(old).toCompletableFuture();
+    cluster.await(value);
+    var snapshot = temp.resolve("snap");
+    cluster.await(first.snapshot(snapshot).toCompletableFuture());
+    cluster.crash(target);
+
+    int newOwner = (target + 1) % 3;
+    var write =
+        new KvCommand.Put(
+            new RequestId(new ClientId("test"), 2),
+            BenchmarkData.key(0),
+            BenchmarkData.writeValue(3));
+    var written = cluster.nodes.get(newOwner).propose(write).toCompletableFuture();
+    cluster.await(written);
+    assertThat(written).isCompletedWithValue(KvResult.Put.OK);
+
+    cluster.start(target, WpaxosSnapshot.loadOrGenesis(snapshot, 3));
+    cluster.until(() -> cluster.nodes.get(target).progress().applied() >= 2);
+    assertThat(cluster.nodes.get(target).progress().keysOwned()).isZero();
+    var retry = cluster.nodes.get(newOwner).propose(old).toCompletableFuture();
+    cluster.await(retry);
+    assertThat(retry).isCompletedWithValue(value.join());
+    var latest = cluster.nodes.get(newOwner).propose(get(0, 3)).toCompletableFuture();
+    cluster.await(latest);
+    assertThat(latest).isCompletedWithValue(new KvResult.Get(write.value()));
+  }
+
+  private static KvCommand get(int key, int index) {
+    return new KvCommand.Get(new RequestId(new ClientId("test"), index), BenchmarkData.key(key));
+  }
+
+  private static final class Cluster {
+    final WpaxosQuorums quorum = WpaxosQuorumsTest.quorums(new int[] {1, 1, 1});
+    final WpaxosGenesis genesis =
+        new WpaxosGenesis(List.of(new NodeId(0), new NodeId(1), new NodeId(2)), 3, 5);
+    final DeterministicScheduler time = new DeterministicScheduler(1, 20000);
+    final SimulatedNetwork<WpaxosPacket> network =
+        new SimulatedNetwork<>(time, quorum.members(), (a, b, message) -> List.of(1L));
+    final List<WpaxosNode> nodes = new ArrayList<>();
+    final List<SimulatedDisk<WpaxosStored>> disks = new ArrayList<>();
+    final List<SimulatedNetwork<WpaxosPacket>.Endpoint> endpoints = new ArrayList<>();
+
+    Cluster() {
+      for (int index = 0; index < 3; index++) {
+        nodes.add(null);
+        endpoints.add(null);
+        disks.add(new SimulatedDisk<>(time, 32, 1, 2));
+      }
+    }
+
+    void startAll() {
+      for (int index = 0; index < 3; index++) {
+        start(
+            index, new WpaxosSnapshot.Restored(new int[3], 0, KvStateMachine.withGenesisPrefix(3)));
+      }
+    }
+
+    void start(int at, WpaxosSnapshot.Restored snapshot) {
+      NodeId id = new NodeId(at);
+      var endpoint =
+          network.open(
+              id,
+              (from, packet) -> {
+                if (nodes.get(at).receive(from, packet) != ProtocolRuntime.Submission.ACCEPTED) {
+                  throw new RejectedExecutionException("Replica unavailable");
+                }
+              });
+      endpoints.set(at, endpoint);
+      var node =
+          new WpaxosNode(
+              id,
+              quorum,
+              genesis,
+              new WpaxosNode.Settings(10, 70, 120, 128, 4, 12, 3, 1000, 1000),
+              task -> time.schedule(0, task),
+              task -> time.schedule(2, task),
+              time,
+              time,
+              time.newRandomStream(),
+              disks.get(at).open(),
+              endpoint,
+              snapshot);
+      nodes.set(at, node);
+      node.start();
+    }
+
+    void crash(int at) {
+      nodes.get(at).abort(new IOException("Simulated crash"));
+      endpoints.get(at).close();
+      disks.get(at).crash();
+    }
+
+    void await(CompletableFuture<?> value) {
+      until(value::isDone);
+    }
+
+    void until(BooleanSupplier test) {
+      long limit = time.nanoTime() + 1500;
+      while (!test.getAsBoolean() && time.nanoTime() < limit) {
+        assertThat(time.runUntil(time.nanoTime() + 1, 10000).reachedDeadline()).isTrue();
+      }
+      assertThat(test.getAsBoolean())
+          .as(
+              "deadline %s, replicas %s",
+              limit, nodes.stream().map(node -> List.of(node.progress(), node.status())).toList())
+          .isTrue();
+    }
+  }
+}

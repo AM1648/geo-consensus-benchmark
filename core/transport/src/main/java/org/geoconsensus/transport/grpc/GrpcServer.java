@@ -69,6 +69,12 @@ public final class GrpcServer implements AutoCloseable {
         method, (sender, request) -> handler.apply(request), BindingKind.PEER_REQUEST);
   }
 
+  /** Binds a peer RPC that also needs the receiving context's fixed-membership sender. */
+  public static <Q extends MessageLite, R extends MessageLite> Binding<Q, R> peerRequest(
+      MethodDescriptor<Q, R> method, BiFunction<NodeId, Q, CompletionStage<R>> handler) {
+    return peerBinding(method, Objects.requireNonNull(handler), BindingKind.PEER_REQUEST);
+  }
+
   private static <Q extends MessageLite, R extends MessageLite> Binding<Q, R> peerBinding(
       MethodDescriptor<Q, R> method,
       BiFunction<NodeId, Q, CompletionStage<R>> handler,

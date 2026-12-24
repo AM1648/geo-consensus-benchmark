@@ -1,0 +1,14 @@
+{
+  "maxInfrastructureAttempts": 1,
+  "runs": [
+    {
+      "config": "raft-smoke.json",
+      "protocol": "wpaxos",
+      "debugNetwork": true,
+      "smokeKeys": 24,
+      "nodeLimits": {"intake": 64, "calls": 96, "messageBytes": 65536},
+      "fault": {"kind": "owner-crash"},
+      "timelineSeconds": {"warmup": 4, "inject": 10, "heal": 16, "measureEnd": 36}
+    }
+  ]
+}

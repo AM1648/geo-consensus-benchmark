@@ -97,7 +97,8 @@ def traffic(directory, start, stop, successes):
     fields = ("wanBytes", "intraBytes", "clientBytes", "wanMessages", "intraMessages", "clientMessages",
               "unsent", "walSyncs", "walSyncNanos", "walBytes", "proposalCommitCount",
               "proposalCommitNanos", "commitExecutionCount", "commitExecutionNanos", "phaseOneCount",
-              "phaseOneNanos", "phaseTwoCount", "phaseTwoNanos")
+              "phaseOneNanos", "phaseTwoCount", "phaseTwoNanos", "ownershipMoves",
+              "ownershipAcquired", "adaptiveOwnershipAcquired", "localOwnershipRequests", "ownershipRequests")
     for (node, incarnation), samples in sorted(groups.items()):
         covered = sorted((s for s in samples if start <= s["mono"] - epoch <= stop),
                          key=lambda s: s["mono"])

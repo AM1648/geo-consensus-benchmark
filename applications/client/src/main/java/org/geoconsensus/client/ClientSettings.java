@@ -14,6 +14,7 @@ import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.RegionId;
 import org.geoconsensus.common.config.ClusterConfig;
 import org.geoconsensus.common.config.NodeConfig;
+import org.geoconsensus.common.kv.BenchmarkData;
 import org.geoconsensus.transport.grpc.GrpcLimits;
 import org.snakeyaml.engine.v2.api.Load;
 import org.snakeyaml.engine.v2.api.LoadSettings;
@@ -33,8 +34,25 @@ record ClientSettings(
     int closedLoopConcurrency) {
 
   record Workload(
-      long seed, double globalRate, int readPercent, Distribution distribution, Locality locality) {
+      long seed,
+      double globalRate,
+      int readPercent,
+      Distribution distribution,
+      Locality locality,
+      int keys) {
+    Workload(
+        long seed,
+        double globalRate,
+        int readPercent,
+        Distribution distribution,
+        Locality locality) {
+      this(seed, globalRate, readPercent, distribution, locality, BenchmarkData.KEY_COUNT);
+    }
+
     Workload {
+      if (keys < 1 || keys > BenchmarkData.KEY_COUNT) {
+        throw new IllegalArgumentException("Invalid workload key count");
+      }
       if (!Double.isFinite(globalRate) || globalRate <= 0) {
         throw new IllegalArgumentException("globalRate must be finite and positive");
       }
@@ -119,6 +137,7 @@ record ClientSettings(
         fields(
             config.get("workload"),
             "workload",
+            Set.of("keys"),
             "seed",
             "globalRate",
             "readPercent",
@@ -143,7 +162,8 @@ record ClientSettings(
             rate.doubleValue(),
             integer(workload, "readPercent"),
             Distribution.valueOf(string(workload, "distribution")),
-            Locality.valueOf(string(workload, "locality"))),
+            Locality.valueOf(string(workload, "locality")),
+            workload.containsKey("keys") ? integer(workload, "keys") : BenchmarkData.KEY_COUNT),
         outstanding,
         integer(limits, "journalRows"),
         new GrpcLimits(outstanding, integer(limits, "messageBytes")),

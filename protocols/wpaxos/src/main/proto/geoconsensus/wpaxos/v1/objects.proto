@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package geoconsensus.wpaxos.v1;
+
+import "geoconsensus/kv/v1/kv.proto";
+import "geoconsensus/paxos/v1/peer.proto";
+import "google/protobuf/empty.proto";
+
+option java_package = "org.geoconsensus.wpaxos.proto.v1";
+
+service WpaxosPeer {
+  rpc Deliver(Packet) returns (google.protobuf.Empty);
+  rpc Forward(geoconsensus.kv.v1.KvRequest) returns (geoconsensus.kv.v1.KvResponse);
+}
+
+message KeyMessage {
+  uint32 key = 1;
+  geoconsensus.paxos.v1.Packet message = 2;
+}
+
+message Move {
+  uint32 key = 1;
+  geoconsensus.paxos.v1.Ballot owner = 2;
+}
+
+message History {
+  uint32 after = 1;
+  KeyRecord record = 2;
+}
+
+message Packet {
+  oneof body {
+    KeyMessage object_message = 1;
+    Move move = 2;
+    uint32 read_history = 3;
+    History history = 4;
+  }
+}
+
+message KeyRecord {
+  uint32 key = 1;
+  oneof body {
+    geoconsensus.paxos.v1.Ballot promise = 2;
+    geoconsensus.paxos.v1.Value acceptance = 3;
+    geoconsensus.paxos.v1.Decision decision = 4;
+  }
+}
+
+message WalEntry {
+  uint32 version = 1;
+  oneof body {
+    KeyRecord transition = 2;
+    google.protobuf.Empty initialized = 3;
+  }
+}

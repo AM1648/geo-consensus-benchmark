@@ -26,7 +26,7 @@ NETWORK = ROOT / "configurations/network/wan-atlas-2026-11.json"
 PROGRESS = re.compile(r'(\w+)="(-?\d+)"')
 LOG_VALUES = re.compile(r'(\w+)="([^"]*)"')
 CLUSTER_PORT = 18080
-FAULTS = ("none", "node-crash", "region-crash", "region-partition", "leader-crash")
+FAULTS = ("none", "node-crash", "region-crash", "region-partition", "leader-crash", "owner-crash")
 
 
 def command(*args, timeout=90, check=True, input=None):
@@ -60,7 +60,7 @@ class Plan:
         self.config = json.loads(path.read_text())
         self.config.update(overrides or {})
         self.protocol = self.config.get("protocol", "raft")
-        if self.protocol not in ("raft", "raft-geolm", "multipaxos", "flexible-multipaxos"):
+        if self.protocol not in ("raft", "raft-geolm", "multipaxos", "flexible-multipaxos", "wpaxos"):
             raise ValueError(f"Unknown benchmark protocol: {self.protocol}")
         self.network_path = (path.parent / self.config.get("networkManifest", str(NETWORK))).resolve()
         manifest = json.loads(self.network_path.read_text()) if self.network_path.exists() else {}
@@ -89,6 +89,25 @@ class Plan:
                                      "host": str(next(addresses)), "port": CLUSTER_PORT})
         self.client_ips = {region: str(next(addresses)) for region in self.regions}
         self.paxos = self.protocol in ("multipaxos", "flexible-multipaxos")
+        self.wpaxos = self.protocol == "wpaxos"
+        self.wpaxos_config = None
+        if self.wpaxos:
+            if any(count % 2 == 0 for count in shape.values()):
+                raise ValueError("WPaxos requires odd-sized zones")
+            keys = self.config.get("smokeKeys", 100_000)
+            if (type(keys) is not int or not len(self.regions) <= keys <= 100_000
+                    or ("smokeKeys" in self.config and not self.smoke)):
+                raise ValueError("WPaxos reduced key counts are for smoke runs")
+            self.wpaxos_config = {
+                "seed": self.config["workload"]["seed"], "keys": keys,
+                "nearby": {source: sorted((target for target in self.regions if target != source),
+                                          key=lambda target: (self.matrix.link(source, target).rtt, target))
+                           for source in self.regions},
+            }
+        elif "smokeKeys" in self.config:
+            raise ValueError("smokeKeys is reserved for WPaxos smoke")
+        if "keys" in self.config["workload"]:
+            raise ValueError("Benchmark workload keys are derived from the run profile")
         self.quorums = None
         if self.paxos:
             size = len(self.members)
@@ -109,6 +128,8 @@ class Plan:
         self.kind = self.fault["kind"]
         if self.kind not in FAULTS:
             raise ValueError(f"Unknown fault: {self.kind}")
+        if (self.kind == "owner-crash" and not self.wpaxos) or (self.kind == "leader-crash" and self.wpaxos):
+            raise ValueError("Targeted fault type does not match the protocol")
         if self.kind.startswith("region-") and self.fault.get("region") not in self.regions:
             raise ValueError("Regional fault requires a member region")
         if self.kind == "node-crash" and self.fault.get("node") not in range(len(self.members)):
@@ -117,6 +138,8 @@ class Plan:
         self.require_initial_leader = self.config.get("requireInitialLeader", False)
         if type(self.require_initial_leader) is not bool:
             raise ValueError("requireInitialLeader must be boolean")
+        if self.wpaxos and self.require_initial_leader:
+            raise ValueError("WPaxos establishes initial ownership per key")
         limits = self.config["nodeLimits"]
         self.geo_scores = self.matrix.geographic_scores(self.members) if self.protocol == "raft-geolm" else {}
         if "replicationWindow" in limits:
@@ -128,6 +151,8 @@ class Plan:
             raise ValueError("GeoLM requires a peer call slot for TimeoutNow")
         if self.paxos and limits["calls"] - limits["intake"] < 2 * limits.get("replicationWindow", 4) + 8:
             raise ValueError("Paxos peer call capacity is too small")
+        if self.wpaxos and limits["calls"] - limits["intake"] < 3 * limits.get("replicationWindow", 4) + 8:
+            raise ValueError("WPaxos peer call capacity is too small")
         if self.preferred not in range(len(self.members)):
             raise ValueError("Requested initial leader is outside the topology")
         if self.smoke:
@@ -163,10 +188,11 @@ class Plan:
         return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
                 "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "representative-peer-rtt-v2",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
-                "requestedInitialLeader": self.preferred,
+                "requestedInitialLeader": None if self.wpaxos else self.preferred,
                 **({"protocol": self.protocol} if self.protocol != "raft" else {}),
                 **({"geoScoresMs": self.geo_scores} if self.geo_scores else {}),
-                **({"quorums": self.quorums} if self.paxos else {})}
+                **({"quorums": self.quorums} if self.paxos else {}),
+                **({"wpaxos": self.wpaxos_config} if self.wpaxos else {})}
 
 
 def service_limits(resources):
@@ -199,6 +225,8 @@ def render(plan, directory, epoch_ms=0):
             node_config["protocol"] = plan.protocol
             if plan.smoke and plan.protocol == "flexible-multipaxos":
                 node_config["simulationQuorums"] = plan.quorums
+        if plan.wpaxos:
+            node_config.update(protocol="wpaxos", wpaxos=plan.wpaxos_config)
         json_write(local / "node.json", node_config)
         (local / "shape.sh").write_text(plan.matrix.script(member, plan.members, plan.seed,
                                           plan.config["queuePackets"], plan.config["ceilingMbit"]))
@@ -207,6 +235,8 @@ def render(plan, directory, epoch_ms=0):
                                       BENCH_PROGRESS="1", BENCH_COUNTER_SCHEDULE="/sync/counter-schedule")
         if plan.geo_scores or (plan.paxos and plan.require_initial_leader):
             service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
+        if plan.wpaxos:
+            service["environment"]["BENCH_WPAXOS_EVIDENCE"] = "/sync"
         service.update(image=plan.image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
                        cap_add=["NET_ADMIN", "NET_RAW", "SETUID", "SETGID"],
                        volumes=[f"{local}/node.json:/config/node.json:ro", f"{local}/shape.sh:/config/shape.sh:ro",
@@ -217,9 +247,11 @@ def render(plan, directory, epoch_ms=0):
         local = directory / name
         local.mkdir(exist_ok=True)
         (local / "results").mkdir(exist_ok=True)
+        workload = (dict(plan.config["workload"], keys=plan.wpaxos_config["keys"])
+                    if plan.wpaxos and plan.smoke else plan.config["workload"])
         json_write(local / "client.json", {"runId": directory.parent.name, "region": region, "incarnation": 0,
                    "outputDirectory": "/results", "startEpochMillis": epoch_ms,
-                   "durationMs": round(plan.timeline["measureEnd"] * 1000), "workload": plan.config["workload"],
+                   "durationMs": round(plan.timeline["measureEnd"] * 1000), "workload": workload,
                    "limits": plan.config["clientLimits"], "members": plan.members,
                    "closedLoopConcurrency": plan.closed_loop})
         service = service_limits(plan.client_resources)
@@ -250,7 +282,7 @@ class Compose:
     def progress(self, logs=None):
         rows = []
         for line in (self.logs() if logs is None else logs).splitlines():
-            if " raft_progress " in line or " paxos_progress " in line:
+            if any(f" {family}_progress " in line for family in ("raft", "paxos", "wpaxos")):
                 row = {key: int(value) for key, value in PROGRESS.findall(line)}
                 if " paxos_progress " in line:
                     tail = dict(LOG_VALUES.findall(line))["decidedTail"]
@@ -371,6 +403,38 @@ def wait_leader(compose, members, seconds=70, paxos=False):
                 return leaders[0]
         time.sleep(0.25)
     raise RuntimeError("The replicas did not establish a common ready leader")
+
+
+def wait_wpaxos(compose, plan):
+    deadline = time.monotonic() + (70 if plan.smoke else 600)
+    while time.monotonic() < deadline:
+        latest = {row["node"]: row for row in compose.progress()}
+        if len(latest) == len(plan.members) and all(row.get("initialized") == 1 for row in latest.values()):
+            return latest
+        time.sleep(.5)
+    raise RuntimeError("WPaxos did not finish balanced initial Phase 1")
+
+
+def wpaxos_frontier(directory, members, target_ids):
+    signal = directory / "sync" / "wpaxos-capture"
+    signal.touch()
+    files = {m["id"]: directory / f"node-{m['id']}" / "data/wpaxos-frontier.json"
+             for m in members if m["id"] not in target_ids}
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline and not all(path.exists() for path in files.values()):
+        time.sleep(.05)
+    samples = {node: json.loads(path.read_text()) for node, path in files.items() if path.exists()}
+    slots = {}
+    for sample in samples.values():
+        for key, decided in sample["decisions"].items():
+            slots.setdefault(key, set()).update(decided)
+    if samples:
+        reference = directory / "sync" / "wpaxos-reference"
+        pending = reference.with_suffix(".tmp")
+        pending.write_text("".join(f"{key} {max(decided)}\n" for key, decided in sorted(slots.items()) if decided))
+
+        pending.replace(reference)
+    return samples, {key: sorted(decided) for key, decided in slots.items()}
 
 
 def measure_peer(compose, a, b, expected, packets, interval):
@@ -574,6 +638,13 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
                         "rolesBefore": latest, "error": reason})
             raise AttemptFailure("FAULT_NOT_EXECUTABLE", reason)
         target = [plan.members[leaders[0]["node"]]]
+    elif kinds == "owner-crash":
+        fresh = [row for row in latest.values() if time.monotonic_ns() - row["mono"] < 3_000_000_000
+                 and row["recentOwnedKeys"] > 0]
+        if not fresh:
+            raise AttemptFailure("FAULT_NOT_EXECUTABLE", "WPaxos had no recently active owner to target")
+        owner = min(fresh, key=lambda row: (-row["recentOwnedKeys"], row["node"]))
+        target = [plan.members[owner["node"]]]
     elif kinds == "node-crash":
         target = [plan.members[plan.fault["node"]]]
     else:
@@ -600,6 +671,11 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     fresh = [row for row in frontier_samples.values() if sampled_at - row["mono"] < 3_000_000_000]
     event["survivingFrontierSamples"] = fresh
     event["referenceCommit"] = max((row["commit"] for row in fresh), default=None)
+    if plan.wpaxos:
+        event["referenceCommit"] = None
+        samples, slots = wpaxos_frontier(compose.directory, plan.members, target_ids)
+        event["wpaxosFrontierSamples"] = samples
+        event["referenceDecidedSlots"] = slots
     if plan.paxos:
         prefix = event["referenceCommit"]
         event["referenceDecidedTail"] = sorted({slot for row in fresh for slot in row["decidedTail"]
@@ -640,7 +716,8 @@ def identify(plan):
 
 
 def quarantine_path(results, effective):
-    family = ("paxos" if effective.get("protocol") in ("multipaxos", "flexible-multipaxos") else "raft")
+    family = {"wpaxos": "wpaxos", "multipaxos": "paxos", "flexible-multipaxos": "paxos"}.get(
+        effective.get("protocol"), "raft")
     return results / f"{family}-quarantine" / (effective["image"]["id"].removeprefix("sha256:") + ".json")
 
 
@@ -714,9 +791,13 @@ def run(plan, results):
             env["qdiscScriptSha256"] = {str(m["id"]): sha(directory / f"node-{m['id']}" / "shape.sh")
                                          for m in plan.members}
             active = True
-            compose("up", "-d", f"node-{plan.preferred}")
+            if not plan.wpaxos:
+                compose("up", "-d", f"node-{plan.preferred}")
             compose("up", "-d")
-            env["initialLeader"] = wait_leader(compose, plan.members, paxos=plan.paxos)
+            if plan.wpaxos:
+                env["initialOwnership"] = wait_wpaxos(compose, plan)
+            else:
+                env["initialLeader"] = wait_leader(compose, plan.members, paxos=plan.paxos)
             ready_nodes.update(f"node-{m['id']}" for m in plan.members)
             advance("networkPreflight")
             env["containerTc"] = compose.node(plan.members[0], "tc", "-V").stdout.strip()
@@ -812,12 +893,19 @@ def run(plan, results):
             if plan.geo_scores:
                 json_write(directory / "geo-transfers.json", transfer_events(logs))
             if restored:
-                frontier = fault["referenceCommit"]
-                if fault.get("referenceDecidedTail"):
-                    frontier = max(frontier, max(fault["referenceDecidedTail"]))
-                fault["catchUp"] = {str(node): next(
-                    (r["mono"] for r in progress if r["node"] == node and r["mono"] >= fault["healMonoNs"]
-                     and frontier is not None and r["applied"] >= frontier), None) for node in ids}
+                if plan.wpaxos:
+                    fault["catchUp"] = {}
+                    for node in ids:
+                        evidence = directory / f"node-{node}" / "data/wpaxos-catchup"
+                        observed = int(evidence.read_text()) if evidence.exists() else None
+                        fault["catchUp"][str(node)] = max(observed, fault["healedMonoNs"]) if observed is not None else None
+                else:
+                    frontier = fault["referenceCommit"]
+                    if fault.get("referenceDecidedTail"):
+                        frontier = max(frontier, max(fault["referenceDecidedTail"]))
+                    fault["catchUp"] = {str(node): next(
+                        (r["mono"] for r in progress if r["node"] == node and r["mono"] >= fault["healMonoNs"]
+                         and frontier is not None and r["applied"] >= frontier), None) for node in ids}
                 json_write(directory / "fault.json", fault)
             json_write(directory / "env.json", env)
             write_report(directory)
