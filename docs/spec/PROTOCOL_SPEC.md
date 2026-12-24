@@ -142,6 +142,10 @@ voters rotated across keys. A slow campaign then solicits remaining eligible pee
 same quorum check and durable promises. Learners scan bounded windows of peer decision
 inventories, request only missing slots, and advance across positions backed by durable decisions.
 Fetched values retain their original Phase 2 certificate and use the same per-key apply path.
+History inventory and durable reads can run while a WAL write is outstanding. Each has bounded
+admission, and decisions from the current history peer share WAL turns with ordinary work.
+After replay, the first sweep starts near the local journal length and checks for recent
+decisions. Later sweeps still verify the older prefix because journal order can differ by peer.
 
 
 ### WPaxos transition and durability audit (M6-001)

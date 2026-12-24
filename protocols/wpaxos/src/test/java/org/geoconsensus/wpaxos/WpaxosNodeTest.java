@@ -19,6 +19,8 @@ import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
 import org.geoconsensus.common.runtime.ProtocolRuntime;
 import org.geoconsensus.common.time.DeterministicScheduler;
+import org.geoconsensus.paxos.PaxosMessage;
+import org.geoconsensus.paxos.PaxosRecord;
 import org.geoconsensus.statemachine.KvStateMachine;
 import org.geoconsensus.storage.SimulatedDisk;
 import org.geoconsensus.transport.SimulatedNetwork;
@@ -152,6 +154,57 @@ class WpaxosNodeTest {
     assertThat(latest).isCompletedWithValue(new KvResult.Get(write.value()));
   }
 
+  @Test
+  void servesDurableHistoryAndObservesAppliedStateWhileAnotherPromiseIsSyncing() {
+    var replies = new ArrayList<WpaxosPacket>();
+    var cluster =
+        new Cluster(
+            (from, to, packet) -> {
+              if (from.value() == 0 && to.value() == 1) {
+                replies.add(packet);
+              }
+              return List.of(1L);
+            },
+            40);
+    cluster.startAll();
+    cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().initialized()));
+    int key = 0;
+    var receiver = cluster.nodes.get(0);
+    var written =
+        cluster
+            .nodes
+            .get(cluster.genesis.candidate(key).value())
+            .propose(get(key, 1))
+            .toCompletableFuture();
+    cluster.await(written);
+    cluster.until(() -> receiver.progress().applied() == 1);
+    var peer = new NodeId(1);
+    replies.clear();
+
+    assertThat(
+            receiver.receive(
+                peer,
+                new WpaxosPacket.ObjectMessage(
+                    1, new PaxosMessage.Prepare(new PaxosRecord.Ballot(20, peer), 0))))
+        .isEqualTo(ProtocolRuntime.Submission.ACCEPTED);
+    cluster.advance(1);
+    var ordinary = receiver.frontier().toCompletableFuture();
+    var observed = receiver.appliedThrough(java.util.Map.of(key, 1)).toCompletableFuture();
+    receiver.receive(peer, new WpaxosPacket.ReadHistory(0));
+    receiver.receive(peer, new WpaxosPacket.ObjectMessage(key, new PaxosMessage.Fetch(1)));
+    cluster.advance(5);
+
+    assertThat(ordinary).isNotDone();
+    assertThat(observed).isCompletedWithValue(true);
+    assertThat(replies).contains(new WpaxosPacket.History(0, new WpaxosPacket.Slot(key, 1)));
+    assertThat(replies)
+        .anyMatch(packet ->
+            packet instanceof WpaxosPacket.ObjectMessage reply
+                && reply.key() == key
+                && reply.message() instanceof PaxosMessage.Learn);
+    cluster.await(ordinary);
+  }
+
   private static KvCommand get(int key, int index) {
     return new KvCommand.Get(new RequestId(new ClientId("test"), index), BenchmarkData.key(key));
   }
@@ -171,11 +224,15 @@ class WpaxosNodeTest {
     }
 
     Cluster(SimulatedNetwork.DeliveryPlan<WpaxosPacket> delivery) {
+      this(delivery, 2);
+    }
+
+    Cluster(SimulatedNetwork.DeliveryPlan<WpaxosPacket> delivery, long syncDelay) {
       network = new SimulatedNetwork<>(time, quorum.members(), delivery);
       for (int index = 0; index < 3; index++) {
         nodes.add(null);
         endpoints.add(null);
-        disks.add(new SimulatedDisk<>(time, 32, 1, 2));
+        disks.add(new SimulatedDisk<>(time, 32, 1, syncDelay));
       }
     }
 

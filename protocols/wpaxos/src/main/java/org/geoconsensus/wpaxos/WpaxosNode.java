@@ -125,6 +125,12 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
   private record Tick() implements Input {}
 
+  private record HistoryTick() implements Input {}
+
+  private record HistoryInput(Incoming incoming) implements Input {}
+
+  private record HistoryLearn(Incoming incoming) implements Input {}
+
   private record ReadFrontier(CompletableFuture<Map<Integer, List<Integer>>> result)
       implements Input {}
 
@@ -281,6 +287,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private final WpaxosDemand.Policy policy;
   private final ProtocolRuntime<Input, Effect, Result> runtime;
   private final Semaphore intake;
+  private final Semaphore historyIntake;
+  private final Semaphore historyLearnIntake;
   private final Semaphore callers;
   private final Semaphore snapshots = new Semaphore(1);
   private final Set<CompletableFuture<?>> waiters = ConcurrentHashMap.newKeySet();
@@ -296,6 +304,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private final List<NodeId> historyPeers;
   private final Map<NodeId, Set<WpaxosPacket>> sends = new HashMap<>();
   private final ArrayDeque<Input> deferred = new ArrayDeque<>();
+  private final ArrayDeque<Incoming> historyLearns = new ArrayDeque<>();
   private final int sendSlots;
 
   private Consumer<Effect> emit;
@@ -309,6 +318,11 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private int bootstrapCursor;
   private int historyPeer;
   private WpaxosHistory history;
+  private volatile NodeId historySource;
+  private boolean serveHistoryLearn = true;
+  private int restartHistoryOffset;
+  private int restartHistoryPeers;
+  private boolean scanningSuffix;
   private long historyPositions;
   private long historyFetches;
   private long initializationStart;
@@ -373,6 +387,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
             .sorted(java.util.Comparator.comparingInt(NodeId::value))
             .toList();
     intake = new Semaphore(settings.capacity());
+    historyIntake = new Semaphore(settings.window());
+    historyLearnIntake = new Semaphore(settings.window());
     callers = new Semaphore(settings.capacity());
     sendSlots = 3 * settings.window() + 8;
     policy =
@@ -421,7 +437,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
                           },
                           execution);
                 },
-            settings.capacity() + 1,
+            settings.capacity() + 2 * settings.window() + 2,
             sendSlots * histories.size() + 4);
     runtime
         .termination()
@@ -479,7 +495,22 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     if (local.equals(from) || !quorum.members().contains(from)) {
       throw new IllegalArgumentException("Invalid WPaxos peer");
     }
-    return submit(new Incoming(from, Objects.requireNonNull(packet)));
+    var incoming = new Incoming(from, Objects.requireNonNull(packet));
+    if (packet instanceof WpaxosPacket.ReadHistory
+        || packet instanceof WpaxosPacket.History
+        || packet instanceof WpaxosPacket.ObjectMessage object
+            && object.message() instanceof PaxosMessage.Fetch) {
+      return submit(new HistoryInput(incoming), historyIntake);
+    }
+    if (from.equals(historySource)
+        && packet instanceof WpaxosPacket.ObjectMessage object
+        && object.message() instanceof PaxosMessage.Learn) {
+      Submission result = submit(new HistoryLearn(incoming), historyLearnIntake);
+      if (result != Submission.OVERLOADED) {
+        return result;
+      }
+    }
+    return submit(incoming);
   }
 
   @Override
@@ -530,7 +561,11 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   public CompletionStage<Boolean> appliedThrough(Map<Integer, Integer> reference) {
     var reply = new CompletableFuture<Boolean>();
     track(reply);
-    requireSubmitted(new CheckApplied(Map.copyOf(reference), reply), reply);
+    if (submit(new CheckApplied(Map.copyOf(reference), reply), historyIntake)
+        != Submission.ACCEPTED) {
+      reply.completeExceptionally(
+          new RejectedExecutionException("WPaxos evidence intake unavailable"));
+    }
     return reply.minimalCompletionStage();
   }
 
@@ -546,12 +581,16 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   }
 
   private Submission submit(Input input) {
-    if (!intake.tryAcquire()) {
+    return submit(input, intake);
+  }
+
+  private Submission submit(Input input, Semaphore permits) {
+    if (!permits.tryAcquire()) {
       return Submission.OVERLOADED;
     }
     var result = runtime.submit(input);
     if (result != Submission.ACCEPTED) {
-      intake.release();
+      permits.release();
     }
     return result;
   }
@@ -564,17 +603,46 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           waiting = new Replay();
           emit.accept(waiting);
         }
-        case ProtocolEvent.Input<Input, Effect, Result> input -> deferred.addLast(input.value());
+        case ProtocolEvent.Input<Input, Effect, Result> input -> {
+          switch (input.value()) {
+            case HistoryInput repair -> {
+              historyIntake.release();
+              if (ready.isDone()) {
+                readHistory(repair.incoming());
+              }
+            }
+            case HistoryTick ignored -> historyTick();
+            case HistoryLearn repair -> historyLearns.addLast(repair.incoming());
+            case CheckApplied check -> {
+              historyIntake.release();
+              check
+                  .result()
+                  .complete(
+                      ready.isDone()
+                          && check.prefixes().entrySet().stream()
+                              .allMatch(entry -> prefixes[entry.getKey()] >= entry.getValue()));
+            }
+            default -> deferred.addLast(input.value());
+          }
+        }
         case ProtocolEvent.EffectCompleted<Input, Effect, Result> done -> completed(done);
         case ProtocolEvent.Stopped<Input, Effect, Result> ignored ->
             throw new IllegalStateException("WPaxos process stops with abort");
       }
-      while (waiting == null && !deferred.isEmpty()) {
-        Input input = deferred.removeFirst();
-        if (!(input instanceof Tick)) {
-          intake.release();
+      while (waiting == null && (!deferred.isEmpty() || !historyLearns.isEmpty())) {
+        if (!historyLearns.isEmpty() && (serveHistoryLearn || deferred.isEmpty())) {
+          historyLearnIntake.release();
+          var repair = historyLearns.removeFirst();
+          incoming(repair.from(), repair.packet());
+          serveHistoryLearn = false;
+        } else {
+          Input input = deferred.removeFirst();
+          if (!(input instanceof Tick)) {
+            intake.release();
+          }
+          handle(input);
+          serveHistoryLearn = true;
         }
-        handle(input);
       }
       if (waiting == null && ready.isDone()) {
         drive();
@@ -639,12 +707,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         byKey.replaceAll((key, slots) -> slots.stream().sorted().toList());
         read.result().complete(Map.copyOf(byKey));
       }
-      case CheckApplied check ->
-          check
-              .result()
-              .complete(
-                  check.prefixes().entrySet().stream()
-                      .allMatch(entry -> prefixes[entry.getKey()] >= entry.getValue()));
+      default -> throw new IllegalStateException("WPaxos history input reached consensus intake");
     }
   }
 
@@ -668,12 +731,16 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     switch (done.effect()) {
       case Replay ignored -> {
         replay(((Replayed) done.result()).records());
-        if (!initialized) {
+        if (initialized) {
+          restartHistoryOffset = journal.size();
+          restartHistoryPeers = historyPeers.size();
+        } else {
           initializationStart = clock.nanoTime();
         }
         waiting = null;
         ready.complete(null);
         scheduleTick();
+        scheduleHistoryTick();
       }
       case Sync sync -> {
         if (waiting != sync) {
@@ -734,6 +801,14 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           work.add(move.key());
         }
       }
+      default -> throw new IllegalStateException("WPaxos history message reached consensus intake");
+    }
+  }
+
+  // This path reads only decisions already installed after their durable completion.
+  private void readHistory(Incoming incoming) {
+    var from = incoming.from();
+    switch (incoming.packet()) {
       case WpaxosPacket.ReadHistory read -> {
         WpaxosPacket.Slot slot = null;
         if (read.after() < journal.size()) {
@@ -749,6 +824,16 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           historyPositions++;
         }
       }
+      case WpaxosPacket.ObjectMessage object
+          when object.message() instanceof PaxosMessage.Fetch fetch -> {
+        var existing = objects[object.key()];
+        var decision = existing == null ? null : existing.object.decision(fetch.slot());
+        if (decision != null) {
+          send(
+              from, new WpaxosPacket.ObjectMessage(object.key(), new PaxosMessage.Learn(decision)));
+        }
+      }
+      default -> throw new IllegalStateException("Unexpected WPaxos history message");
     }
   }
 
@@ -862,6 +947,11 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       return session.object.activeBallot() == null
           || now - session.lastUsed >= settings.demandWindow();
     });
+    scheduleTick();
+  }
+
+  private void historyTick() {
+    long now = clock.nanoTime();
     if (initialized) {
       if (history != null && history.stalled(now, settings.retryMax())) {
         finishHistory();
@@ -869,14 +959,35 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       if (history == null) {
         NodeId peer = historyPeers.get(historyPeer);
         historyPeer = (historyPeer + 1) % historyPeers.size();
+        int cursor = histories.get(peer);
+        // Replay size is only a head start. The next sweep still verifies the older prefix.
+        scanningSuffix = restartHistoryPeers > 0 && restartHistoryOffset > cursor;
+        if (restartHistoryPeers > 0) {
+          restartHistoryPeers--;
+        }
+        historySource = peer;
         history =
             new WpaxosHistory(
-                peer, histories.get(peer), settings.window(), now, 2 * settings.heartbeat());
+                peer,
+                scanningSuffix ? restartHistoryOffset : cursor,
+                settings.window(),
+                now,
+                2 * settings.heartbeat());
       } else {
         history.retry(now, 2 * settings.heartbeat());
       }
     }
-    scheduleTick();
+    scheduleHistoryTick();
+  }
+
+  private void scheduleHistoryTick() {
+    timers.schedule(
+        settings.heartbeat(),
+        () -> {
+          if (runtime.submit(new HistoryTick()) == Submission.OVERLOADED) {
+            abort(new RejectedExecutionException("WPaxos history timer intake full"));
+          }
+        });
   }
 
   private void pumpHistory() {
@@ -897,8 +1008,11 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   }
 
   private void finishHistory() {
-    histories.put(history.peer(), history.cursor());
+    if (!scanningSuffix) {
+      histories.put(history.peer(), history.cursor());
+    }
     history = null;
+    historySource = null;
   }
 
   private void scheduleTick() {
