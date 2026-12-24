@@ -428,12 +428,6 @@ def wpaxos_frontier(directory, members, target_ids):
     for sample in samples.values():
         for key, decided in sample["decisions"].items():
             slots.setdefault(key, set()).update(decided)
-    if samples:
-        reference = directory / "sync" / "wpaxos-reference"
-        pending = reference.with_suffix(".tmp")
-        pending.write_text("".join(f"{key} {max(decided)}\n" for key, decided in sorted(slots.items()) if decided))
-
-        pending.replace(reference)
     return samples, {key: sorted(decided) for key, decided in slots.items()}
 
 
@@ -642,7 +636,11 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
         fresh = [row for row in latest.values() if time.monotonic_ns() - row["mono"] < 3_000_000_000
                  and row["recentOwnedKeys"] > 0]
         if not fresh:
-            raise AttemptFailure("FAULT_NOT_EXECUTABLE", "WPaxos had no recently active owner to target")
+            reason = "WPaxos had no recently active owner to target"
+            json_write(compose.directory / "fault.json",
+                       {"kind": kinds, "scheduledInjectSeconds": plan.timeline["inject"],
+                        "rolesBefore": latest, "error": reason})
+            raise AttemptFailure("FAULT_NOT_EXECUTABLE", reason)
         owner = min(fresh, key=lambda row: (-row["recentOwnedKeys"], row["node"]))
         target = [plan.members[owner["node"]]]
     elif kinds == "node-crash":
@@ -692,6 +690,11 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
         expected_stops.clear()
         restored = target
     event["healedMonoNs"] = time.monotonic_ns()
+    if plan.wpaxos and samples:
+        reference = compose.directory / "sync" / "wpaxos-reference"
+        pending = reference.with_suffix(".tmp")
+        pending.write_text("".join(f"{key} {max(decided)}\n" for key, decided in sorted(slots.items()) if decided))
+        pending.replace(reference)
     json_write(compose.directory / "fault.json", event)
     return event, restored, target_ids
 
@@ -898,7 +901,7 @@ def run(plan, results):
                     for node in ids:
                         evidence = directory / f"node-{node}" / "data/wpaxos-catchup"
                         observed = int(evidence.read_text()) if evidence.exists() else None
-                        fault["catchUp"][str(node)] = max(observed, fault["healedMonoNs"]) if observed is not None else None
+                        fault["catchUp"][str(node)] = observed
                 else:
                     frontier = fault["referenceCommit"]
                     if fault.get("referenceDecidedTail"):

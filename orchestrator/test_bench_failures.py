@@ -1,8 +1,9 @@
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from orchestrator.bench import AttemptFailure, inject, process_problem, run_with_attempt_budget
 
@@ -13,6 +14,24 @@ def state(code=0, running=False, oom=False):
 
 
 class ProcessFailureTests(unittest.TestCase):
+    def test_wpaxos_capture_samples_before_restart_and_releases_catchup_afterward(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "sync").mkdir()
+            reference = directory / "sync/wpaxos-reference"
+            compose = Mock(directory=directory)
+            compose.progress.return_value = [{"node": 1, "mono": time.monotonic_ns(), "commit": 4}]
+            compose.side_effect = lambda *args: self.assertFalse(reference.exists())
+            plan = SimpleNamespace(kind="node-crash", fault={"node": 0}, wpaxos=True, paxos=False,
+                                   timeline={"inject": 0, "heal": 0},
+                                   members=[{"id": 0}, {"id": 1}])
+            with patch("orchestrator.bench.wpaxos_frontier", return_value=({1: {}}, {"0": [1, 6]})) as capture:
+                event, _, _ = inject(compose, plan, 0, Mock(), set())
+            capture.assert_called_once_with(directory, plan.members, {0})
+            compose.assert_any_call("start", "node-0")
+            self.assertEqual(reference.read_text(), "0 6\n")
+            self.assertEqual(event["referenceDecidedSlots"], {"0": [1, 6]})
+
     def test_known_process_exit_is_distinct_from_unavailability(self):
         healthy = {"node-0": state(running=True), "client-0": state()}
         self.assertIsNone(process_problem(healthy, {"node-0"}, clients_finished=True))
