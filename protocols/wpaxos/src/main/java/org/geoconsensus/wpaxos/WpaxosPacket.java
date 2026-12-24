@@ -28,10 +28,19 @@ public sealed interface WpaxosPacket {
     }
   }
 
-  /** One local decision-journal position. A null record means end of the available journal. */
-  record History(int after, WpaxosStored.Transition entry) implements WpaxosPacket {
+  record Slot(int key, int slot) {
+    public Slot {
+      checkKey(key);
+      if (slot < 1 || slot == Integer.MAX_VALUE) {
+        throw new IllegalArgumentException("Invalid WPaxos decision slot");
+      }
+    }
+  }
+
+  /** Cursor metadata, with a null slot at the end of this sender's local durable journal. */
+  record History(int after, Slot slot) implements WpaxosPacket {
     public History {
-      if (after < 0 || (entry != null && !(entry.record() instanceof PaxosRecord.Decision))) {
+      if (after < 0 || after == Integer.MAX_VALUE) {
         throw new IllegalArgumentException("Invalid WPaxos history entry");
       }
     }

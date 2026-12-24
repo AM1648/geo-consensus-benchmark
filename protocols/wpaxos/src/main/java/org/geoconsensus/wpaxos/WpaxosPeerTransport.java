@@ -63,10 +63,8 @@ public final class WpaxosPeerTransport implements RegisterPeerTransport<WpaxosPa
         new WpaxosPacket.ObjectMessage(
             Integer.MAX_VALUE, new PaxosMessage.Page(ballot, Integer.MAX_VALUE - 2, value));
     var history =
-        new WpaxosPacket.History(
-            Integer.MAX_VALUE,
-            new WpaxosStored.Transition(
-                Integer.MAX_VALUE, new PaxosRecord.Decision(value, members)));
+        new WpaxosPacket.ObjectMessage(
+            Integer.MAX_VALUE, new PaxosMessage.Learn(new PaxosRecord.Decision(value, members)));
     if (Math.max(
             WpaxosWire.encode(page).getSerializedSize(),
             WpaxosWire.encode(history).getSerializedSize())

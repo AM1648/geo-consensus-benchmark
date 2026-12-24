@@ -198,9 +198,9 @@ and mandatory benchmark admission still belong to M7.
 
 ## M7 — Full validation
 
-- [ ] M7-001 — Close implementation gaps before production-scale pilots.
+- [x] M7-001 — Close implementation gaps for production-scale pilots.
   - [x] Bound Multi-Paxos client intake and execution backlog across undecided gaps.
-  - [ ] Pipeline WPaxos learner repair and verify initialization, ownership and recovery evidence.
+  - [x] Pipeline WPaxos learner repair, record initialization and ownership metrics, and limit initial Phase 1 fanout with a quorum-preserving fallback.
 - [ ] M7-002 — Run focused WPaxos T1 pilots with 100,000 keys and qualified WAN shaping. Retain setup costs, recovery and local workload evidence.
 
 The full admission suite, primary parameter freeze and calibration campaign remain separate gates.

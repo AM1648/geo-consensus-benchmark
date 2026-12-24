@@ -99,6 +99,27 @@ public final class WpaxosQuorums {
             .allMatch(group -> group.getValue() == majority(group.getKey()));
   }
 
+  /** A balanced legal Phase 1 quorum for the first round of initial ownership. */
+  Set<NodeId> bootstrapPhaseOneTargets(NodeId owner, int key) {
+    var voters = new LinkedHashSet<NodeId>();
+    var home = region(owner);
+    for (RegionId zone : nearby.get(home).subList(0, zones.size() - 1)) {
+      var replicas = nodes(zone);
+      int remaining = majority(zone);
+      if (zone.equals(home)) {
+        voters.add(owner);
+        remaining--;
+      }
+      int start = Math.floorMod(key / nodes(home).size(), replicas.size());
+      for (int offset = 0; remaining > 0; offset++) {
+        if (voters.add(replicas.get((start + offset) % replicas.size()))) {
+          remaining--;
+        }
+      }
+    }
+    return voters;
+  }
+
   /** Select the preferred legal pair and all currently eligible replicas in it. */
   public List<NodeId> phaseTwoTargets(NodeId owner, Set<NodeId> available) {
     return preferredPair(owner, available).stream()

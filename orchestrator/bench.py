@@ -276,8 +276,9 @@ class Compose:
     def node(self, member, *args, **kwargs):
         return self("exec", "-T", f"node-{member['id']}", *args, **kwargs)
 
-    def logs(self):
-        return self("--profile", "clients", "logs", "--no-color", check=False).stdout
+    def logs(self, tail=None):
+        options = ("--tail", str(tail)) if tail is not None else ()
+        return self("--profile", "clients", "logs", "--no-color", *options, check=False).stdout
 
     def progress(self, logs=None):
         rows = []
@@ -300,6 +301,18 @@ def transfer_events(logs):
         events.append({"event": row["event"], **{key: int(row[key]) for key in
                                                 ("mono", "node", "target", "term", "lastIndex", "elapsedNs")},
                        **{key: float(row[key]) for key in ("leaderScoreMs", "targetScoreMs")}})
+    return sorted(events, key=lambda row: row["mono"])
+
+
+def wpaxos_ownership_events(logs):
+    events = []
+    for line in logs.splitlines():
+        if " wpaxos_ownership " not in line:
+            continue
+        row = dict(LOG_VALUES.findall(line))
+        events.append({key: row[key] for key in ("event", "reason", "targetRegion")} |
+                      {key: int(row[key]) for key in ("mono", "key", "source", "target",
+                                                     "ballot", "ballotOwner")})
     return sorted(events, key=lambda row: row["mono"])
 
 
@@ -408,8 +421,10 @@ def wait_leader(compose, members, seconds=70, paxos=False):
 def wait_wpaxos(compose, plan):
     deadline = time.monotonic() + (70 if plan.smoke else 600)
     while time.monotonic() < deadline:
-        latest = {row["node"]: row for row in compose.progress()}
+        latest = {row["node"]: row for row in compose.progress(compose.logs(tail=4))}
         if len(latest) == len(plan.members) and all(row.get("initialized") == 1 for row in latest.values()):
+            if sum(row["keysOwned"] for row in latest.values()) != plan.wpaxos_config["keys"]:
+                raise AttemptFailure("CONTROL_MISMATCH", "WPaxos bootstrap ownership count differs from the keyspace")
             return latest
         time.sleep(.5)
     raise RuntimeError("WPaxos did not finish balanced initial Phase 1")
@@ -798,6 +813,7 @@ def run(plan, results):
                 compose("up", "-d", f"node-{plan.preferred}")
             compose("up", "-d")
             if plan.wpaxos:
+                advance("initialOwnership")
                 env["initialOwnership"] = wait_wpaxos(compose, plan)
             else:
                 env["initialLeader"] = wait_leader(compose, plan.members, paxos=plan.paxos)
@@ -895,6 +911,8 @@ def run(plan, results):
             json_write(directory / "node-progress.json", progress)
             if plan.geo_scores:
                 json_write(directory / "geo-transfers.json", transfer_events(logs))
+            if plan.wpaxos:
+                json_write(directory / "wpaxos-ownership.json", wpaxos_ownership_events(logs))
             if restored:
                 if plan.wpaxos:
                     fault["catchUp"] = {}

@@ -326,7 +326,16 @@ public final class NodeMain {
                     .addKeyValue("ownershipAcquired", wpaxos.acquired())
                     .addKeyValue("adaptiveOwnershipAcquired", wpaxos.adaptiveAcquired())
                     .addKeyValue("localOwnershipRequests", wpaxos.localRequests())
-                    .addKeyValue("ownershipRequests", wpaxos.requests());
+                    .addKeyValue("ownershipRequests", wpaxos.requests())
+                    .addKeyValue("initializationStartMono", wpaxos.initializationStart())
+                    .addKeyValue("initializationEndMono", wpaxos.initializationEnd())
+                    .addKeyValue("phaseOneStarted", wpaxos.phaseOneStarted())
+                    .addKeyValue("phaseOneCount", wpaxos.phaseOneCompleted())
+                    .addKeyValue("phaseOneNanos", wpaxos.phaseOneNanos())
+                    .addKeyValue("historyPositions", wpaxos.historyPositions())
+                    .addKeyValue("historyFetches", wpaxos.historyFetches())
+                    .addKeyValue("cpuUsageMicros", cpuStat("usage_usec"))
+                    .addKeyValue("cgroupMemoryPeakBytes", cgroupMemoryPeak());
               }
               sample.log(family + "_progress");
               try {
@@ -532,13 +541,25 @@ public final class NodeMain {
   }
 
   private static long cpuThrottledMicros() {
+    return cpuStat("throttled_usec");
+  }
+
+  private static long cpuStat(String field) {
     try (var statistics = Files.lines(Path.of("/sys/fs/cgroup/cpu.stat"))) {
       return statistics
-          .filter(line -> line.startsWith("throttled_usec "))
-          .mapToLong(line -> Long.parseLong(line.substring("throttled_usec ".length())))
+          .filter(line -> line.startsWith(field + " "))
+          .mapToLong(line -> Long.parseLong(line.substring(field.length() + 1)))
           .findFirst()
           .orElse(-1);
     } catch (IOException | java.io.UncheckedIOException | NumberFormatException unavailable) {
+      return -1;
+    }
+  }
+
+  private static long cgroupMemoryPeak() {
+    try {
+      return Long.parseLong(Files.readString(Path.of("/sys/fs/cgroup/memory.peak")).strip());
+    } catch (IOException | NumberFormatException unavailable) {
       return -1;
     }
   }

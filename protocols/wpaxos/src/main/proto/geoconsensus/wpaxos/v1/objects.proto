@@ -23,9 +23,15 @@ message Move {
   geoconsensus.paxos.v1.Ballot owner = 2;
 }
 
+message HistorySlot {
+  uint32 key = 1;
+  uint32 slot = 2;
+}
+
 message History {
   uint32 after = 1;
-  KeyRecord record = 2;
+  reserved 2;
+  HistorySlot slot = 3;
 }
 
 message Packet {

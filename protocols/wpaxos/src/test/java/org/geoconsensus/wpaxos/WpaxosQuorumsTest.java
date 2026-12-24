@@ -26,6 +26,19 @@ class WpaxosQuorumsTest {
     verifyTopology(new int[] {3, 3, 5, 7, 7}, 11, 13, 4, 8);
   }
 
+  @Test
+  void bootstrapTargetsAreLegalAndRotateAcrossRemoteReplicas() {
+    var quorum = quorums(new int[] {5, 5, 5, 5, 5});
+    for (NodeId owner : quorum.members()) {
+      var prior = quorum.bootstrapPhaseOneTargets(owner, 0);
+      assertThat(prior).hasSize(12).contains(owner);
+      assertThat(quorum.hasPhaseOne(prior)).isTrue();
+      var rotated = quorum.bootstrapPhaseOneTargets(owner, 5);
+      assertThat(rotated).hasSize(12).contains(owner).isNotEqualTo(prior);
+      assertThat(quorum.hasPhaseOne(rotated)).isTrue();
+    }
+  }
+
   private static void verifyTopology(
       int[] sizes, int phaseOneMin, int phaseOneMax, int phaseTwoMin, int phaseTwoMax) {
     var quorum = quorums(sizes);

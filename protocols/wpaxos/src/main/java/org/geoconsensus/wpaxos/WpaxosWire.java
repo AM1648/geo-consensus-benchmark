@@ -23,8 +23,11 @@ final class WpaxosWire {
       case WpaxosPacket.ReadHistory read -> wire.setReadHistory(read.after());
       case WpaxosPacket.History history -> {
         var entry = Objects.History.newBuilder().setAfter(history.after());
-        if (history.entry() != null) {
-          entry.setRecord(encode(history.entry()));
+        if (history.slot() != null) {
+          entry.setSlot(
+              Objects.HistorySlot.newBuilder()
+                  .setKey(history.slot().key())
+                  .setSlot(history.slot().slot()));
         }
         wire.setHistory(entry);
       }
@@ -45,7 +48,11 @@ final class WpaxosWire {
       case HISTORY ->
           new WpaxosPacket.History(
               packet.getHistory().getAfter(),
-              packet.getHistory().hasRecord() ? decode(packet.getHistory().getRecord()) : null);
+              packet.getHistory().hasSlot()
+                  ? new WpaxosPacket.Slot(
+                      packet.getHistory().getSlot().getKey(),
+                      packet.getHistory().getSlot().getSlot())
+                  : null);
       case BODY_NOT_SET -> throw new IllegalArgumentException("Invalid WPaxos packet");
     };
   }

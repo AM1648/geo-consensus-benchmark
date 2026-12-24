@@ -27,6 +27,18 @@ import org.junit.jupiter.api.Test;
 
 class WpaxosObjectTest {
   @Test
+  void initialPhaseOneWidensWhenPreferredZoneCannotRespond() {
+    var fixture = new Fixture();
+    fixture.partition(2, true);
+    var owner = fixture.object(0, 0);
+    owner.acquire(true);
+    fixture.advance(20);
+    assertThat(owner.activeBallot()).isNull();
+    owner.retransmit(true);
+    fixture.until(() -> owner.activeBallot() != null);
+  }
+
+  @Test
   void alternatePairCommitsAfterTheClosestZoneIsPartitioned() {
     var fixture = new Fixture();
     fixture.partition(2, true);

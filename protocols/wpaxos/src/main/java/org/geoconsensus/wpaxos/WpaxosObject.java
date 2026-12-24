@@ -42,6 +42,7 @@ final class WpaxosObject {
   }
 
   private static final class PhaseOne {
+    Set<NodeId> preferred;
     final Map<NodeId, Integer> cursors = new HashMap<>();
     final Set<NodeId> complete = new HashSet<>();
     final TreeMap<Integer, Value> adopted = new TreeMap<>();
@@ -118,6 +119,10 @@ final class WpaxosObject {
   }
 
   void acquire() {
+    acquire(false);
+  }
+
+  void acquire(boolean bootstrap) {
     idle();
     if (active != null || campaignBallot != null) {
       return;
@@ -137,7 +142,8 @@ final class WpaxosObject {
               phaseOne.cursors.put(peer, committed);
             }
           }
-          requestPages();
+          phaseOne.preferred = bootstrap ? quorum.bootstrapPhaseOneTargets(local, key) : null;
+          requestPages(false);
           activate();
         });
   }
@@ -153,7 +159,7 @@ final class WpaxosObject {
   void retransmit(boolean alternatePair) {
     idle();
     if (phaseOne != null) {
-      requestPages();
+      requestPages(alternatePair);
     } else if (active != null) {
       for (Outstanding proposal : pending.values()) {
         sendAccepts(proposal, alternatePair);
@@ -247,9 +253,15 @@ final class WpaxosObject {
     }
   }
 
-  private void requestPages() {
-    phaseOne.cursors.forEach(
-        (peer, cursor) -> output.send(peer, new Prepare(campaignBallot, cursor)));
+  private void requestPages(boolean widen) {
+    if (widen) {
+      phaseOne.preferred = null;
+    }
+    phaseOne.cursors.forEach((peer, cursor) -> {
+      if (phaseOne.preferred == null || phaseOne.preferred.contains(peer)) {
+        output.send(peer, new Prepare(campaignBallot, cursor));
+      }
+    });
   }
 
   private void page(NodeId from, Page page) {

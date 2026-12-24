@@ -74,6 +74,26 @@ def summarize(directory):
               "recovery": recovery(timeline, completions, directory),
               "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
                                                                if row["region"] == row["operation"] == "all"))}
+    if result["protocol"] == "wpaxos":
+        counters = result["traffic"]["sampledNodeCounters"]
+        total = counters.get("ownershipRequests", 0)
+        initial = json.loads((directory / "env.json").read_text()).get("initialOwnership", {})
+        starts = [row["initializationStartMono"] for row in initial.values() if row.get("initializationEndMono")]
+        ends = [row["initializationEndMono"] for row in initial.values() if row.get("initializationEndMono")]
+        path = directory / "wpaxos-ownership.json"
+        events = json.loads(path.read_text()) if path.exists() else None
+        epoch = json.loads((directory / "env.json").read_text())["startMonoNs"]
+        result["wpaxos"] = {
+            "initialOwnershipElapsedNs": max(ends) - min(starts)
+            if ends and len(ends) == len(effective.get("members", [])) else None,
+            "sampledLocalOwnershipProposalFraction": counters.get("localOwnershipRequests", 0) / total if total else None,
+            "sampledOwnerProposalAdmissions": total,
+            "ownershipEvents": {
+                name: dict(Counter(f"{event['reason']}_{event['event']}" for event in events
+                                   if low <= event["mono"] - epoch < high))
+                for name, low, high in (("warmup", 0, start), ("measurement", start, stop))
+            } if events is not None else None,
+        }
     buckets = [{"region": r, "operation": op, "second": second, **row}
                for (r, op, second), row in sorted(seconds.items())]
     return result, buckets
@@ -98,7 +118,8 @@ def traffic(directory, start, stop, successes):
               "unsent", "walSyncs", "walSyncNanos", "walBytes", "proposalCommitCount",
               "proposalCommitNanos", "commitExecutionCount", "commitExecutionNanos", "phaseOneCount",
               "phaseOneNanos", "phaseTwoCount", "phaseTwoNanos", "ownershipMoves",
-              "ownershipAcquired", "adaptiveOwnershipAcquired", "localOwnershipRequests", "ownershipRequests")
+              "ownershipAcquired", "adaptiveOwnershipAcquired", "localOwnershipRequests", "ownershipRequests",
+              "phaseOneStarted", "historyPositions", "historyFetches")
     for (node, incarnation), samples in sorted(groups.items()):
         covered = sorted((s for s in samples if start <= s["mono"] - epoch <= stop),
                          key=lambda s: s["mono"])

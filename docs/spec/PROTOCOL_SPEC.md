@@ -137,6 +137,13 @@ WP-003 [F] Adaptive stealing: current owner observes origin region counts of req
 
 WP-004 [F] Balanced initial key ownership independent of home region and request distribution. Derive a deterministic assignment by seed/key/node (e.g. hash permutation then round robin). Establish initial ballots through protocol-safe Phase 1 during setup, not by inserting unproven ownership flags; account setup separately. Persist promises, accepted values, per-key ballot/slot metadata and decisions; full learner catch-up. Validate ownership adaptation during warmup; do not silently extend only WPaxos warmup. If cold adaptation persists, report it or freeze a longer common warmup after pilot.
 
+Initial campaigns first solicit a legal Phase 1 quorum from the local and closest regions, with
+voters rotated across keys. A slow campaign then solicits remaining eligible peers and uses the
+same quorum check and durable promises. Learners scan bounded windows of peer decision
+inventories, request only missing slots, and advance across positions backed by durable decisions.
+Fetched values retain their original Phase 2 certificate and use the same per-key apply path.
+
+
 ### WPaxos transition and durability audit (M6-001)
 
 [R6, arXiv v4 dated 2019-04-03](https://arxiv.org/pdf/1703.08905v4), retrieved

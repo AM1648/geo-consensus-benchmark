@@ -76,6 +76,13 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       long adaptiveAcquired,
       long localRequests,
       long requests,
+      long initializationStart,
+      long initializationEnd,
+      long phaseOneStarted,
+      long phaseOneCompleted,
+      long phaseOneNanos,
+      long historyPositions,
+      long historyFetches,
       int committed,
       int applied,
       int lastIndex,
@@ -160,6 +167,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     final Map<Integer, Assigned> assigned = new HashMap<>();
     WpaxosDemand demand;
     long campaignAt;
+    long campaignStart;
     long campaignUntil;
     long lastUsed;
     long nextMove;
@@ -202,6 +210,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     public void acquired(PaxosRecord.Ballot ballot) {
       campaigns--;
       acquisitions++;
+      phaseOneNanos += clock.nanoTime() - campaignStart;
       keysOwned++;
       countedOwner = true;
       if (!initial) {
@@ -299,6 +308,13 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private int bootstrapInFlight;
   private int bootstrapCursor;
   private int historyPeer;
+  private WpaxosHistory history;
+  private long historyPositions;
+  private long historyFetches;
+  private long initializationStart;
+  private long initializationEnd;
+  private long phaseOneStarted;
+  private long phaseOneNanos;
   private int campaigns;
   private int keysOwned;
   private long sequence;
@@ -313,7 +329,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private long requests;
   private int applied;
   private volatile Progress progress =
-      new Progress(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      new Progress(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
   public WpaxosNode(
       NodeId local,
@@ -563,6 +579,9 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       if (waiting == null && ready.isDone()) {
         drive();
       }
+      if (history != null) {
+        pumpHistory();
+      }
       applyNext();
       progress =
           new Progress(
@@ -574,6 +593,13 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
               adaptiveAcquisitions,
               localRequests,
               requests,
+              initializationStart,
+              initializationEnd,
+              phaseOneStarted,
+              acquisitions,
+              phaseOneNanos,
+              historyPositions,
+              historyFetches,
               journal.size(),
               applied,
               journal.size(),
@@ -642,6 +668,9 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     switch (done.effect()) {
       case Replay ignored -> {
         replay(((Replayed) done.result()).records());
+        if (!initialized) {
+          initializationStart = clock.nanoTime();
+        }
         waiting = null;
         ready.complete(null);
         scheduleTick();
@@ -705,18 +734,19 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           work.add(move.key());
         }
       }
-      case WpaxosPacket.ReadHistory read ->
-          send(
-              from,
-              new WpaxosPacket.History(
-                  read.after(), read.after() < journal.size() ? journal.get(read.after()) : null));
-      case WpaxosPacket.History history -> {
-        if (history.entry() != null && history.after() == histories.get(from)) {
-          histories.put(from, history.after() + 1);
-          message(
-              from,
-              history.entry().key(),
-              new PaxosMessage.Learn((Decision) history.entry().record()));
+      case WpaxosPacket.ReadHistory read -> {
+        WpaxosPacket.Slot slot = null;
+        if (read.after() < journal.size()) {
+          var entry = journal.get(read.after());
+          slot = new WpaxosPacket.Slot(entry.key(), ((Decision) entry.record()).value().slot());
+        }
+        send(from, new WpaxosPacket.History(read.after(), slot));
+      }
+      case WpaxosPacket.History entry -> {
+        if (history != null
+            && history.peer().equals(from)
+            && history.advertise(entry, clock.nanoTime())) {
+          historyPositions++;
         }
       }
     }
@@ -739,7 +769,12 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
   private void drive() {
     if (!initialized && initialRemaining == 0) {
-      fence(new WpaxosStored.Initialized(), () -> initialized = true);
+      fence(
+          new WpaxosStored.Initialized(),
+          () -> {
+            initialized = true;
+            initializationEnd = clock.nanoTime();
+          });
       return;
     }
     if (!initialized && bootstrapInFlight < settings.window()) {
@@ -768,8 +803,10 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           && campaigns < settings.window()
           && now - session.campaignAt >= 0) {
         campaigns++;
+        phaseOneStarted++;
+        session.campaignStart = now;
         session.campaignUntil = now + settings.retryMax() * 4;
-        object.acquire();
+        object.acquire(!initialized && session.initial);
         continue;
       }
       if (object.needsRecovery()) {
@@ -813,7 +850,11 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
               session.initial || session.queued.stream().anyMatch(Request::canAcquire);
         }
       } else {
-        session.object.retransmit(now - session.replicationAt >= settings.retryMin());
+        boolean widen =
+            session.object.campaigning()
+                ? now - session.campaignStart >= settings.retryMax()
+                : now - session.replicationAt >= settings.retryMin();
+        session.object.retransmit(widen);
       }
     }
     recent.removeIf(key -> {
@@ -822,11 +863,42 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           || now - session.lastUsed >= settings.demandWindow();
     });
     if (initialized) {
-      NodeId peer = historyPeers.get(historyPeer);
-      historyPeer = (historyPeer + 1) % historyPeers.size();
-      send(peer, new WpaxosPacket.ReadHistory(histories.get(peer)));
+      if (history != null && history.stalled(now, settings.retryMax())) {
+        finishHistory();
+      }
+      if (history == null) {
+        NodeId peer = historyPeers.get(historyPeer);
+        historyPeer = (historyPeer + 1) % historyPeers.size();
+        history =
+            new WpaxosHistory(
+                peer, histories.get(peer), settings.window(), now, 2 * settings.heartbeat());
+      } else {
+        history.retry(now, 2 * settings.heartbeat());
+      }
     }
     scheduleTick();
+  }
+
+  private void pumpHistory() {
+    var scan = history;
+    scan.pump(
+        clock.nanoTime(),
+        slot -> session(slot.key()).object.decision(slot.slot()) != null,
+        packet -> {
+          if (packet instanceof WpaxosPacket.ObjectMessage && send(scan.peer(), packet)) {
+            historyFetches++;
+          } else if (packet instanceof WpaxosPacket.ReadHistory) {
+            send(scan.peer(), packet);
+          }
+        });
+    if (scan.finished()) {
+      finishHistory();
+    }
+  }
+
+  private void finishHistory() {
+    histories.put(history.peer(), history.cursor());
+    history = null;
   }
 
   private void scheduleTick() {
@@ -938,11 +1010,13 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     }
   }
 
-  private void send(NodeId to, WpaxosPacket packet) {
+  private boolean send(NodeId to, WpaxosPacket packet) {
     var outstanding = sends.computeIfAbsent(to, ignored -> new HashSet<>());
     if (outstanding.size() < sendSlots && outstanding.add(packet)) {
       emit.accept(new Send(to, packet));
+      return true;
     }
+    return false;
   }
 
   private void replay(List<WpaxosStored> records) {
