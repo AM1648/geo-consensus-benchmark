@@ -134,6 +134,35 @@ WP-003 [F] Adaptive stealing: current owner observes origin region counts of req
 
 WP-004 [F] Balanced initial key ownership independent of home region and request distribution. Derive a deterministic assignment by seed/key/node (e.g. hash permutation then round robin). Establish initial ballots through protocol-safe Phase 1 during setup, not by inserting unproven ownership flags; account setup separately. Persist promises, accepted values, per-key ballot/slot metadata and decisions; full learner catch-up. Validate ownership adaptation during warmup; do not silently extend only WPaxos warmup. If cold adaptation persists, report it or freeze a longer common warmup after pilot.
 
+### WPaxos transition and durability audit (M6-001)
+
+[R6, arXiv v4 dated 2019-04-03](https://arxiv.org/pdf/1703.08905v4), retrieved
+2026-12-24, SHA-256 `09c19e153489066e7377fae830a2bd5875044788e9c5540db9c19a46cb8b804a`.
+Use §III-A's cross-phase proof and the project thresholds in WP-002. In a shared zone,
+two local majorities intersect even when its size differs from the other zones. The
+proof uses each intersecting zone's own threshold. Surviving zones retain complete
+quorum choices after any one-region loss. If a Phase 2 pair fails, the same owner
+may retry the same ballot, slot and value in another legal pair.
+
+Algorithm 2 shows the highest slot in the reduced Phase 1 reply. A slot number alone
+cannot justify recovery. Follow §IV-B's accompanying recovery rule and R2 §3.3 for
+the highest previously accepted ballot and value per slot. Likewise, Algorithm 4's
+ballot advancement implies that a newly accepting replica must make both its promise
+and acceptance durable before the reply. A replica that never participated in Phase 1
+may accept a higher-ballot proposal because completing Phase 1 is the owner's obligation.
+
+| Transition / source | Guard, recovery and durability |
+|---|---|
+| Campaign or bootstrap, §III-B and Algorithm 1 | Choose a fresh ballot per key above the recovered promise and observed ballots. Persist the local promise before soliciting votes. The deterministic genesis assignment nominates a candidate for each key. That candidate must obtain Q1 before serving the key. |
+| Prepare and response, Algorithm 2 and §IV-B | Accept the ballot only from its nominated sender. Fence lower accepts by syncing the higher promise. Report the highest accepted value and ballot per slot, in cursor order, with an explicit end. Count a member toward Q1 only when its matching scan finishes. |
+| Activate and accept, Algorithms 3–4 | Count complete streams from local majorities in Z−1 regions. Preserve known decisions, adopt the highest accepted ballot per remaining slot, and fill provably empty gaps. One owner assigns one value per ballot and slot. The acceptor records the promise and value before acknowledging, or returns current evidence to a stale sender. |
+| Decide and learn, Algorithm 5 | Match replies to the active key, ballot and slot. Decide after distinct local-majority votes in two legal regions. Keep the deciding ballot and voters with each durable decision and replay them to learners. Apply contiguous decisions per key and reply only after shared KV execution. |
+| Timeout, preemption and stealing, §III-B, §IV-C and §V-A | An observed higher ballot retires that key's proposer and can leave assigned requests indeterminate. Gossip, a transfer request and timeout carry no voting authority. The new owner must win Phase 1. Use distinct logical IDs from the receiving proxy's region for bounded demand observations. |
+| Restart, snapshot and catch-up, §IV | Replay promises, acceptances and chosen slots before participation. Never resume the prior process's active ballot. Capture KV and dedup state with the executed prefix for each key at the WAL cut. Retain the WAL and recover missing decisions with native per-key certificates. |
+
+Use independent per-key logs in one process. Keep the key and slot with every protocol
+transition. A storage outage fails closed. Transport delivery alone supplies no vote.
+
 ## Mandatory protocol audit before implementing each module
 
 AUD-001 [G] Produce a transition table linking every incoming message/timer/storage completion to source figure/line, guard, old/new state, required durable writes, dependent outputs and tests. Include duplicate/out-of-order delivery, crash before/after durable completion, higher ballot, retransmission and restart. Identify which state is reconstructible versus must be durable. Define snapshot serialization, recovery frontier and missing-record requests with protocol-native evidence. No generic snapshot overwrite, generic catch-up vote, or fabricated quorum certificate. Source-specific algorithms remain normative; this document specifies choices and gates, not all transitions. Until this audit is complete, the corresponding protocol is not implementation-ready.
