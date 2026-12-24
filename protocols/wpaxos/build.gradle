@@ -4,5 +4,6 @@ plugins {
 
 dependencies {
     api project(':core:common')
+    api project(':protocols:multipaxos')
     testImplementation libs.assertj.core
 }
