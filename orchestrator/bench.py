@@ -26,6 +26,7 @@ NETWORK = ROOT / "configurations/network/wan-atlas-2026-11.json"
 PROGRESS = re.compile(r'(\w+)="(-?\d+)"')
 LOG_VALUES = re.compile(r'(\w+)="([^"]*)"')
 CLUSTER_PORT = 18080
+PROTOCOLS = ("raft", "raft-geolm", "multipaxos", "flexible-multipaxos", "wpaxos")
 FAULTS = ("none", "node-crash", "region-crash", "region-partition", "leader-crash", "owner-crash")
 
 
@@ -57,12 +58,20 @@ def profile(raw):
 
 class Plan:
     def __init__(self, path, overrides=None):
-        self.config = json.loads(path.read_text())
-        self.config.update(overrides or {})
+        self._configure(json.loads(path.read_text()) | (overrides or {}), path.parent)
+
+    @classmethod
+    def from_config(cls, config, directory=ROOT):
+        plan = cls.__new__(cls)
+        plan._configure(dict(config), directory)
+        return plan
+
+    def _configure(self, config, directory):
+        self.config = config
         self.protocol = self.config.get("protocol", "raft")
-        if self.protocol not in ("raft", "raft-geolm", "multipaxos", "flexible-multipaxos", "wpaxos"):
+        if self.protocol not in PROTOCOLS:
             raise ValueError(f"Unknown benchmark protocol: {self.protocol}")
-        self.network_path = (path.parent / self.config.get("networkManifest", str(NETWORK))).resolve()
+        self.network_path = (directory / self.config.get("networkManifest", str(NETWORK))).resolve()
         manifest = json.loads(self.network_path.read_text()) if self.network_path.exists() else {}
         topology = self.config["topology"]
         self.smoke = topology == "SMOKE"
@@ -204,7 +213,8 @@ def service_limits(resources):
                             f"-XX:ActiveProcessorCount={resources['activeProcessors']}"}}
 
 
-def render(plan, directory, epoch_ms=0):
+def render(plan, directory, epoch_ms=0, image=None):
+    image = plan.image if image is None else image
     services = {}
     (directory / "sync").mkdir(exist_ok=True)
     for member in plan.members:
@@ -237,7 +247,7 @@ def render(plan, directory, epoch_ms=0):
             service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
         if plan.wpaxos:
             service["environment"]["BENCH_WPAXOS_EVIDENCE"] = "/sync"
-        service.update(image=plan.image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
+        service.update(image=image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
                        cap_add=["NET_ADMIN", "NET_RAW", "SETUID", "SETGID"],
                        volumes=[f"{local}/node.json:/config/node.json:ro", f"{local}/shape.sh:/config/shape.sh:ro",
                                 f"{local}/data:/data", f"{directory}/sync:/sync:ro"], networks={"bench": {"ipv4_address": member["host"]}})
@@ -256,7 +266,7 @@ def render(plan, directory, epoch_ms=0):
                    "closedLoopConcurrency": plan.closed_loop})
         service = service_limits(plan.client_resources)
         service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
-        service.update(image=plan.image, entrypoint=["/opt/geo/client/bin/client", "/config/client.json"],
+        service.update(image=image, entrypoint=["/opt/geo/client/bin/client", "/config/client.json"],
                        user=f"{os.getuid()}:{os.getgid()}", cap_drop=["ALL"], profiles=["clients"],
                        volumes=[f"{local}/client.json:/config/client.json:ro", f"{local}/results:/results", f"{directory}/sync:/sync:ro"],
                        networks={"bench": {"ipv4_address": plan.client_ips[region]}})
@@ -724,13 +734,20 @@ def host_lock():
         yield
 
 
-def identify(plan):
-    image = json.loads(command("docker", "image", "inspect", plan.image).stdout)[0]
+def image_identity(reference):
+    image = json.loads(command("docker", "image", "inspect", reference).stdout)[0]
     labels = image["Config"].get("Labels") or {}
-    effective = plan.effective({"id": image["Id"], "digests": image.get("RepoDigests"),
-                                "commit": labels.get("org.opencontainers.image.revision")})
-    run_id = hashlib.sha256(json.dumps(effective, sort_keys=True).encode()).hexdigest()[:20]
-    return run_id, effective
+    return {"id": image["Id"], "digests": image.get("RepoDigests"),
+            "commit": labels.get("org.opencontainers.image.revision")}
+
+
+def config_digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def identify(plan):
+    effective = plan.effective(image_identity(plan.image))
+    return config_digest(effective)[:20], effective
 
 
 def quarantine_path(results, effective):
@@ -743,9 +760,19 @@ class InfrastructureFailure(RuntimeError):
     """A benchmark attempt recorded an infrastructure failure."""
 
 
-def run(plan, results):
+def run(plan, results, expected=None, reuse=None):
     run_id, effective = identify(plan)
+    if expected is not None and config_digest(expected) != config_digest(effective):
+        raise RuntimeError(f"Run environment differs from the planned configuration: {run_id}")
+    image = effective["image"]["id"] if expected is not None else plan.image
     with host_lock():
+        if reuse is not None:
+            maximum, require_pass = reuse
+            state = attempt_status(results, run_id, effective, maximum, require_pass)
+            if state["state"] == "COMPLETED":
+                return Path(state["completed"]["attempt"])
+            if state["state"] != "PENDING":
+                raise RuntimeError(f"Run {run_id}: {state['state']}: {state.get('reason', 'already running')}")
         base = results.resolve() / "runs" / run_id
         base.mkdir(parents=True, exist_ok=True)
         quarantine = quarantine_path(results, effective)
@@ -758,8 +785,9 @@ def run(plan, results):
             if progress.exists() and json.loads(progress.read_text())["status"] == "RUNNING":
                 Compose(stale, f"geo-{run_id}-{int(stale.name.split('-')[-1])}")(
                     "--profile", "clients", "down", "--remove-orphans")
-                json_write(progress, {"status": "INTERRUPTED", "error": "Interrupted attempt",
-                                     "correctness": "NOT_CHECKED"})
+                json_write(progress, {**json.loads(progress.read_text()),
+                                     "status": "INTERRUPTED", "error": "Interrupted attempt",
+                                     "correctness": "NOT_CHECKED", "endedEpochNs": time.time_ns()})
         directory = base / f"attempt-{attempt:03d}"
         directory.mkdir()
         compose = Compose(directory, f"geo-{run_id}-{attempt}")
@@ -768,13 +796,20 @@ def run(plan, results):
         timings = {}
         phase, phase_start = "startup", time.monotonic_ns()
 
+        started = {"startedEpochNs": time.time_ns(), "pid": os.getpid(),
+                   "processToken": process_token(os.getpid())}
+        def running_status(phase):
+            json_write(directory / "status.json", {"status": "RUNNING", "correctness": "NOT_CHECKED",
+                                                   **started, "phase": phase})
+
         def advance(next_phase):
             nonlocal phase, phase_start
             now = time.monotonic_ns()
             timings[phase] = now - phase_start
             phase, phase_start = next_phase, now
             json_write(directory / "timings.json", timings)
-        json_write(directory / "status.json", {"status": "RUNNING", "correctness": "NOT_CHECKED"})
+            running_status(next_phase)
+        running_status(phase)
         active = False
         failure = None
         failure_status = "AMBIGUOUS"
@@ -803,9 +838,9 @@ def run(plan, results):
                 raise InfrastructureFailure("; ".join(env["physicalQualificationBlockers"]))
             if not plan.debug:
                 (directory / "network.json").write_bytes(plan.network_path.read_bytes())
-            render(plan, directory)
+            render(plan, directory, image=image)
             compose("--profile", "clients", "config", "--quiet")
-            env["clockBracketsNs"] = clock_evidence(plan.image)
+            env["clockBracketsNs"] = clock_evidence(image)
             env["qdiscScriptSha256"] = {str(m["id"]): sha(directory / f"node-{m['id']}" / "shape.sh")
                                          for m in plan.members}
             active = True
@@ -975,7 +1010,7 @@ def run(plan, results):
             json_write(directory / "env.json", env)
             status = "PROTOCOL_FAILED" if correctness == "FAIL" else failure_status if failure else "COMPLETED"
             json_write(directory / "status.json", {"schemaVersion": 2, "status": status, "error": failure,
-                        "correctness": correctness,
+                        "correctness": correctness, **started, "endedEpochNs": time.time_ns(),
                         **({"cleanupError": env["cleanupError"]} if env.get("cleanupError") else {})})
         if correctness == "FAIL":
             raise RuntimeError(f"{directory}: {plan.protocol} failed linearizability checking")
@@ -988,43 +1023,125 @@ def run(plan, results):
         return directory
 
 
-def run_with_attempt_budget(plan, results, maximum):
+def run_with_attempt_budget(plan, results, maximum, expected=None):
     if maximum < 1:
         raise RuntimeError("Infrastructure attempt budget exhausted")
     for remaining in range(maximum - 1, -1, -1):
         try:
-            return run(plan, results)
+            return run(plan, results) if expected is None else run(plan, results, expected)
         except InfrastructureFailure:
             if not remaining:
                 raise
 
 
-def run_suite(path, results, resume=False):
+def process_token(pid):
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        tail = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if tail[0] == "Z" else f"{boot}:{tail[19]}"
+    except (OSError, IndexError):
+        return None
+
+
+def attempt_status(results, run_id, effective, maximum, require_pass=False):
+    base = results.resolve() / "runs" / run_id
+    attempts = []
+    for path in sorted(base.glob("attempt-*"), key=lambda p: int(p.name.split("-")[-1])):
+        status_file = path / "status.json"
+        status = json.loads(status_file.read_text()) if status_file.is_file() else {"status": "AMBIGUOUS"}
+        attempts.append({"attempt": str(path), **status})
+    consumed = sum(row["status"] == "INFRA_FAILED" for row in attempts)
+    result = {"attempts": attempts, "remainingInfrastructureAttempts": max(0, maximum - consumed)}
+    if quarantine_path(results, effective).exists():
+        return dict(result, state="BLOCKED", reason="Implementation is quarantined")
+    completed = []
+    active = None
+    for row in attempts:
+        status = row["status"]
+        if row.get("cleanupError") or (status == "INFRA_FAILED" and row.get("schemaVersion") != 2):
+            return dict(result, state="BLOCKED", reason="Attempt cleanup or legacy classification requires review")
+        if status in ("PROTOCOL_FAILED", "FAULT_NOT_EXECUTABLE") or row.get("correctness") == "FAIL":
+            return dict(result, state="FAILED", reason=status)
+        if status == "RUNNING":
+            token = row.get("processToken")
+            if token and token == process_token(row.get("pid")):
+                active = row
+            elif "processToken" not in row:
+                return dict(result, state="BLOCKED", reason="Legacy active attempt requires review")
+        elif status == "COMPLETED":
+            completed.append(row)
+        elif status not in ("INTERRUPTED", "INFRA_FAILED"):
+            return dict(result, state="BLOCKED", reason=row.get("error") or status)
+    if active:
+        return dict(result, state="RUNNING", current=active,
+                    elapsedSeconds=max(0, (time.time_ns() - active["startedEpochNs"]) / 1e9))
+    if completed:
+        row = completed[-1]
+        if require_pass and row.get("correctness") != "PASS":
+            attempt = Path(row["attempt"])
+            original = attempt / "correctness.json"
+            digest = json.loads(original.read_text()).get("historySha256") if original.exists() else None
+            checks = [{**json.loads(path.read_text()), "evidence": str(path.relative_to(attempt))}
+                      for path in sorted(attempt.glob("correctness-rechecks/*.json"))]
+            matching = [check for check in checks if digest and check.get("historySha256") == digest]
+            if any(check["status"] == "FAIL" for check in matching):
+                return dict(result, state="FAILED", reason="Offline correctness check failed")
+            passed = next((check for check in reversed(matching) if check["status"] == "PASS"), None)
+            if passed is None:
+                return dict(result, state="BLOCKED", reason="A passing correctness verdict is required",
+                            completed=row)
+            row = dict(row, recheck=passed)
+        return dict(result, state="COMPLETED", completed=row)
+    if consumed >= maximum:
+        return dict(result, state="FAILED", reason="Infrastructure attempt budget exhausted")
+    return dict(result, state="PENDING")
+
+
+def run_saved(plan, results, maximum, expected, require_pass=False, stop_file=None):
+    run_id = config_digest(expected)[:20]
+    for _ in range(maximum):
+        state = attempt_status(results, run_id, expected, maximum, require_pass)
+        if state["state"] == "COMPLETED":
+            return Path(state["completed"]["attempt"])
+        if state["state"] != "PENDING":
+            raise RuntimeError(f"Run {run_id}: {state['state']}: {state.get('reason', 'already running')}")
+        if stop_file is not None and stop_file.exists():
+            return None
+        try:
+            attempt = run(plan, results, expected, reuse=(maximum, require_pass))
+        except InfrastructureFailure:
+            continue
+        if not require_pass:
+            return attempt
+        state = attempt_status(results, run_id, expected, maximum, require_pass)
+        if state["state"] != "COMPLETED":
+            raise RuntimeError(f"Run {run_id}: {state.get('reason', state['state'])}")
+        return attempt
+    raise InfrastructureFailure(f"Run {run_id}: infrastructure attempt budget exhausted")
+
+
+def run_suite(path, results, resume=False, stop_file=None):
     plan = json.loads(path.read_text())
     maximum = plan["maxInfrastructureAttempts"]
     if type(maximum) is not int or maximum < 1:
         raise ValueError("Suite requires an explicit positive infrastructure attempt budget")
     for entry in plan["runs"]:
+        if stop_file is not None and stop_file.exists():
+            break
         if isinstance(entry, str):
             entry = {"config": entry}
         run_plan = Plan((path.parent / entry["config"]).resolve(),
                         {key: value for key, value in entry.items() if key != "config"})
         run_id, effective = identify(run_plan)
-        quarantine = quarantine_path(results, effective)
-        if quarantine.exists():
-            raise RuntimeError(f"Benchmark implementation is quarantined: {quarantine}")
-        base = results.resolve() / "runs" / run_id
-        attempts = sorted(base.glob("attempt-*/status.json"))
-        statuses = [json.loads(p.read_text()) for p in attempts]
-        if any(status.get("cleanupError") or status["status"] not in ("COMPLETED", "INFRA_FAILED")
-               for status in statuses):
-            raise RuntimeError(f"Run {run_id} has a retained attempt requiring review")
-        if resume and any(status["status"] == "COMPLETED" for status in statuses):
-            continue
-        if any(status["status"] == "INFRA_FAILED" and status.get("schemaVersion") != 2 for status in statuses):
-            raise RuntimeError(f"Run {run_id} has a legacy failure classification requiring review")
-        consumed = sum(status["status"] == "INFRA_FAILED" for status in statuses) if resume else 0
-        print(run_with_attempt_budget(run_plan, results, maximum - consumed))
+        if resume:
+            attempt = run_saved(run_plan, results, maximum, effective, stop_file=stop_file)
+        else:
+            state = attempt_status(results, run_id, effective, maximum)
+            if state["state"] in ("RUNNING", "FAILED", "BLOCKED"):
+                raise RuntimeError(f"Run {run_id}: {state['state']}: {state.get('reason', 'already running')}")
+            attempt = run_with_attempt_budget(run_plan, results, maximum)
+        if attempt is not None:
+            print(attempt, flush=True)
 
 
 def main():
@@ -1074,8 +1191,9 @@ def main():
     elif args.action in ("run-suite", "resume"):
         run_suite(args.config, args.results, args.action == "resume")
     elif args.action == "calibrate":
-        from orchestrator.calibration import calibrate
-        print(calibrate(args.config, args.policy, args.results, run_with_attempt_budget, Plan, json_write))
+        from orchestrator.calibration import METHODOLOGY_NOTE, calibrate, load_policy
+        print(METHODOLOGY_NOTE)
+        print(calibrate(Plan(args.config), load_policy(args.policy), args.results))
     elif args.action == "validate":
         plan = Plan(args.config)
         print(json.dumps(plan.effective(plan.image), indent=2))

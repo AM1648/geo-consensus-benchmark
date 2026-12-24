@@ -73,3 +73,55 @@ class CalibrationTests(unittest.TestCase):
         self.assertFalse(calibration_leadership(evidence, "raft-geolm", 1, {0, 1, 2}))
         self.assertFalse(calibration_leadership(dict(evidence, measurement={}), "raft-geolm", 2, {0, 1, 2}))
         self.assertFalse(calibration_leadership(evidence, "raft", 2, {0, 1, 2}))
+
+
+class CalibrationResumeTests(unittest.TestCase):
+    def test_interruption_replays_raw_steps_without_consuming_new_attempts(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from orchestrator.bench import Plan, config_digest
+        from orchestrator.calibration import calibrate
+
+        config = Path("configurations/experiments/raft-t1-pilot.json")
+        image = {"id": "sha256:example", "digests": [], "commit": "test"}
+        policy = {"minimumRate": 10, "maximumRate": 40, "maxOpenTrials": 1, "growthFactor": 1.1,
+                  "maxBacklogGrowthPerSecond": 0, "maxInfrastructureAttempts": 2}
+        calls = []
+
+        def trial(plan, results, expected, reuse):
+            stage = plan.config["calibration"]["phase"]
+            calls.append(stage)
+            if len(calls) == 4:
+                raise KeyboardInterrupt
+            attempt = results / "runs" / config_digest(expected)[:20] / "attempt-001"
+            attempt.mkdir(parents=True)
+            (attempt / "status.json").write_text('{"status":"COMPLETED","correctness":"NOT_CHECKED"}')
+            leader = plan.preferred
+            phase = {"leaders": [leader], "selfReportedLeaders": [leader],
+                     "observedNodes": [m["id"] for m in plan.members]}
+            summary = {"leadership": {"verifiedBeforeWorkload": leader, "warmup": phase, "measurement": phase},
+                       "cohorts": [{"operation": "all", "region": "all", "offered": 100, "successes": 100,
+                                    "completionThroughputPerSecond": 40, "arrivalGoodputPerSecond": 40,
+                                    "outcomes": {}, "schedulerP99LagNs": 100}]}
+            (attempt / "summary.json").write_text(json.dumps(summary))
+            return attempt
+
+        with TemporaryDirectory() as temporary, patch("orchestrator.bench.image_identity", return_value=image), \
+                patch("orchestrator.bench.run", side_effect=trial):
+            results = Path(temporary)
+            base = Plan(config)
+            with self.assertRaises(KeyboardInterrupt):
+                calibrate(base, policy, results, environment={"bootId": "first"})
+            artifact = next((results / "calibration").iterdir())
+            self.assertEqual(len(json.loads((artifact / "measurements.json").read_text())), 3)
+            (artifact / "measurements.json").unlink()
+            self.assertEqual(calibrate(base, policy, results, environment={"bootId": "first"}), artifact)
+            capacity = json.loads((artifact / "capacity.json").read_text())
+            self.assertEqual(capacity["sustainableOfferedRate"], 40)
+            self.assertEqual(calls, ["closed-loop-sweep"] * 3 +
+                             ["closed-loop-confirmation"] * 2 + ["open-loop-validation"])
+            calibrate(base, policy, results, environment={"bootId": "first"})
+            self.assertEqual(len(calls), 6)
+            self.assertNotEqual(calibrate(base, policy, results, environment={"bootId": "second"}), artifact)
+            self.assertEqual(len(calls), 11)

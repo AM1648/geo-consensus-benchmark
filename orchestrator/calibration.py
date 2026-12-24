@@ -1,10 +1,12 @@
 """Run the specified closed-loop sweep and validate an open-loop offered rate."""
 import csv
-from datetime import datetime, timezone
+import fcntl
 import json
 import math
 from pathlib import Path
 import statistics
+
+from orchestrator.bench import Plan, config_digest, host_evidence, identify, json_write, run_saved, sha
 
 
 CONCURRENCY = (8, 16, 32, 64, 128, 256, 512, 1024)
@@ -111,42 +113,92 @@ def calibration_leadership(evidence, protocol, requested, members):
     return comparable_leadership(evidence, requested, members)
 
 
-def calibrate(config_path, policy_path, results, run, plan_type, json_write):
-    base = plan_type(config_path)
+METHODOLOGY_NOTE = (
+    "The pilot still compares realized arrival goodput against 99% of nominal offered rate. "
+    "Poisson arrivals can reject a healthy step. Resolve the criterion, repetitions, "
+    "rate increments and backlog threshold before primary calibration."
+)
+
+
+def load_policy(policy_path):
     policy = json.loads(policy_path.read_text())
     required = {"minimumRate", "maximumRate", "maxOpenTrials", "growthFactor", "maxBacklogGrowthPerSecond"}
-    maximum_attempts = policy.get("maxInfrastructureAttempts", 1)
+    maximum = policy.get("maxInfrastructureAttempts", 1)
     if (set(policy) - {"maxInfrastructureAttempts"} != required
-            or type(maximum_attempts) is not int or maximum_attempts < 1
+            or type(maximum) is not int or maximum < 1
+            or any(type(policy[k]) is not int for k in ("minimumRate", "maximumRate", "maxOpenTrials"))
             or not 1 <= policy["minimumRate"] <= policy["maximumRate"]
-            or type(policy["maxOpenTrials"]) is not int or policy["maxOpenTrials"] < 1
+            or policy["maxOpenTrials"] < 1
             or not math.isfinite(policy["growthFactor"]) or policy["growthFactor"] <= 1
             or not math.isfinite(policy["maxBacklogGrowthPerSecond"]) or policy["maxBacklogGrowthPerSecond"] < 0):
         raise ValueError(f"Supply a valid pilot policy with {sorted(required)} and an optional positive "
                          "maxInfrastructureAttempts")
+    return dict(policy, maxInfrastructureAttempts=maximum)
+
+
+def calibration_host(base, results):
+    results.mkdir(parents=True, exist_ok=True)
+    evidence = host_evidence(base, results)
+    if evidence["physicalQualificationBlockers"]:
+        raise RuntimeError("; ".join(evidence["physicalQualificationBlockers"]))
+    directory = Path(__file__).parent
+    return {"bootId": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "host": {key: evidence[key] for key in ("kernel", "docker", "compose", "hostTc",
+                                                   "filesystem", "devices", "virtualization")},
+            "resources": {key: evidence["resources"][key] for key in ("cpus", "memoryMiB", "lscpu")},
+            "tooling": {name: sha(directory / name) for name in
+                        ("calibration.py", "bench.py", "network.py", "report.py")}}
+
+
+def calibration_identity(base, policy, environment):
+    _, effective = identify(base)
+    return {"schemaVersion": 1, "base": effective, "policy": policy, "environment": environment}
+
+
+def calibrate(base, policy, results, stop_file=None, environment=None):
     if base.kind != "none" or base.smoke:
         raise ValueError("Calibration requires a qualified production topology without an injected fault")
     if base.config["clientLimits"]["outstanding"] < CONCURRENCY[-1]:
         raise ValueError("Use one fixed client outstanding cap covering the complete closed-loop sweep")
-    root = results.resolve() / "calibration"
-    root.mkdir(parents=True, exist_ok=True)
-    artifact = root / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    artifact.mkdir()
-    json_write(artifact / "policy.json", dict(policy, maxInfrastructureAttempts=maximum_attempts))
+    # Normalize relative network paths before deriving the identity and materializing steps.
+    base = Plan.from_config(dict(base.config, networkManifest=str(base.network_path)))
+    environment = calibration_host(base, results) if environment is None else environment
+    identity = calibration_identity(base, policy, environment)
+    key = config_digest(identity)
+    artifact = results.resolve() / "calibration" / key
+    artifact.mkdir(parents=True, exist_ok=True)
+    with (artifact / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as failure:
+            raise RuntimeError(f"Calibration is already running: {artifact}") from failure
+        return run_calibration(base, results, policy, identity, key, artifact, stop_file)
+
+
+def run_calibration(base, results, policy, identity, key, artifact, stop_file):
+    json_write(artifact / "identity.json", identity)
+    json_write(artifact / "policy.json", policy)
     rows = []
 
+    class Stopped(Exception):
+        pass
+
     def step(stage, concurrency=None, rate=None):
-        config = dict(base.config, networkManifest=str(base.network_path), checkHistory=False,
-                      initialLeader=base.preferred, requireInitialLeader=base.protocol != "wpaxos")
-        config["calibration"] = {"phase": stage, "stepIndex": len(rows)}
+        config = dict(base.config, checkHistory=False, initialLeader=base.preferred,
+                      requireInitialLeader=base.protocol != "wpaxos")
+        config["calibration"] = {"phase": stage, "stepIndex": len(rows), "identity": key}
         if concurrency:
             config["calibration"]["concurrency"] = concurrency
         if rate:
             config["workload"] = dict(config["workload"], globalRate=rate)
         path = artifact / f"step-{len(rows):02d}.json"
         json_write(path, config)
-        plan = plan_type(path)
-        attempt = run(plan, results, maximum_attempts)
+        plan = Plan(path)
+        # Bind every trial to the image inspected for the calibration identity.
+        expected = plan.effective(identity["base"]["image"])
+        attempt = run_saved(plan, results, policy["maxInfrastructureAttempts"], expected, stop_file=stop_file)
+        if attempt is None:
+            raise Stopped()
         summary = json.loads((attempt / "summary.json").read_text())
         stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
         entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,
@@ -155,15 +207,16 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
         entry["comparable"] = calibration_leadership(entry["leadership"], base.protocol, base.preferred,
                                                      {m["id"] for m in base.members})
         rows.append(entry)
-        if not entry["comparable"]:
-            json_write(artifact / "measurements.json", rows)
-            raise RuntimeError(f"Leadership observations prevent controlled comparison: {attempt}")
-        if rate:
+        if rate and entry["comparable"]:
             entry["validation"] = criteria(summary, rate, backlog_growth(attempt, plan.timeline),
                                            policy["maxBacklogGrowthPerSecond"])
         json_write(artifact / "measurements.json", rows)
+        if not entry["comparable"]:
+            raise RuntimeError(f"Leadership observations prevent controlled comparison: {attempt}")
         return entry
 
+    result = {"calibrationIdentity": key, "methodologyNote": METHODOLOGY_NOTE,
+              "sustainableOfferedRate": None}
     try:
         concurrency, plateau, sampled = sweep(
             lambda c: step("closed-loop-sweep", c)["measurement"]["completionThroughputPerSecond"])
@@ -171,11 +224,18 @@ def calibrate(config_path, policy_path, results, run, plan_type, json_write):
         initial = confirmation["measurement"]["completionThroughputPerSecond"]
         best, upper, observed = validate_rates(initial, policy,
                                               lambda rate: step("open-loop-validation", rate=rate)["validation"]["pass"])
-        json_write(artifact / "capacity.json", {"status": "VALIDATED" if best is not None else "BLOCKED",
-                   "sustainableOfferedRate": best, "failedUpperBound": upper, "observedPlateau": plateau,
-                   "closedLoopIsLowerBound": not plateau, "sweep": sampled, "openValidation": observed})
-    except RuntimeError as failure:
-        json_write(artifact / "capacity.json", {"status": "BLOCKED", "reason": str(failure),
-                   "sustainableOfferedRate": None})
+        result.update(status="VALIDATED" if best is not None else "BLOCKED",
+                      sustainableOfferedRate=best, failedUpperBound=upper, observedPlateau=plateau,
+                      closedLoopIsLowerBound=not plateau, sweep=sampled, openValidation=observed)
+    except Stopped:
+        result.update(status="PAUSED")
+    except KeyboardInterrupt:
+        result.update(status="INTERRUPTED")
         raise
+    except Exception as failure:
+        result.update(status="BLOCKED", reason=str(failure))
+        raise
+    finally:
+        if result.get("status"):
+            json_write(artifact / "capacity.json", result)
     return artifact
