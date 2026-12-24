@@ -109,7 +109,10 @@ be disjoint. R2 §4.1 permits retaining only the highest accepted value per slot
 
 Page and missing-decision requests carry slot positions and transfer one value at a time.
 Ballots, acceptances and decisions are durable. Phase 1 page cursors, Phase 2 acknowledgment
-sets, timers and client waiters last only for the process incarnation. The leader uses the
+sets, timers and client waiters last only for the process incarnation. The client intake
+permit lasts until the request resolves. The proposal and learner windows extend from
+the applied prefix, so later decisions do not reclaim space while a gap blocks execution.
+Learners fetch deferred decisions through the existing native repair path. The leader uses the
 shared topology timer policy for heartbeat and randomized campaign timing.
 In controlled benchmark setup, nonpreferred replicas answer Prepare and Accept normally
 and wait for the workload barrier before initiating a campaign. The preferred replica

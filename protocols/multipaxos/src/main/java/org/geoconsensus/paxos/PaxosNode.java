@@ -160,6 +160,7 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
   private final BooleanSupplier campaignEnabled;
   private final ProtocolRuntime<Input, Effect, Result> runtime;
   private final Semaphore intake;
+  private final Semaphore clientSlots;
   private final Semaphore snapshotSlot = new Semaphore(1);
   private final Set<CompletableFuture<?>> waiters = ConcurrentHashMap.newKeySet();
   private final CompletableFuture<Void> ready = new CompletableFuture<>();
@@ -239,6 +240,7 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
     this.window = window;
     sendSlots = 2 * window + 8;
     intake = new Semaphore(capacity);
+    clientSlots = new Semaphore(capacity);
     runtime =
         new ProtocolRuntime<>(
             eventLoop,
@@ -314,8 +316,13 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
 
   public CompletionStage<KvResult> propose(KvCommand command) {
     Objects.requireNonNull(command);
+    if (!clientSlots.tryAcquire()) {
+      return CompletableFuture.failedStage(
+          new RejectedExecutionException("Paxos client capacity is full"));
+    }
     var reply = new CompletableFuture<KvResult>();
     track(reply);
+    reply.whenComplete((ignored, failure) -> clientSlots.release());
     if (submit(new Proposal(command, reply)) != Submission.ACCEPTED) {
       reply.completeExceptionally(new RejectedExecutionException("Paxos intake unavailable"));
     }
@@ -388,11 +395,11 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
           proposal
               .reply()
               .completeExceptionally(new LeadershipException("Local node is not leader", false));
-        } else if (active.size() >= window || nextSlot <= recoverThrough) {
+        } else if (!hasExecutionRoom(nextSlot) || nextSlot <= recoverThrough) {
           proposal
               .reply()
               .completeExceptionally(
-                  new RejectedExecutionException("Paxos replication window is full"));
+                  new RejectedExecutionException("Paxos execution window is full"));
         } else {
           int slot = nextSlot++;
           clients.put(slot, new Client(proposal.reply(), clock.nanoTime()));
@@ -687,11 +694,11 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
   }
 
   private void recoverNext(Consumer<Effect> emit) {
-    if (active.size() < window && nextSlot <= recoverThrough) {
+    if (nextSlot <= recoverThrough) {
       while (nextSlot <= recoverThrough && decisions.containsKey(nextSlot)) {
         adopted.remove(nextSlot++);
       }
-      if (nextSlot <= recoverThrough) {
+      if (nextSlot <= recoverThrough && hasExecutionRoom(nextSlot)) {
         int slot = nextSlot++;
         var prior = adopted.remove(slot);
         begin(slot, prior == null ? null : prior.command(), emit);
@@ -770,11 +777,15 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
     validateDecision(decision);
     observe(decision.value().ballot());
     var known = decisions.get(decision.value().slot());
-    if (known == null) {
+    if (known == null && hasExecutionRoom(decision.value().slot())) {
       sync(decision, ignored -> settled(decision), emit);
-    } else if (!sameCommand(known.value(), decision.value())) {
+    } else if (known != null && !sameCommand(known.value(), decision.value())) {
       throw new IllegalStateException("Conflicting learned Paxos decisions");
     }
+  }
+
+  private boolean hasExecutionRoom(int slot) {
+    return (long) slot - applied <= window;
   }
 
   private void settled(Decision decision) {
@@ -796,7 +807,7 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
       observe(heartbeat.ballot());
       leaderHint = from;
       deferCampaign();
-      int through = (int) Math.min(heartbeat.committed(), (long) committed + window);
+      int through = (int) Math.min(heartbeat.committed(), (long) applied + window);
       for (int slot = committed + 1; slot <= through; slot++) {
         if (!decisions.containsKey(slot)) {
           send(from, new Fetch(slot), emit);

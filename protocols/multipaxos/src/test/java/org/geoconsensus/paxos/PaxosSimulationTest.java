@@ -41,6 +41,75 @@ class PaxosSimulationTest {
   private static final String KEY = BenchmarkData.key(0);
 
   @Test
+  void laterDecisionsDoNotFreeTheWindowWhileItsFirstSlotIsUndecided() {
+    var gap = new AtomicBoolean(true);
+    var cluster =
+        new Cluster(
+            PaxosQuorums.majority(3),
+            0,
+            (from, to, message) ->
+                gap.get()
+                        && message instanceof PaxosMessage.Accept accept
+                        && accept.value().slot() == 1
+                    ? List.of()
+                    : List.of(1L));
+    cluster.startAll();
+    cluster.until(() -> id(0).equals(cluster.node(0).leaderHint()), 180);
+    var requests =
+        IntStream.rangeClosed(1, 8).mapToObj(index -> cluster.propose(0, put(index))).toList();
+    cluster.until(() -> cluster.decisions(0).size() == 7, 330);
+    assertThat(cluster.node(0).progress().applied()).isZero();
+    assertThat(requests).noneMatch(CompletableFuture::isDone);
+    var blocked = cluster.propose(0, put(9));
+    cluster.until(blocked::isDone, 370);
+    assertThat(blocked)
+        .failsWithin(java.time.Duration.ZERO)
+        .withThrowableOfType(java.util.concurrent.ExecutionException.class)
+        .withCauseInstanceOf(RejectedExecutionException.class);
+    assertThat(cluster.node(0).progress().lastIndex()).isEqualTo(8);
+
+    gap.set(false);
+    cluster.until(() -> requests.stream().allMatch(CompletableFuture::isDone), 550);
+    assertThat(requests).allMatch(reply -> reply.join() == KvResult.Put.OK);
+    var retry = cluster.propose(0, put(9));
+    cluster.until(retry::isDone, 650);
+    assertThat(retry).isCompletedWithValue(KvResult.Put.OK);
+  }
+
+  @Test
+  void laggingLearnerBoundsSparseDecisionsAndFetchesThemAfterTheGapHeals() {
+    var gap = new AtomicBoolean(true);
+    var cluster =
+        new Cluster(
+            PaxosQuorums.majority(3),
+            0,
+            (from, to, message) ->
+                gap.get()
+                        && (to.equals(id(2))
+                                && message instanceof PaxosMessage.Learn learn
+                                && learn.decision().value().slot() == 1
+                            || from.equals(id(2))
+                                && message instanceof PaxosMessage.Fetch fetch
+                                && fetch.slot() == 1)
+                    ? List.of()
+                    : List.of(1L));
+    cluster.startAll();
+    cluster.until(() -> id(0).equals(cluster.node(0).leaderHint()), 180);
+    for (int slot = 1; slot <= 14; slot++) {
+      var reply = cluster.propose(0, put(slot));
+      cluster.until(reply::isDone, cluster.time.nanoTime() + 120);
+      assertThat(reply).isCompletedWithValue(KvResult.Put.OK);
+    }
+    assertThat(cluster.node(2).progress().applied()).isZero();
+    assertThat(cluster.decisions(2))
+        .extracting(decision -> decision.value().slot())
+        .containsExactly(2, 3, 4, 5, 6, 7, 8);
+    gap.set(false);
+    cluster.until(() -> cluster.node(2).progress().applied() == 14, cluster.time.nanoTime() + 200);
+    cluster.assertAgreed();
+  }
+
+  @Test
   void startupGateAllowsPreparingAndReleasesAReplacementCampaign() {
     var cluster = new Cluster(PaxosQuorums.majority(3));
     cluster.allowOtherCampaigns.set(false);
