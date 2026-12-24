@@ -105,6 +105,11 @@ class CalibrationResumeTests(unittest.TestCase):
                                     "completionThroughputPerSecond": 40, "arrivalGoodputPerSecond": 40,
                                     "outcomes": {}, "schedulerP99LagNs": 100}]}
             (attempt / "summary.json").write_text(json.dumps(summary))
+            (attempt / "config.json").write_text(json.dumps(expected))
+            for index in range(len(plan.regions)):
+                raw = attempt / f"client-{index}/results/test/operations.csv"
+                raw.parent.mkdir(parents=True)
+                raw.write_text("first_send_ns,terminal_ns\n")
             return attempt
 
         with TemporaryDirectory() as temporary, patch("orchestrator.bench.image_identity", return_value=image), \

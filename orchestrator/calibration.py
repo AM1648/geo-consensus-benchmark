@@ -3,6 +3,7 @@ import csv
 import fcntl
 import json
 import math
+import os
 from pathlib import Path
 import statistics
 
@@ -126,9 +127,8 @@ def load_policy(policy_path):
     maximum = policy.get("maxInfrastructureAttempts", 1)
     if (set(policy) - {"maxInfrastructureAttempts"} != required
             or type(maximum) is not int or maximum < 1
-            or any(type(policy[k]) is not int for k in ("minimumRate", "maximumRate", "maxOpenTrials"))
             or not 1 <= policy["minimumRate"] <= policy["maximumRate"]
-            or policy["maxOpenTrials"] < 1
+            or type(policy["maxOpenTrials"]) is not int or policy["maxOpenTrials"] < 1
             or not math.isfinite(policy["growthFactor"]) or policy["growthFactor"] <= 1
             or not math.isfinite(policy["maxBacklogGrowthPerSecond"]) or policy["maxBacklogGrowthPerSecond"] < 0):
         raise ValueError(f"Supply a valid pilot policy with {sorted(required)} and an optional positive "
@@ -142,10 +142,15 @@ def calibration_host(base, results):
     if evidence["physicalQualificationBlockers"]:
         raise RuntimeError("; ".join(evidence["physicalQualificationBlockers"]))
     directory = Path(__file__).parent
+    cpu = json.loads(evidence["resources"]["lscpu"])["lscpu"]
+    hardware = [field for field in cpu if field["field"] != "CPU(s) scaling MHz:"]
+    governors = {path.parent.name: path.read_text().strip() for path in
+                 Path("/sys/devices/system/cpu/cpufreq").glob("policy*/scaling_governor")}
     return {"bootId": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
             "host": {key: evidence[key] for key in ("kernel", "docker", "compose", "hostTc",
                                                    "filesystem", "devices", "virtualization")},
-            "resources": {key: evidence["resources"][key] for key in ("cpus", "memoryMiB", "lscpu")},
+            "resources": {key: evidence["resources"][key] for key in ("cpus", "memoryMiB")},
+            "cpuHardware": hardware, "cpuAffinity": sorted(os.sched_getaffinity(0)), "cpuGovernors": governors,
             "tooling": {name: sha(directory / name) for name in
                         ("calibration.py", "bench.py", "network.py", "report.py")}}
 
@@ -153,6 +158,16 @@ def calibration_host(base, results):
 def calibration_identity(base, policy, environment):
     _, effective = identify(base)
     return {"schemaVersion": 1, "base": effective, "policy": policy, "environment": environment}
+
+
+def retained_trial(attempt, expected):
+    config = attempt / "config.json"
+    members = {member["region"] for member in expected["members"]}
+    logs = list(attempt.glob("client-*/results/*/operations.csv"))
+    if (not config.is_file() or config_digest(json.loads(config.read_text())) != config_digest(expected)
+            or len(logs) != len(members) or not (attempt / "summary.json").is_file()):
+        raise ValueError(f"Missing or incompatible retained calibration evidence: {attempt}")
+    return json.loads((attempt / "summary.json").read_text())
 
 
 def calibrate(base, policy, results, stop_file=None, environment=None):
@@ -199,7 +214,7 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
         attempt = run_saved(plan, results, policy["maxInfrastructureAttempts"], expected, stop_file=stop_file)
         if attempt is None:
             raise Stopped()
-        summary = json.loads((attempt / "summary.json").read_text())
+        summary = retained_trial(attempt, expected)
         stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
         entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,
                  "offeredRate": rate, "measurement": stats}
