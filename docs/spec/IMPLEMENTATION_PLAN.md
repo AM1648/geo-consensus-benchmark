@@ -212,9 +212,13 @@ of four sampled attempts. The crash pilot captured 1,550 decided slots from 20 s
 Catch-up observations for all five returning replicas and aggregate service recovery
 were censored at the measurement end. Restarted replicas hit intake saturation and
 evidence-query timeouts, and their retained WALs lacked 231–451 required prefix slots
-per replica. Review production recovery before admission.
-The benchmark host retains both attempts, resource samples and phase timings under
-the ignored `results/m7` directory.
+per replica. The follow-up reserved intake and WAL turns for learner repair and kept
+durable-history reads outside the WAL wait. On the same T1 regional-crash workload,
+all five restarted learners reached the 1,486-slot frontier from 20 surviving replicas
+27.8–33.5 seconds after healing. The 452-second follow-up passed Porcupine and all
+five retained WALs covered the reference prefixes. Aggregate client service recovery
+remained censored under the existing criterion. The benchmark host retains the attempts,
+resource samples and phase timings under the ignored `results/m7` directory.
 
 The full admission suite, primary parameter freeze and calibration campaign remain separate gates.
 

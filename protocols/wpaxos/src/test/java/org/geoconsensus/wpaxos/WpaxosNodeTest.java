@@ -6,11 +6,13 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 import org.geoconsensus.common.ClientId;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.RequestId;
@@ -189,7 +191,7 @@ class WpaxosNodeTest {
         .isEqualTo(ProtocolRuntime.Submission.ACCEPTED);
     cluster.advance(1);
     var ordinary = receiver.frontier().toCompletableFuture();
-    var observed = receiver.appliedThrough(java.util.Map.of(key, 1)).toCompletableFuture();
+    var observed = receiver.appliedThrough(Map.of(key, 1)).toCompletableFuture();
     receiver.receive(peer, new WpaxosPacket.ReadHistory(0));
     receiver.receive(peer, new WpaxosPacket.ObjectMessage(key, new PaxosMessage.Fetch(1)));
     cluster.advance(5);
@@ -203,6 +205,58 @@ class WpaxosNodeTest {
                 && reply.key() == key
                 && reply.message() instanceof PaxosMessage.Learn);
     cluster.await(ordinary);
+  }
+
+  @Test
+  void restartChecksTheOlderPrefixAfterProbingTheJournalSuffix() {
+    var laterReads = 12;
+    var recovering = new AtomicBoolean();
+    var holdOldLearn = new AtomicBoolean(true);
+    var scans = new ArrayList<Integer>();
+    var learner = new NodeId(2);
+    // Seed 5 assigns a different genesis owner to each of the three keys.
+    var genesis = new WpaxosGenesis(List.of(new NodeId(0), new NodeId(1), learner), 3, 5);
+    int older =
+        IntStream.range(0, 3)
+            .filter(key -> genesis.candidate(key).value() == 0)
+            .findFirst()
+            .orElseThrow();
+    int later =
+        IntStream.range(0, 3)
+            .filter(key -> genesis.candidate(key).value() == 1)
+            .findFirst()
+            .orElseThrow();
+    var cluster =
+        new Cluster((from, to, packet) -> {
+          if (recovering.get()
+              && from.equals(learner)
+              && packet instanceof WpaxosPacket.ReadHistory read) {
+            scans.add(read.after());
+          }
+          if (to.equals(learner)
+              && packet instanceof WpaxosPacket.ObjectMessage object
+              && object.key() == older
+              && (object.message() instanceof PaxosMessage.Heartbeat
+                  || holdOldLearn.get() && object.message() instanceof PaxosMessage.Learn)) {
+            return List.of();
+          }
+          return List.of(1L);
+        });
+    cluster.startAll();
+    cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().initialized()));
+    cluster.await(cluster.nodes.get(0).propose(get(older, 1)).toCompletableFuture());
+    for (int slot = 1; slot <= laterReads; slot++) {
+      cluster.await(cluster.nodes.get(1).propose(get(later, slot + 1)).toCompletableFuture());
+    }
+    cluster.until(() -> cluster.nodes.get(2).progress().applied() == laterReads);
+    cluster.crash(2);
+    recovering.set(true);
+    holdOldLearn.set(false);
+    cluster.start(
+        2, new WpaxosSnapshot.Restored(new int[3], 0, KvStateMachine.withGenesisPrefix(3)));
+    cluster.until(() -> cluster.nodes.get(2).progress().applied() == laterReads + 1);
+    assertThat(scans).isNotEmpty().first().isEqualTo(laterReads);
+    assertThat(scans).contains(0);
   }
 
   private static KvCommand get(int key, int index) {

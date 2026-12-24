@@ -127,7 +127,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
   private record HistoryTick() implements Input {}
 
-  private record HistoryInput(Incoming incoming) implements Input {}
+  private record HistoryInput(Incoming incoming, Semaphore permits) implements Input {}
 
   private record HistoryLearn(Incoming incoming) implements Input {}
 
@@ -288,6 +288,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private final ProtocolRuntime<Input, Effect, Result> runtime;
   private final Semaphore intake;
   private final Semaphore historyIntake;
+  private final Semaphore historyReplies;
   private final Semaphore historyLearnIntake;
   private final Semaphore callers;
   private final Semaphore snapshots = new Semaphore(1);
@@ -388,6 +389,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
             .toList();
     intake = new Semaphore(settings.capacity());
     historyIntake = new Semaphore(settings.window());
+    historyReplies = new Semaphore(settings.window());
     historyLearnIntake = new Semaphore(settings.window());
     callers = new Semaphore(settings.capacity());
     sendSlots = 3 * settings.window() + 8;
@@ -437,7 +439,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
                           },
                           execution);
                 },
-            settings.capacity() + 2 * settings.window() + 2,
+            settings.capacity() + 3 * settings.window() + 2,
             sendSlots * histories.size() + 4);
     runtime
         .termination()
@@ -496,11 +498,14 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       throw new IllegalArgumentException("Invalid WPaxos peer");
     }
     var incoming = new Incoming(from, Objects.requireNonNull(packet));
+    // A synchronized burst of inbound probes must leave room for replies to our scan.
+    if (packet instanceof WpaxosPacket.History) {
+      return submit(new HistoryInput(incoming, historyReplies), historyReplies);
+    }
     if (packet instanceof WpaxosPacket.ReadHistory
-        || packet instanceof WpaxosPacket.History
         || packet instanceof WpaxosPacket.ObjectMessage object
             && object.message() instanceof PaxosMessage.Fetch) {
-      return submit(new HistoryInput(incoming), historyIntake);
+      return submit(new HistoryInput(incoming, historyIntake), historyIntake);
     }
     if (from.equals(historySource)
         && packet instanceof WpaxosPacket.ObjectMessage object
@@ -606,7 +611,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         case ProtocolEvent.Input<Input, Effect, Result> input -> {
           switch (input.value()) {
             case HistoryInput repair -> {
-              historyIntake.release();
+              repair.permits().release();
               if (ready.isDone()) {
                 readHistory(repair.incoming());
               }
