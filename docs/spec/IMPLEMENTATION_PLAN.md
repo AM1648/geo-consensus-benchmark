@@ -201,7 +201,20 @@ and mandatory benchmark admission still belong to M7.
 - [x] M7-001 — Close implementation gaps for production-scale pilots.
   - [x] Bound Multi-Paxos client intake and execution backlog across undecided gaps.
   - [x] Pipeline WPaxos learner repair, record initialization and ownership metrics, and limit initial Phase 1 fanout with a quorum-preserving fallback.
-- [ ] M7-002 — Run focused WPaxos T1 pilots with 100,000 keys and qualified WAN shaping. Retain setup costs, recovery and local workload evidence.
+- [x] M7-002 — Run focused WPaxos T1 pilots with 100,000 keys and qualified WAN shaping. Retain setup costs, recovery and local workload evidence.
+
+Two measured-WAN T1 pilots reused the existing qualification and passed Porcupine.
+Balanced ownership setup took about 418 seconds in the baseline and 282 seconds with
+preferred Phase 1 targets. Setup WAL syncs fell from 2.50 million to 1.21 million, with
+groups of one. The no-fault pilot finished in 535 seconds and the US East crash pilot
+in 458 seconds. The no-fault workload showed three sampled adaptive acquisitions out
+of four sampled attempts. The crash pilot captured 1,550 decided slots from 20 survivors.
+Catch-up observations for all five returning replicas and aggregate service recovery
+were censored at the measurement end. Restarted replicas hit intake saturation and
+evidence-query timeouts, and their retained WALs lacked 231–451 required prefix slots
+per replica. Review production recovery before admission.
+The benchmark host retains both attempts, resource samples and phase timings under
+the ignored `results/m7` directory.
 
 The full admission suite, primary parameter freeze and calibration campaign remain separate gates.
 
