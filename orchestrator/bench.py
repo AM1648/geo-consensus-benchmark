@@ -796,7 +796,7 @@ def run(plan, results, expected=None, reuse=None):
         timings = {}
         phase, phase_start = "startup", time.monotonic_ns()
 
-        started = {"startedEpochNs": time.time_ns(), "pid": os.getpid(),
+        started = {"startedEpochNs": time.time_ns(), "startedMonoNs": time.monotonic_ns(), "pid": os.getpid(),
                    "processToken": process_token(os.getpid())}
         def running_status(phase):
             json_write(directory / "status.json", {"status": "RUNNING", "correctness": "NOT_CHECKED",
@@ -1073,8 +1073,9 @@ def attempt_status(results, run_id, effective, maximum, require_pass=False):
         elif status not in ("INTERRUPTED", "INFRA_FAILED"):
             return dict(result, state="BLOCKED", reason=row.get("error") or status)
     if active:
-        return dict(result, state="RUNNING", current=active,
-                    elapsedSeconds=max(0, (time.time_ns() - active["startedEpochNs"]) / 1e9))
+        elapsed = (time.monotonic_ns() - active["startedMonoNs"] if "startedMonoNs" in active
+                   else time.time_ns() - active["startedEpochNs"])
+        return dict(result, state="RUNNING", current=active, elapsedSeconds=max(0, elapsed / 1e9))
     if completed:
         row = completed[-1]
         if require_pass and row.get("correctness") != "PASS":
@@ -1083,6 +1084,9 @@ def attempt_status(results, run_id, effective, maximum, require_pass=False):
             digest = json.loads(original.read_text()).get("historySha256") if original.exists() else None
             checks = [{**json.loads(path.read_text()), "evidence": str(path.relative_to(attempt))}
                       for path in sorted(attempt.glob("correctness-rechecks/*.json"))]
+            if not digest and checks and (attempt / "history.jsonl.zst").is_file():
+                with (attempt / "history.jsonl.zst").open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
             matching = [check for check in checks if digest and check.get("historySha256") == digest]
             if any(check["status"] == "FAIL" for check in matching):
                 return dict(result, state="FAILED", reason="Offline correctness check failed")
@@ -1151,8 +1155,25 @@ def main():
         sub = commands.add_parser(name)
         sub.add_argument("config", type=Path)
         sub.add_argument("--results", type=Path, default=ROOT / "results")
+        if name in ("run-suite", "resume", "calibrate"):
+            sub.add_argument("--stop-file", type=Path)
+        if name in ("run-suite", "resume"):
+            sub.add_argument("--batch")
+            sub.add_argument("--skip-blocked", action="store_true")
         if name == "calibrate":
             sub.add_argument("--policy", type=Path, required=True)
+            sub.add_argument("--group", action="append", default=[])
+    for name in ("generate-plan", "freeze-plan", "list-batches", "status"):
+        sub = commands.add_parser(name)
+        sub.add_argument("config", type=Path)
+        if name in ("generate-plan", "freeze-plan"):
+            sub.add_argument("output", type=Path)
+        if name in ("generate-plan", "list-batches", "status"):
+            sub.add_argument("--results", type=Path, default=ROOT / "results")
+        if name == "generate-plan":
+            sub.add_argument("--policy", type=Path)
+        if name == "status":
+            sub.add_argument("--batch")
     for name in ("check", "report"):
         sub = commands.add_parser(name)
         sub.add_argument("attempt", type=Path)
@@ -1189,11 +1210,39 @@ def main():
             from orchestrator.report import write_parquet
             write_parquet(args.attempt)
     elif args.action in ("run-suite", "resume"):
-        run_suite(args.config, args.results, args.action == "resume")
+        from orchestrator.campaign import KIND, execute, read_plan
+        if json.loads(args.config.read_text()).get("kind") == KIND:
+            execute(read_plan(args.config), args.results, args.batch, args.stop_file, args.skip_blocked)
+        else:
+            if args.batch or args.skip_blocked:
+                parser.error("--batch and --skip-blocked require a generated plan")
+            run_suite(args.config, args.results, args.action == "resume", args.stop_file)
     elif args.action == "calibrate":
         from orchestrator.calibration import METHODOLOGY_NOTE, calibrate, load_policy
         print(METHODOLOGY_NOTE)
-        print(calibrate(Plan(args.config), load_policy(args.policy), args.results))
+        policy = load_policy(args.policy)
+        if args.group:
+            from orchestrator.campaign import calibrate_groups
+            calibrate_groups(args.config, args.group, policy, args.results, args.stop_file)
+        else:
+            print(calibrate(Plan(args.config), policy, args.results, args.stop_file))
+    elif args.action == "generate-plan":
+        from orchestrator.calibration import load_policy
+        from orchestrator.campaign import generate, write_new
+        plan = generate(args.config, args.results, load_policy(args.policy) if args.policy else None)
+        write_new(args.output, plan)
+        print(f"{args.output}: {len(plan['runs'])} unique runs across {len(plan['batches'])} batches")
+    elif args.action == "freeze-plan":
+        from orchestrator.campaign import freeze, write_new
+        plan = freeze(args.config)
+        write_new(args.output, plan)
+        print(f"{args.output}: sha256 {plan['sha256']}")
+    elif args.action in ("list-batches", "status"):
+        from orchestrator.campaign import list_batches, read_plan, status
+        plan = read_plan(args.config)
+        rows = (list_batches(plan, args.results) if args.action == "list-batches" else
+                status(plan, args.results, args.batch))
+        print(json.dumps(rows, indent=2))
     elif args.action == "validate":
         plan = Plan(args.config)
         print(json.dumps(plan.effective(plan.image), indent=2))
