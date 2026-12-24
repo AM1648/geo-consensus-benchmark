@@ -779,12 +779,13 @@ def run(plan, results, expected=None, reuse=None):
         if quarantine.exists():
             raise RuntimeError(f"Benchmark implementation is quarantined: {quarantine}")
         previous = sorted(base.glob("attempt-*"))
-        attempt = len(previous) + 1
+        attempt = max((int(path.name.split("-")[-1]) for path in previous), default=0) + 1
         for stale in previous:
             progress = stale / "status.json"
             if progress.exists() and json.loads(progress.read_text())["status"] == "RUNNING":
-                Compose(stale, f"geo-{run_id}-{int(stale.name.split('-')[-1])}")(
-                    "--profile", "clients", "down", "--remove-orphans")
+                if (stale / "compose.json").is_file():
+                    Compose(stale, f"geo-{run_id}-{int(stale.name.split('-')[-1])}")(
+                        "--profile", "clients", "down", "--remove-orphans")
                 json_write(progress, {**json.loads(progress.read_text()),
                                      "status": "INTERRUPTED", "error": "Interrupted attempt",
                                      "correctness": "NOT_CHECKED", "endedEpochNs": time.time_ns()})
@@ -1023,12 +1024,12 @@ def run(plan, results, expected=None, reuse=None):
         return directory
 
 
-def run_with_attempt_budget(plan, results, maximum, expected=None):
+def run_with_attempt_budget(plan, results, maximum):
     if maximum < 1:
         raise RuntimeError("Infrastructure attempt budget exhausted")
     for remaining in range(maximum - 1, -1, -1):
         try:
-            return run(plan, results) if expected is None else run(plan, results, expected)
+            return run(plan, results)
         except InfrastructureFailure:
             if not remaining:
                 raise
@@ -1069,6 +1070,9 @@ def attempt_status(results, run_id, effective, maximum, require_pass=False):
             elif "processToken" not in row:
                 return dict(result, state="BLOCKED", reason="Legacy active attempt requires review")
         elif status == "COMPLETED":
+            config = Path(row["attempt"]) / "config.json"
+            if not config.is_file() or config_digest(json.loads(config.read_text())) != config_digest(effective):
+                return dict(result, state="BLOCKED", reason="Retained attempt configuration does not match")
             completed.append(row)
         elif status not in ("INTERRUPTED", "INFRA_FAILED"):
             return dict(result, state="BLOCKED", reason=row.get("error") or status)
@@ -1179,6 +1183,8 @@ def main():
         sub.add_argument("attempt", type=Path)
         if name == "report":
             sub.add_argument("--parquet", action="store_true")
+            sub.add_argument("--results", type=Path, default=ROOT / "results")
+            sub.add_argument("--output", type=Path, help="Output directory for a cumulative plan report")
         else:
             sub.add_argument("--seconds", type=int, default=DEFAULT_SECONDS)
             sub.add_argument("--max-operations-per-key", type=int, default=DEFAULT_MAX_OPERATIONS)
@@ -1205,10 +1211,20 @@ def main():
         if result["status"] != "PASS":
             raise SystemExit(1)
     elif args.action == "report":
-        print(json.dumps(write_report(args.attempt), indent=2))
-        if args.parquet:
-            from orchestrator.report import write_parquet
-            write_parquet(args.attempt)
+        if args.attempt.is_file():
+            if args.output is None or args.parquet:
+                parser.error("Plan reporting requires --output and does not use --parquet")
+            from orchestrator.campaign import read_plan
+            from orchestrator.campaign_report import campaign_report
+            report = campaign_report(read_plan(args.attempt), args.results, args.output)
+            print(f"{report['state']}: {args.output / 'campaign.json'}")
+        else:
+            if args.output is not None:
+                parser.error("--output is for cumulative plan reports")
+            print(json.dumps(write_report(args.attempt), indent=2))
+            if args.parquet:
+                from orchestrator.report import write_parquet
+                write_parquet(args.attempt)
     elif args.action in ("run-suite", "resume"):
         from orchestrator.campaign import KIND, execute, read_plan
         if json.loads(args.config.read_text()).get("kind") == KIND:
@@ -1258,4 +1274,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as failure:
+        raise SystemExit(f"Benchmark: {failure}") from None

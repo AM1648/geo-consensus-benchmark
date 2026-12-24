@@ -72,6 +72,9 @@ class CampaignTests(unittest.TestCase):
                              ("owner-crash" if wpaxos else "leader-crash"))
         with self.assertRaisesRegex(ValueError, "Freeze"):
             execute(plan, self.root, "batch-001", None)
+        first = set(plan["runs"])
+        self.spec["groups"][0]["id"] = "different-campaign"
+        self.assertFalse(first & set(self.generate()["runs"]))
 
     def test_freeze_validates_current_identity_and_rejects_tampering(self):
         path = self.root / "draft.json"
@@ -95,6 +98,7 @@ class CampaignTests(unittest.TestCase):
         attempt = self.root / "runs" / run_id / "attempt-001"
         attempt.mkdir(parents=True)
         json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "PASS"})
+        json_write(attempt / "config.json", plan["runs"][run_id])
         stop = self.root / "STOP"
         with patch("orchestrator.bench.run") as launch, patch("builtins.print"):
             def completed(*args, **kwargs):
@@ -143,3 +147,128 @@ class CampaignTests(unittest.TestCase):
         plans = [entry.args[0] for entry in calibrate.call_args_list]
         self.assertEqual({plan.protocol for plan in plans}, {"raft", "wpaxos"})
         self.assertTrue(all(plan.seed == 25 and plan.kind == "none" for plan in plans))
+
+    def test_fraction_uses_only_matching_validated_capacity_with_retained_evidence(self):
+        from orchestrator.calibration import calibration_identity
+        from orchestrator.campaign import calibration_cells, read_spec
+
+        self.spec["baseConfig"] = str(PRODUCTION)
+        self.spec["calibrationSeed"] = 25
+        self.spec["groups"] = [{"id": "fraction", "rateFraction": .5, "protocols": ["raft", "wpaxos"],
+                               "cells": [{"id": "one"}]}]
+        json_write(self.spec_path, self.spec)
+        spec = read_spec(self.spec_path)
+        policy = {"maxInfrastructureAttempts": 2}
+        environment = {"host": "synthetic"}
+        with patch("orchestrator.bench.image_identity", return_value=IMAGE), \
+                patch("orchestrator.campaign.calibration_host", return_value=environment):
+            for base, rate in zip(calibration_cells(self.spec_path, spec, spec["groups"][0]), (40, 31)):
+                identity = calibration_identity(base, policy, environment)
+                key = config_digest(identity)
+                artifact = self.root / "calibration" / key
+                artifact.mkdir(parents=True)
+                json_write(artifact / "identity.json", identity)
+                json_write(artifact / "capacity.json", {"status": "VALIDATED", "sustainableOfferedRate": rate,
+                                                         "calibrationIdentity": key})
+                from orchestrator.bench import Plan
+                config = dict(base.config, calibration={"phase": "open-loop-validation", "identity": key})
+                effective = Plan.from_config(config).effective(IMAGE)
+                attempt = self.root / "runs" / config_digest(effective)[:20] / "attempt-001"
+                for index in range(len(base.regions)):
+                    raw = attempt / f"client-{index}/results/test/operations.csv"
+                    raw.parent.mkdir(parents=True)
+                    raw.touch()
+                json_write(attempt / "config.json", effective)
+                json_write(attempt / "status.json", {"status": "COMPLETED"})
+                json_write(attempt / "summary.json", {})
+                json_write(artifact / "measurements.json", [{"attempt": str(attempt), "offeredRate": rate,
+                                                              "validation": {"pass": True}}])
+            plan = generate(self.spec_path, self.root, policy, inspect=lambda image: IMAGE)
+            self.assertEqual({e["config"]["workload"]["globalRate"] for e in plan["runs"].values()}, {15})
+            self.assertEqual(len(plan["groups"][0]["rateSelection"]["capacities"]), 2)
+            raw.unlink()
+            with self.assertRaisesRegex(ValueError, "retained calibration evidence"):
+                generate(self.spec_path, self.root, policy, inspect=lambda image: IMAGE)
+
+    def test_partial_report_keeps_raw_evidence_and_pairs_only_completed_repetitions(self):
+        import csv
+        import xml.etree.ElementTree as ET
+        from orchestrator.campaign_report import campaign_report
+
+        self.spec["groups"] = [{"id": "small", "protocols": ["raft", "raft-geolm"], "cells": [{"id": "one"}]}]
+        plan = self.generate()
+        first, second = plan["groups"][0]["cells"][0]["repetitions"]
+        raw = {}
+        for protocol, run_id in first["runs"].items():
+            attempt = self.root / "runs" / run_id / "attempt-001"
+            attempt.mkdir(parents=True)
+            json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "PASS"})
+            json_write(attempt / "config.json", plan["runs"][run_id])
+            raw[attempt] = {"cohorts": [{"operation": "all", "region": "all", "latency": {"p95Ns": 1000},
+                                         "completionThroughputPerSecond": 20 if protocol == "raft" else 23}],
+                            "recovery": {"regions": {"all": {"status": "CENSORED",
+                                                              "postHeal": {"status": "CENSORED"}}},
+                                         "catchUpMonoNs": {"2": None}}}
+        declined = self.root / "runs" / second["runs"]["raft"] / "attempt-001"
+        declined.mkdir(parents=True)
+        json_write(declined / "status.json", {"status": "PROTOCOL_FAILED", "correctness": "FAIL"})
+
+        output = self.root / "report"
+        def retained(path):
+            return raw[path], []
+
+        report = campaign_report(plan, self.root, output, summarize_run=retained)
+        self.assertEqual(report["state"], "PARTIAL")
+        self.assertEqual(report["groups"][0]["completed"], 2)
+        pair = report["pairedComparisons"][0]
+        self.assertEqual((pair["expectedPairs"], pair["observedPairs"], pair["state"]), (2, 1, "PARTIAL"))
+        self.assertEqual(pair["metrics"]["completionThroughputPerSecond"]["delta"]["medianDelta"], 3)
+        self.assertEqual(report["treatments"][0]["recovery"]["replicaCatchUp"], {"CENSORED": 1})
+        self.assertEqual(report["treatments"][0]["recovery"]["sinceHealing"], {"CENSORED": 1})
+        self.assertIn("FAILED", {row["state"] for row in report["runs"]})
+        self.assertTrue((declined / "status.json").exists())
+        with (output / "runs.csv").open(newline="") as stream:
+            self.assertEqual(len(list(csv.DictReader(stream))), 4)
+        self.assertIn("svg", ET.parse(output / "throughput.svg").getroot().tag)
+        self.assertEqual(campaign_report(plan, self.root, output, summarize_run=retained), report)
+
+    def test_partial_report_rebuilds_an_observation_from_standard_raw_csv(self):
+        plan = self.generate()
+        run_id = next(key for key, effective in plan["runs"].items() if effective["config"]["protocol"] == "raft")
+        attempt = self.root / "runs" / run_id / "attempt-001"
+        client = attempt / "client-0/results/region-east-client-0"
+        client.mkdir(parents=True)
+        json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "PASS"})
+        json_write(attempt / "config.json", plan["runs"][run_id])
+        json_write(attempt / "env.json", {"startMonoNs": 0})
+        json_write(attempt / "node-progress.json", [])
+        json_write(client / "config.yaml", {"region": "east-asia"})
+        (client / "operations.csv").write_text(
+            "scheduled_ns,terminal_ns,outcome,attempts,operation,scheduler_lag_ns,latency_ns\n"
+            "4000000000,4200000000,SUCCESS,1,GET,0,200000000\n")
+        (client / "traffic.csv").write_text("observed_ns,kind,framed_bytes\n")
+        from orchestrator.campaign_report import campaign_report
+        report = campaign_report(plan, self.root, self.root / "report")
+        row = next(row for row in report["runs"] if row["id"] == run_id)
+        self.assertEqual(row["measurement"]["p95LatencyMs"], 200)
+        self.assertEqual(report["state"], "PARTIAL")
+        self.assertEqual(report["groups"][0]["completed"], 1)
+
+    def test_primary_unknown_can_be_rechecked_without_repeating_the_run(self):
+        from orchestrator.bench import attempt_status
+
+        effective = next(iter(self.generate()["runs"].values()))
+        run_id = config_digest(effective)[:20]
+        attempt = self.root / "runs" / run_id / "attempt-001"
+        checks = attempt / "correctness-rechecks"
+        checks.mkdir(parents=True)
+        json_write(attempt / "config.json", effective)
+        json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "UNKNOWN"})
+        json_write(attempt / "correctness.json", {"status": "UNKNOWN", "historySha256": "archive"})
+        self.assertEqual(attempt_status(self.root, run_id, effective, 2, require_pass=True)["state"], "BLOCKED")
+        json_write(checks / "unrelated.json", {"status": "PASS", "historySha256": "different"})
+        self.assertEqual(attempt_status(self.root, run_id, effective, 2, require_pass=True)["state"], "BLOCKED")
+        json_write(checks / "passing.json", {"status": "PASS", "historySha256": "archive"})
+        state = attempt_status(self.root, run_id, effective, 2, require_pass=True)
+        self.assertEqual(state["state"], "COMPLETED")
+        self.assertEqual(state["completed"]["recheck"]["evidence"], "correctness-rechecks/passing.json")

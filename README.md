@@ -136,6 +136,98 @@ physical-host pilot, observe reordering under load, and verify that the HTB
 ceilings exceed actual throughput. Compare results using the recorded shaping
 profile and qdisc script hashes.
 
+## Operate a campaign from the CLI
+
+Use one persistent results directory for the plan, network qualification, calibration
+and runs. Build and tag the node image first. The generator inspects the image locally
+and records its ID and effective network, resource, workload and fault configuration.
+Start with a small pilot descriptor like this example. Paths to `baseConfig` are relative
+to the descriptor.
+
+```json
+{
+  "purpose": "pilot",
+  "baseConfig": "configurations/experiments/raft-smoke.json",
+  "orderSeed": 57,
+  "batchSize": 4,
+  "maxInfrastructureAttempts": 2,
+  "repetitions": [{"id": "r1", "seed": 21}, {"id": "r2", "seed": 34}],
+  "groups": [{"id": "locality-example", "protocols": ["raft", "raft-geolm"],
+              "cells": [{"id": "global", "locality": "GLOBAL"},
+                        {"id": "local", "locality": "LOCAL_95"}]}]
+}
+```
+
+A cell can set `topology`, `readPercent`, `distribution`, `locality`, `globalRate`
+and `fault`. Use a normal fault object or an array of fault objects in repetition order.
+`{"kind":"targeted"}` maps to the native leader or owner crash. Names and seeds identify
+matched repetitions. Centralized entries share an initial leader within each pair, with
+regions rotated across repetitions. A repetition can specify `initialLeader` explicitly.
+The protocols default to all five entries. Use a base configuration with limits suitable
+for the entries selected. Groups can set their own `baseConfig` and `repetitions`.
+Batches target the configured size and can be larger to keep a block together. Exact
+shared runs execute in one batch and count toward every comparison that references them.
+
+```sh
+python3 -m orchestrator.bench generate-plan campaign.json results/manual/draft.json --results results/manual
+python3 -m orchestrator.bench list-batches results/manual/draft.json --results results/manual
+python3 -m orchestrator.bench status results/manual/draft.json --batch batch-001 --results results/manual
+python3 -m orchestrator.bench run-suite results/manual/draft.json --batch batch-001 \
+  --results results/manual --stop-file results/manual/STOP
+```
+
+In another terminal, use `touch results/manual/STOP` to stop before the next run
+or infrastructure retry. After the runner exits, remove the stop file and repeat
+the command with `resume` in place of `run-suite`. Both commands reuse completed
+runs in generated plans. `status` includes the active phase and elapsed time.
+Ctrl-C interrupts the current attempt and invokes cleanup. Resume retains the
+interrupted attempt and starts a fresh attempt. A stale attempt from a hard stop
+is cleaned up before reuse of its run slot. Inspect ambiguous failures or failed
+cleanup before proceeding. Use `--skip-blocked` to explicitly continue past
+previously failed or blocked runs in the selected batch. Use `check` to recheck
+retained history if the original correctness result was inconclusive.
+
+For a **production** descriptor, `calibrate` can select named comparison groups
+with a repeatable `--group` flag. Set `calibrationSeed` in the descriptor or group.
+Calibration uses the specified workload/topology cells with the fault disabled.
+Repeat the same command after interruption. Saved steps and validated rates are
+reused when the image, effective settings, host boot, resources and policy
+identities match. Older pilot capacities without a matching identity are not imported.
+
+```sh
+python3 -m orchestrator.bench calibrate campaign.json --group approved-group \
+  --policy configurations/experiments/pilot-calibration-policy.json --results results/manual \
+  --stop-file results/manual/STOP
+```
+
+Instead of explicit cell rates, set a group `rateFraction` and pass the same
+`--policy` to `generate-plan`. The generator takes the floor of that fraction
+times the minimum matching validated capacity across the group. It records
+the rate and contributing calibration identities. The Poisson-arrival acceptance
+criterion and other calibration freeze decisions remain open in
+[DECISIONS.md](docs/spec/DECISIONS.md). The example policy is for pilot use.
+
+Once the owner approves the primary matrix and methodology and the mandatory
+admission gates pass, use `"purpose":"primary"` and explicitly freeze its draft.
+The command writes a new file with a SHA-256 hash. Execute primary batches from
+that file. Primary runs require production topologies and passing correctness
+checks. Pilot results and results from other frozen campaigns cannot fill primary runs. Treat the frozen plan and its referenced network manifest and image
+as campaign inputs and preserve them alongside the raw results.
+
+```sh
+python3 -m orchestrator.bench freeze-plan results/manual/draft.json results/manual/frozen.json
+python3 -m orchestrator.bench resume results/manual/frozen.json --batch batch-001 \
+  --results results/manual --stop-file results/manual/STOP
+python3 -m orchestrator.bench report results/manual/frozen.json \
+  --results results/manual --output results/manual/report
+```
+
+The report command also accepts a pilot draft. Re-run it at any point to rebuild
+cumulative CSV tables, paired statistics and SVG figures from retained evidence.
+Partial groups and matched-pair counts are explicit. Recovery observations keep
+their censoring, and the report links each attempted run to its raw artifacts.
+The original per-attempt `check` and `report` commands also work independently.
+
 ## Development
 
 Install a Java 21 JDK. The Gradle Wrapper downloads the pinned Gradle distribution on

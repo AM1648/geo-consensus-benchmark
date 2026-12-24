@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from orchestrator.bench import NETWORK, PROTOCOLS, Plan, attempt_status, config_digest, image_identity, run_saved
 from orchestrator.calibration import (METHODOLOGY_NOTE, calibrate, calibration_host,
-                                      calibration_identity)
+                                      calibration_identity, retained_trial)
 
 
 WORKLOAD = {"readPercent", "distribution", "locality", "globalRate"}
@@ -145,11 +145,11 @@ def group_rate(path, spec, group, policy, results, environment):
             state = attempt_status(results, config_digest(effective)[:20], effective,
                                    policy["maxInfrastructureAttempts"])
             require(effective["config"]["calibration"]["identity"] == key
-                    and state["state"] == "COMPLETED" and state["completed"]["attempt"] == str(attempt)
-                    and (attempt / "summary.json").is_file() and any(attempt.glob("client-*/results/*/operations.csv")),
+                    and state["state"] == "COMPLETED" and state["completed"]["attempt"] == str(attempt),
                     f"Missing or incompatible retained calibration evidence: {attempt}")
+            retained_trial(attempt, effective)
         rate = capacity["sustainableOfferedRate"]
-        require(type(rate) is int and rate > 0 and
+        require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0 and
                 rate == max((row["offeredRate"] for row in evidence if row.get("validation", {}).get("pass")),
                             default=None), f"Invalid sustainable rate: {artifact}")
         records[key] = rate
@@ -236,10 +236,33 @@ def generate(path, results, policy=None, inspect=image_identity):
         assigned.update(new)
     if batch:
         batches.append(batch)
-    return {"kind": KIND, "schemaVersion": 1, "purpose": spec["purpose"], "orderSeed": spec["orderSeed"],
+    plan = {"kind": KIND, "schemaVersion": 1, "purpose": spec["purpose"], "orderSeed": spec["orderSeed"],
             "maxInfrastructureAttempts": spec["maxInfrastructureAttempts"], "groups": groups,
             "runs": unique, "batches": {f"batch-{i:03d}": runs for i, runs in enumerate(batches, 1)},
             **({"calibrationNote": METHODOLOGY_NOTE} if environment else {})}
+    if plan["purpose"] == "primary":
+        # A matching pilot or a different approved campaign cannot supply primary observations.
+        namespace_primary(plan)
+    return plan
+
+
+def namespace_primary(plan):
+    campaign = config_digest(plan)
+    ids = {}
+    runs = {}
+    for previous, original in plan["runs"].items():
+        effective = dict(original, config=dict(original["config"], primaryCampaign=campaign))
+        run_id = config_digest(effective)[:20]
+        require(run_id not in runs, f"Run identity collision: {run_id}")
+        runs[run_id] = effective
+        ids[previous] = run_id
+    plan["runs"] = runs
+    for group in plan["groups"]:
+        for cell in group["cells"]:
+            for rep in cell["repetitions"]:
+                rep["runs"] = {protocol: ids[run_id] for protocol, run_id in rep["runs"].items()}
+    plan["batches"] = {batch: [ids[run_id] for run_id in entries] for batch, entries in plan["batches"].items()}
+
 
 
 def read_plan(path):
@@ -260,6 +283,13 @@ def read_plan(path):
             "Each paired run must belong to exactly one execution batch")
     require(all(run_id == config_digest(effective)[:20] for run_id, effective in runs.items()),
             "Effective run identity does not match")
+    if plan["purpose"] == "primary":
+        configs = [effective["config"] for effective in runs.values()]
+        campaigns = {config.get("primaryCampaign", "") for config in configs}
+        require(len(campaigns) == 1 and re.fullmatch(r"[a-f0-9]{64}", next(iter(campaigns)))
+                and all(config["topology"] != "SMOKE" and config.get("checkHistory", True) is True
+                        and "calibration" not in config for config in configs),
+                "Primary entries must share a campaign identity and require checked production runs")
     return plan
 
 

@@ -221,6 +221,9 @@ All retained WALs covered their reference prefixes. Aggregate client service rec
 remained censored under the existing criterion. The benchmark host retains the attempts,
 resource samples and phase timings under the ignored `results/m7` directory.
 
-The full admission suite, primary parameter freeze and calibration campaign remain separate gates.
+- [x] Prepare manual batch operations. Generate configurable paired plans, retain calibration and run
+  progress across sessions, and rebuild partial reports from stored evidence.
+
+The full admission suite, final experimental plan and calibration-methodology freeze remain open.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
