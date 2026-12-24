@@ -179,7 +179,21 @@ calibration and the full admission gates remain open for M7.
 
 - [x] M6-001 — Audit R6 and the unequal-region quorum construction. Verify cross-phase intersection, production quorum sizes and every single-region loss.
 - [x] M6-002 — Implement durable per-key promises, acceptance, decision and gap recovery with a shared event loop and WAL. Verify recovery and alternate Phase 2 regions in simulation.
-- [ ] M6-003 — Wire balanced initial Phase 1, local forwarding, adaptive stealing, failover, snapshot and full learner catch-up.
-- [ ] M6-004 — Run focused protocol and benchmark smoke checks. Keep primary parameters and production admission gates open for M7.
+- [x] M6-003 — Wire balanced initial Phase 1, local forwarding, adaptive stealing, failover, snapshot and full learner catch-up.
+- [x] M6-004 — Run focused protocol and benchmark smoke checks. Keep primary parameters and production admission gates open for M7.
+
+The regional quorum tests exhaust the production zone choices and local-majority
+intersections. The object and replica simulations cover storage failures, conflicting
+campaigns, adaptive stealing, snapshot recovery and learner catch-up. A 24-seed
+owner-loss scenario exercises concurrent campaigns under duplication, loss and reordering.
+
+Two three-region Compose debug-network smokes established ownership of eight keys
+per replica across 24 keys. Both crashed and restarted the selected owner, captured
+the surviving decision frontier, observed catch-up and passed Porcupine. They completed
+245 and 254 of 287 measurement arrivals and took 54.6 and 54.7 seconds end to end.
+In the second smoke the returning owner reached the sampled frontier 15.2 seconds
+after healing. Evidence is retained in the benchmark host's ignored `results/m6`
+directory. Full 100,000-key setup, measured-WAN experiments, ownership-policy freezing,
+and mandatory benchmark admission still belong to M7.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

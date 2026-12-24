@@ -99,6 +99,9 @@ exercises a transfer followed by a crash and restart of the current leader.
 Set `"protocol": "multipaxos"` or `"protocol": "flexible-multipaxos"` to run a
 Paxos entry. The [Paxos smoke suite](configurations/experiments/paxos-smoke-suite.json)
 uses small clusters on the lossless debug network to exercise leader crash and restart.
+Set `"protocol": "wpaxos"` to use per-key ownership and geographic quorums.
+The [WPaxos smoke suite](configurations/experiments/wpaxos-smoke-suite.json) establishes
+balanced ownership for 24 keys and exercises an owner crash, restart, and learner catch-up.
 
 The T1 pilot configuration illustrates the production resource settings. Inspect
 the host before launching it.

@@ -6,6 +6,7 @@ plugins {
 dependencies {
     api project(':core:common')
     api project(':protocols:multipaxos')
+    implementation libs.slf4j.api
     testImplementation libs.assertj.core
 }
 

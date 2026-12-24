@@ -36,9 +36,13 @@ import org.geoconsensus.paxos.PaxosRecord;
 import org.geoconsensus.paxos.PaxosRecord.Decision;
 import org.geoconsensus.storage.DurableStore;
 import org.geoconsensus.transport.PeerTransport;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Hosts all object streams on one event loop, with one ordered WAL and KV execution worker. */
 public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
+  private static final Logger LOG = LoggerFactory.getLogger(WpaxosNode.class);
+
   public record Settings(
       long heartbeat,
       long retryMin,
@@ -163,6 +167,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     boolean wantsOwner;
     boolean initial;
     boolean moveIn;
+    NodeId requestedBy;
     boolean recent;
     boolean countedOwner;
 
@@ -199,6 +204,10 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       acquisitions++;
       keysOwned++;
       countedOwner = true;
+      if (!initial) {
+        ownershipEvent(
+            "acquired", moveIn ? "adaptive" : "on_demand", key, requestedBy, local, ballot);
+      }
       if (initial) {
         initial = false;
         initialRemaining--;
@@ -209,6 +218,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         adaptiveAcquisitions++;
         nextMove = clock.nanoTime() + settings.transferCooldown();
         moveIn = false;
+        requestedBy = null;
       }
     }
 
@@ -221,6 +231,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         campaigns--;
         if (moveIn) {
           moveIn = false;
+          requestedBy = null;
           wantsOwner = initial || queued.stream().anyMatch(Request::canAcquire);
         }
       }
@@ -690,6 +701,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
             && target.object.activeBallot() == null) {
           target.wantsOwner = true;
           target.moveIn = true;
+          target.requestedBy = from;
           work.add(move.key());
         }
       }
@@ -796,6 +808,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         session.campaignAt = now + randomDelay();
         if (session.moveIn) {
           session.moveIn = false;
+          session.requestedBy = null;
           session.wantsOwner =
               session.initial || session.queued.stream().anyMatch(Request::canAcquire);
         }
@@ -874,8 +887,30 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       session.nextMove = now + settings.transferCooldown();
       NodeId candidate =
           quorum.nodes(target).get(Math.floorMod(session.key, quorum.nodes(target).size()));
+      ownershipEvent(
+          "requested", "adaptive", session.key, local, candidate, session.object.activeBallot());
       send(candidate, new WpaxosPacket.Move(session.key, session.object.activeBallot()));
     }
+  }
+
+  private void ownershipEvent(
+      String event,
+      String reason,
+      int key,
+      NodeId source,
+      NodeId target,
+      PaxosRecord.Ballot ballot) {
+    LOG.atInfo()
+        .addKeyValue("event", event)
+        .addKeyValue("reason", reason)
+        .addKeyValue("mono", clock.nanoTime())
+        .addKeyValue("key", key)
+        .addKeyValue("source", source == null ? -1 : source.value())
+        .addKeyValue("target", target.value())
+        .addKeyValue("targetRegion", quorum.region(target).value())
+        .addKeyValue("ballot", ballot.counter())
+        .addKeyValue("ballotOwner", ballot.owner().value())
+        .log("wpaxos_ownership");
   }
 
   private void applyNext() {

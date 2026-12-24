@@ -55,5 +55,9 @@ decided prefix and any decided slots above gaps when sampling the surviving catc
 Phase 1 and Phase 2 timing counters record elapsed time through activation and durable decision
 respectively. Production Flexible Multi-Paxos derives the frozen quorums from membership size.
 Smaller smoke configurations use separately recorded intersecting thresholds.
+WPaxos records adaptive ownership attempts and subsequent acquisitions with the key, ballot,
+reason and destination region. The runner captures the surviving decided slot sets before healing
+and samples when the returning replicas have executed every referenced slot. Reduced key counts
+are specific to smoke runs. Production keeps the common 100,000-key workload.
 
 STAT-001 [F] Per-run percentiles first, median and IQR across five reps; show every rep point. Paired differences/ratios with paired bootstrap 95% intervals (exploratory with n=5), effect sizes prioritized; no default multiple-comparison correction, no confirmatory significance claims. Recovery/catch-up right-censored, report censor counts and use survival-aware summaries (median only if estimable); never replace censored time with timeout. No comparison of targeted failures as equivalent roles. Required regenerable figures: capacity, throughput-latency, locality and topology sensitivity, per-region latency, WAN amplification, failures, recovery series/distributions, protocol path/ownership metrics. Include load/rate and quorum availability trade-offs. Analyze controlled-rate results and capacity separately; not all interactions covered. Follow-up repetitions separately identified, not cherry-picked.

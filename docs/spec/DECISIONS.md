@@ -28,6 +28,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 
 | Five-entry benchmark scope | The owner approved retaining Raft, Raft + GeoLM, Multi-Paxos, Flexible Multi-Paxos and WPaxos and retiring EPaxos* and SwiftPaxos C2. The smaller matrix focuses implementation and validation on geographic leader placement, quorum design and adaptive ownership. This decision supersedes the earlier selections of those two entries and their protocol-specific policies. Preserve M1–M4 evidence, the remaining experiment parameters and correctness gates. M5 covers the Multi-Paxos variants, M6 WPaxos, M7 full validation and M8 experiments and analysis. |
 | M5 Paxos controlled startup | Nonpreferred replicas participate in Phase 1 and Phase 2 during setup and wait for workload release to initiate campaigns. This preserves the requested starting placement during JVM startup while keeping the ordinary election and quorum rules. Validate timer and restart behavior on measured WAN topologies in M7. |
+| M6 WPaxos development policy | Use a seed-shuffled balanced initial nomination, with Q1 required for every key. Observe up to 64 distinct recent requests per object over 15 seconds, require at least eight, and use a 30-second cooldown for adaptive moves. Prefer local and nearest eligible Phase 2 zones, and retry other zones after a stall. Validate the timings, full keyspace setup and policy under measured WAN conditions before the M7 freeze. |
 
 ## Explicitly unresolved / engineering defaults
 

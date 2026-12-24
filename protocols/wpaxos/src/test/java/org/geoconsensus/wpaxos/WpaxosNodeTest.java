@@ -6,8 +6,10 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.SplittableRandom;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.geoconsensus.common.ClientId;
 import org.geoconsensus.common.NodeId;
@@ -24,6 +26,55 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class WpaxosNodeTest {
+  @Test
+  void simultaneousStealsWithDuplicateAndReorderedMessagesPreserveTheChosenPrefix() {
+    for (int seed = 0; seed < 24; seed++) {
+      var disturbed = new AtomicBoolean();
+      var random = new SplittableRandom(seed);
+      var cluster =
+          new Cluster((from, to, packet) ->
+              !disturbed.get()
+                  ? List.of(1L)
+                  : switch (random.nextInt(5)) {
+                    case 0 -> List.of(12L, 2L);
+                    case 1 -> List.of();
+                    default -> List.of(random.nextLong(1, 10));
+                  });
+      cluster.startAll();
+      cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().initialized()));
+      int lost = cluster.genesis.candidate(0).value();
+      var old = cluster.nodes.get(lost);
+      var initial =
+          old.propose(
+                  new KvCommand.Put(
+                      new RequestId(new ClientId("test"), 4),
+                      BenchmarkData.key(0),
+                      BenchmarkData.writeValue(7)))
+              .toCompletableFuture();
+      cluster.await(initial);
+      assertThat(initial).isCompletedWithValue(KvResult.Put.OK);
+      cluster.crash(lost);
+      disturbed.set(true);
+      var left = cluster.nodes.get((lost + 1) % 3);
+      var right = cluster.nodes.get((lost + 2) % 3);
+      var first = left.propose(get(0, 5)).toCompletableFuture();
+      var second = right.propose(get(0, 6)).toCompletableFuture();
+      cluster.advance(60);
+      disturbed.set(false);
+      cluster.until(() -> first.isDone() && second.isDone());
+      var expected = new KvResult.Get(BenchmarkData.writeValue(7));
+      for (var completed : List.of(first, second)) {
+        if (!completed.isCompletedExceptionally()) {
+          assertThat(completed).as("seed %s", seed).isCompletedWithValue(expected);
+        }
+      }
+      var live = left.progress().keysOwned() > 1 ? left : right;
+      var finalRead = live.propose(get(0, 7)).toCompletableFuture();
+      cluster.await(finalRead);
+      assertThat(finalRead).as("seed %s", seed).isCompletedWithValue(expected);
+    }
+  }
+
   @Test
   void bootstrapsBalancedOwnersThenMovesOneKeyAfterDistinctForwardedDemand() {
     var cluster = new Cluster();
@@ -110,13 +161,17 @@ class WpaxosNodeTest {
     final WpaxosGenesis genesis =
         new WpaxosGenesis(List.of(new NodeId(0), new NodeId(1), new NodeId(2)), 3, 5);
     final DeterministicScheduler time = new DeterministicScheduler(1, 20000);
-    final SimulatedNetwork<WpaxosPacket> network =
-        new SimulatedNetwork<>(time, quorum.members(), (a, b, message) -> List.of(1L));
+    final SimulatedNetwork<WpaxosPacket> network;
     final List<WpaxosNode> nodes = new ArrayList<>();
     final List<SimulatedDisk<WpaxosStored>> disks = new ArrayList<>();
     final List<SimulatedNetwork<WpaxosPacket>.Endpoint> endpoints = new ArrayList<>();
 
     Cluster() {
+      this((a, b, message) -> List.of(1L));
+    }
+
+    Cluster(SimulatedNetwork.DeliveryPlan<WpaxosPacket> delivery) {
+      network = new SimulatedNetwork<>(time, quorum.members(), delivery);
       for (int index = 0; index < 3; index++) {
         nodes.add(null);
         endpoints.add(null);
@@ -170,10 +225,14 @@ class WpaxosNodeTest {
       until(value::isDone);
     }
 
+    void advance(long duration) {
+      assertThat(time.runUntil(time.nanoTime() + duration, 10000).reachedDeadline()).isTrue();
+    }
+
     void until(BooleanSupplier test) {
       long limit = time.nanoTime() + 1500;
       while (!test.getAsBoolean() && time.nanoTime() < limit) {
-        assertThat(time.runUntil(time.nanoTime() + 1, 10000).reachedDeadline()).isTrue();
+        advance(1);
       }
       assertThat(test.getAsBoolean())
           .as(
