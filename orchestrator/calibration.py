@@ -7,10 +7,16 @@ import os
 from pathlib import Path
 import statistics
 
-from orchestrator.bench import Plan, config_digest, host_evidence, identify, json_write, run_saved, sha
+from orchestrator.bench import (InfrastructureFailure, Plan, attempt_status, config_digest,
+                               host_evidence, identify, json_write, run_saved, sha)
 
 
 CONCURRENCY = (8, 16, 32, 64, 128, 256, 512, 1024)
+SUSTAINABLE = "SUSTAINABLE"
+UNSUSTAINABLE = "UNSUSTAINABLE"
+INCONCLUSIVE_GENERATOR = "INCONCLUSIVE_GENERATOR"
+INCONCLUSIVE_EVIDENCE = "INCONCLUSIVE_EVIDENCE"
+INVALID_INFRASTRUCTURE = "INVALID_INFRASTRUCTURE"
 
 
 def backlog_growth(attempt, timeline):
@@ -54,21 +60,21 @@ def criteria(summary, offered_rate, growth, growth_limit):
                "expiredBeforeSend": population["outcomes"].get("EXPIRED_BEFORE_SEND", 0),
                "schedulerP99LagNs": lag, "missingRegions": generator.get("missingRegions", []),
                "outstandingSlopePerSecond": growth}
-    details["generatorHealthy"] = (details["clientCapacityRejects"] == details["expiredBeforeSend"] == 0
-                                   and not details["missingRegions"] and lag is not None and lag <= 5_000_000)
-    details["pass"] = (details["generatorHealthy"] and scheduled > 0
-                       and details["successRate"] >= .99 and growth <= growth_limit)
-    if details["missingRegions"] or details["expiredBeforeSend"] or lag is None or lag > 5_000_000:
-        details["failureMode"] = "GENERATOR_SCHEDULING_LIMIT"
+    details["generatorHealthy"] = (not details["expiredBeforeSend"] and not details["missingRegions"]
+                                   and lag is not None and lag <= 5_000_000)
+    if not scheduled:
+        classification, reason = INCONCLUSIVE_EVIDENCE, "EMPTY_ARRIVAL_COHORT"
+    elif not details["generatorHealthy"]:
+        classification, reason = INCONCLUSIVE_GENERATOR, "GENERATOR_SCHEDULING_LIMIT"
     elif details["clientCapacityRejects"]:
-        details["failureMode"] = "CLIENT_OUTSTANDING_LIMIT"
-    elif not scheduled:
-        details["failureMode"] = "EMPTY_ARRIVAL_COHORT"
+        classification, reason = UNSUSTAINABLE, "CLIENT_OUTSTANDING_LIMIT"
     elif details["successRate"] < .99:
-        details["failureMode"] = "SERVICE_SUCCESS_SHORTFALL"
+        classification, reason = UNSUSTAINABLE, "SERVICE_SUCCESS_SHORTFALL"
     elif growth > growth_limit:
-        details["failureMode"] = "OUTSTANDING_GROWTH"
-    return details
+        classification, reason = UNSUSTAINABLE, "OUTSTANDING_GROWTH"
+    else:
+        classification, reason = SUSTAINABLE, None
+    return dict(details, classification=classification, failureMode=reason)
 
 
 def sweep(measure):
@@ -91,23 +97,30 @@ def validate_rates(start, policy, measure):
     best = None
     fails = []
     observations = []
+    generator_fallback_used = False
     rate = min(policy["maximumRate"], math.floor(start))
     for _ in range(policy["maxOpenTrials"]):
         if rate < policy["minimumRate"]:
             break
-        passed = measure(rate)
-        observations.append({"offeredRate": rate, "pass": passed})
-        if passed:
+        validation = measure(rate)
+        observations.append(dict(validation, offeredRate=rate))
+        classification = validation["classification"]
+        if classification == SUSTAINABLE:
             best = rate
             higher = min(policy["maximumRate"], max(rate + 1, math.ceil(rate * policy["growthFactor"])))
             if higher == rate or any(failed <= higher for failed in fails):
                 break
             rate = higher
-        else:
+        elif classification == UNSUSTAINABLE:
             fails.append(rate)
             if best is not None:
                 break
             rate = min(rate - 1, math.floor(.9 * rate))
+        elif classification == INCONCLUSIVE_GENERATOR and best is None and not generator_fallback_used:
+            generator_fallback_used = True
+            rate = min(rate - 1, math.floor(.9 * rate))
+        else:
+            break
     upper = min((rate for rate in fails if best is None or rate > best), default=None)
     return best, upper, observations
 
@@ -179,7 +192,7 @@ def calibration_host(base, results):
 
 def calibration_identity(base, policy, environment):
     _, effective = identify(base)
-    return {"schemaVersion": 2, "base": effective, "policy": policy, "environment": environment}
+    return {"schemaVersion": 3, "base": effective, "policy": policy, "environment": environment}
 
 
 def retained_trial(attempt, expected):
@@ -233,13 +246,24 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
         plan = Plan(path)
         # Bind every trial to the image inspected for the calibration identity.
         expected = plan.effective(identity["base"]["image"])
-        attempt = run_saved(plan, results, policy["maxInfrastructureAttempts"], expected, stop_file=stop_file)
+        entry = {"stage": stage, "concurrencyPerRegion": concurrency, "offeredRate": rate}
+        try:
+            attempt = run_saved(plan, results, policy["maxInfrastructureAttempts"], expected, stop_file=stop_file)
+        except InfrastructureFailure as failure:
+            run_id = config_digest(expected)[:20]
+            state = attempt_status(results, run_id, expected, policy["maxInfrastructureAttempts"])
+            entry.update(runId=run_id, attempts=state["attempts"],
+                         validation={"classification": INVALID_INFRASTRUCTURE, "failureMode": str(failure)})
+            rows.append(entry)
+            json_write(artifact / "measurements.json", rows)
+            if not rate:
+                raise
+            return entry
         if attempt is None:
             raise Stopped()
         summary = retained_trial(attempt, expected)
         stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
-        entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,
-                 "offeredRate": rate, "measurement": stats, "resources": summary.get("resources")}
+        entry.update(attempt=str(attempt), measurement=stats, resources=summary.get("resources"))
         entry["leadership"] = summary.get("leadership", {})
         entry["comparable"] = calibration_leadership(entry["leadership"], base.protocol, base.preferred,
                                                      {m["id"] for m in base.members})
@@ -259,9 +283,10 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
             lambda c: step("closed-loop-sweep", c)["measurement"]["completionThroughputPerSecond"])
         confirmation = step("closed-loop-confirmation", concurrency)
         initial = confirmation["measurement"]["completionThroughputPerSecond"]
-        best, upper, observed = validate_rates(initial, policy,
-                                              lambda rate: step("open-loop-validation", rate=rate)["validation"]["pass"])
-        result.update(status="VALIDATED" if best is not None else "BLOCKED",
+        best, upper, observed = validate_rates(
+            initial, policy, lambda rate: step("open-loop-validation", rate=rate)["validation"])
+        invalid = any(row["classification"] == INVALID_INFRASTRUCTURE for row in observed)
+        result.update(status="VALIDATED" if best is not None and not invalid else "BLOCKED",
                       sustainableOfferedRate=best, failedUpperBound=upper, observedPlateau=plateau,
                       closedLoopIsLowerBound=not plateau,
                       capacityIsLowerBound=best is not None and upper is None,
@@ -269,10 +294,13 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
                       rateCeilingReached=best == policy["maximumRate"],
                       failedUpperBoundReason=next((row["validation"].get("failureMode") for row in rows
                                                    if upper is not None and row["offeredRate"] == upper
-                                                   and row.get("validation", {}).get("pass") is False), None),
+                                                   and row.get("validation", {}).get("classification")
+                                                   == UNSUSTAINABLE), None),
                       sweep=sampled, openValidation=observed)
     except Stopped:
         result.update(status="PAUSED")
+    except InfrastructureFailure as failure:
+        result.update(status="BLOCKED", reason=str(failure))
     except KeyboardInterrupt:
         result.update(status="INTERRUPTED")
         raise

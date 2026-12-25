@@ -1,8 +1,9 @@
 import unittest
 from unittest.mock import patch
 
-from orchestrator.bench import InfrastructureFailure, run_with_attempt_budget
-from orchestrator.calibration import CONCURRENCY, criteria, sweep, validate_rates
+from orchestrator.bench import InfrastructureFailure, config_digest, run_saved, run_with_attempt_budget
+from orchestrator.calibration import (CONCURRENCY, INCONCLUSIVE_GENERATOR, INVALID_INFRASTRUCTURE,
+                                      SUSTAINABLE, UNSUSTAINABLE, criteria, sweep, validate_rates)
 
 
 class CalibrationTests(unittest.TestCase):
@@ -41,27 +42,49 @@ class CalibrationTests(unittest.TestCase):
 
     def test_open_loop_records_failure_and_validated_lower_bound(self):
         policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
-        best, upper, observations = validate_rates(100, policy, lambda rate: rate <= 92)
+        best, upper, observations = validate_rates(
+            100, policy, lambda rate: {"classification": SUSTAINABLE if rate <= 92 else UNSUSTAINABLE})
         self.assertEqual((best, upper), (90, 100))
         self.assertEqual([x["offeredRate"] for x in observations], [100, 90])
 
-    def test_any_client_capacity_rejection_fails(self):
+    def test_generator_limits_get_at_most_one_lower_probe_without_becoming_a_bound(self):
+        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
+        best, upper, observations = validate_rates(
+            100, policy, lambda rate: {"classification": INCONCLUSIVE_GENERATOR})
+        self.assertEqual((best, upper), (None, None))
+        self.assertEqual([x["offeredRate"] for x in observations], [100, 90])
+
+    def test_infrastructure_and_generator_stop_search_above_existing_passing_rate(self):
+        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
+        for outcome in (INVALID_INFRASTRUCTURE, INCONCLUSIVE_GENERATOR):
+            with self.subTest(outcome=outcome):
+                trials = iter([SUSTAINABLE, outcome])
+                best, upper, observations = validate_rates(100, policy, lambda _: {"classification": next(trials)})
+                self.assertEqual((best, upper), (100, None))
+                self.assertEqual([x["classification"] for x in observations], [SUSTAINABLE, outcome])
+
+    def test_client_capacity_rejection_can_reflect_downstream_overload(self):
         summary = {"cohorts": [{"operation": "all", "region": "all", "offered": 1000, "successes": 999,
                                 "arrivalGoodputPerSecond": 100, "outcomes": {"CLIENT_CAPACITY": 1},
                                 "schedulerP99LagNs": 100}]}
-        self.assertFalse(criteria(summary, 100, 0, 0)["pass"])
+        outcome = criteria(summary, 100, 0, 0)
+        self.assertTrue(outcome["generatorHealthy"])
+        self.assertEqual(outcome["classification"], UNSUSTAINABLE)
+        self.assertEqual(outcome["failureMode"], "CLIENT_OUTSTANDING_LIMIT")
+        summary["generator"] = {"worstRegionalSchedulerP99LagNs": 6_000_000}
+        self.assertEqual(criteria(summary, 100, 0, 0)["classification"], INCONCLUSIVE_GENERATOR)
 
     def test_poisson_sampling_shortfall_is_not_a_protocol_failure(self):
         population = {"region": "all", "operation": "all", "offered": 47, "successes": 47,
                       "scheduledPerSecond": 47 / 60, "arrivalGoodputPerSecond": 47 / 60,
                       "outcomes": {}, "schedulerP99LagNs": 100}
         summary = {"cohorts": [population]}
-        self.assertTrue(criteria(summary, 1, 0, 0)["pass"])
+        self.assertEqual(criteria(summary, 1, 0, 0)["classification"], SUSTAINABLE)
         summary["generator"] = {"worstRegionalSchedulerP99LagNs": 6_000_000}
         self.assertFalse(criteria(summary, 1, 0, 0)["generatorHealthy"])
         summary.pop("generator")
         population["successes"] -= 1
-        self.assertFalse(criteria(summary, 1, 0, 0)["pass"])
+        self.assertEqual(criteria(summary, 1, 0, 0)["classification"], UNSUSTAINABLE)
 
     def test_controlled_trials_require_the_verified_leader_in_both_windows(self):
         from orchestrator.calibration import comparable_leadership
@@ -88,6 +111,24 @@ class CalibrationTests(unittest.TestCase):
 
 
 class CalibrationResumeTests(unittest.TestCase):
+    def test_resuming_exhausted_infrastructure_trial_does_not_repeat_it(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as temporary, patch("orchestrator.bench.run") as run:
+            results = Path(temporary)
+            expected = {"config": {"protocol": "raft"}, "image": {"id": "sha256:example"}}
+            attempt = results / "runs" / config_digest(expected)[:20] / "attempt-001"
+            attempt.mkdir(parents=True)
+            status = attempt / "status.json"
+            status.write_text('{"schemaVersion":2,"status":"INFRA_FAILED","error":"RTT miss"}')
+            with self.assertRaises(InfrastructureFailure):
+                run_saved(None, results, 1, expected)
+            status.write_text('{"schemaVersion":2,"status":"PROTOCOL_FAILED","error":"Process exited"}')
+            with self.assertRaisesRegex(RuntimeError, "PROTOCOL_FAILED"):
+                run_saved(None, results, 1, expected)
+            run.assert_not_called()
+
     def test_interruption_replays_raw_steps_without_consuming_new_attempts(self):
         import json
         from pathlib import Path

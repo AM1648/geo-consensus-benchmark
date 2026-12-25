@@ -9,7 +9,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 from orchestrator.bench import NETWORK, PROTOCOLS, Plan, attempt_status, config_digest, image_identity, run_saved
-from orchestrator.calibration import (METHODOLOGY_NOTE, calibrate, calibration_host,
+from orchestrator.calibration import (METHODOLOGY_NOTE, SUSTAINABLE, UNSUSTAINABLE, calibrate, calibration_host,
                                       calibration_identity, retained_trial)
 
 
@@ -163,10 +163,12 @@ def capacity_records(path, spec, group, policy, results, environment):
             retained_trial(attempt, effective)
         rate = capacity["sustainableOfferedRate"]
         require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0 and
-                rate == max((row["offeredRate"] for row in evidence if row.get("validation", {}).get("pass")),
+                rate == max((row["offeredRate"] for row in evidence
+                             if row.get("validation", {}).get("classification") == SUSTAINABLE),
                             default=None), f"Invalid sustainable rate: {artifact}")
         failed = min((row["offeredRate"] for row in evidence
-                      if row.get("validation", {}).get("pass") is False and row["offeredRate"] > rate),
+                      if row.get("validation", {}).get("classification") == UNSUSTAINABLE
+                      and row["offeredRate"] > rate),
                      default=None)
         require(failed == capacity.get("failedUpperBound"), f"Invalid failing upper bound: {artifact}")
         records[key] = {"protocol": plan.protocol, "passing": rate, "failedUpperBound": failed,

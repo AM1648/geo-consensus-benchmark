@@ -182,7 +182,7 @@ class CampaignTests(unittest.TestCase):
                 json_write(attempt / "status.json", {"status": "COMPLETED"})
                 json_write(attempt / "summary.json", {})
                 json_write(artifact / "measurements.json", [{"attempt": str(attempt), "offeredRate": rate,
-                                                              "validation": {"pass": True}}])
+                                                              "validation": {"classification": "SUSTAINABLE"}}])
             plan = generate(self.spec_path, self.root, policy, inspect=lambda image: IMAGE)
             self.assertEqual({e["config"]["workload"]["globalRate"] for e in plan["runs"].values()}, {15})
             self.assertEqual(len(plan["groups"][0]["rateSelection"]["capacities"]), 2)

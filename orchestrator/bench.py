@@ -1190,7 +1190,8 @@ def attempt_status(results, run_id, effective, maximum, require_pass=False):
             row = dict(row, recheck=passed)
         return dict(result, state="COMPLETED", completed=row)
     if consumed >= maximum:
-        return dict(result, state="FAILED", reason="Infrastructure attempt budget exhausted")
+        return dict(result, state="FAILED", reason="Infrastructure attempt budget exhausted",
+                    infrastructureBudgetExhausted=True)
     return dict(result, state="PENDING")
 
 
@@ -1200,6 +1201,8 @@ def run_saved(plan, results, maximum, expected, require_pass=False, stop_file=No
         state = attempt_status(results, run_id, expected, maximum, require_pass)
         if state["state"] == "COMPLETED":
             return Path(state["completed"]["attempt"])
+        if state.get("infrastructureBudgetExhausted"):
+            raise InfrastructureFailure(f"Run {run_id}: {state['reason']}")
         if state["state"] != "PENDING":
             raise RuntimeError(f"Run {run_id}: {state['state']}: {state.get('reason', 'already running')}")
         if stop_file is not None and stop_file.exists():
@@ -1214,7 +1217,10 @@ def run_saved(plan, results, maximum, expected, require_pass=False, stop_file=No
         if state["state"] != "COMPLETED":
             raise RuntimeError(f"Run {run_id}: {state.get('reason', state['state'])}")
         return attempt
-    raise InfrastructureFailure(f"Run {run_id}: infrastructure attempt budget exhausted")
+    state = attempt_status(results, run_id, expected, maximum, require_pass)
+    if state.get("infrastructureBudgetExhausted"):
+        raise InfrastructureFailure(f"Run {run_id}: {state['reason']}")
+    raise RuntimeError(f"Run {run_id}: {state.get('reason', 'Infrastructure failure was not recorded')}")
 
 
 def run_suite(path, results, resume=False, stop_file=None):
