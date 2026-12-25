@@ -235,7 +235,11 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Unify leader/owner selection and separate affected-key recovery from learner catch-up.
 - [x] Verify manual execution, immutable evidence and cumulative reporting.
 - [x] Run the revised T1 diagnostic pilot.
-- [ ] Review the timing and calibration policy, then complete outstanding admission gates.
+- [x] Separate generator limitations and infrastructure failures from valid calibration bounds.
+- [x] Diagnose the Raft throughput cliff and validate exact pending-retry coalescing.
+- [x] Compare 2,000 and 10,000 WPaxos keys in matched 180-second T1 diagnostics.
+- [x] Apply the approved 35-second warm-up to new no-fault primary runs.
+- [ ] Approve the keyspace, freeze calibration policy, and complete admission gates.
 
 The 10,000-key measured-WAN pilot retained 15 runs under
 `results/readiness-pilot-20261225`. All passed Porcupine and reused the matching T1
@@ -245,18 +249,39 @@ at 4 ops/s. At 12 ops/s four entries completed 719 of 719 and GeoLM completed
 replica after transfer from East Asia in each run. Its longer 12 ops/s run completed
 all 1,110 arrivals from seconds 35–125 with 265 ms p95.
 
-Raft passed the diagnostic cohort checks at 30 ops/s. At 45 and 60 ops/s it issued
-all scheduled requests but observed no measurement successes and exceeded the
-scheduler-lag criterion. These trials preserve overload evidence and leave isolated
-service capacity unresolved. WPaxos established balanced ownership in 57–65 seconds.
-No adaptive steals occurred at 4 or 12 ops/s. The targeted owner caught up 16.7
+Raft passed the original diagnostic cohort checks at 30 ops/s. At 45 and 60 ops/s
+it issued all requests, completed none successfully in the measurement cohort, and
+exceeded scheduler lag limits. Its leader stayed stable while exact retry copies
+filled the uncommitted proposal backlog. The matched 45 ops/s retest with in-flight
+retry coalescing completed 2,753 of 2,755 and passed Porcupine. Peak leader backlog
+fell from 4,096 to 167 entries, and copied WAL inspection found 244 duplicate command
+records, down from 5,776. This establishes a diagnostic pass at 45, with no valid
+saturation bound.
+
+The original WPaxos targeted owner caught up 16.7
 seconds after restart completed. Aggregate service recovery was confirmed 54.8
 seconds after restart began, and affected-key recovery was censored.
 
-Review a common 35-second warm-up with the existing measurement and fault windows
-before freezing timing. The pilot estimates about 29.5 serial hours for the 725-run
-ceiling with current timing, or 34.5 hours with that candidate warm-up, before
-deduplication and excluding calibration. These estimates use observed T1 timings.
-The primary plan, sustainable rates and mandatory acceptance gates remain open.
+At 24 ops/s, both WPaxos keyspaces completed all 4,381 paired arrivals and passed
+Porcupine. With 2,000 keys, initial Phase 1 took 26.3 seconds versus 59.1 seconds with
+10,000 keys and used 28,514 versus 124,876 WAL syncs across replicas. The smaller
+keyspace produced five adaptive acquisitions and a 23.5% sampled local-owner share
+versus zero acquisitions and 19.2% with 10,000. Two acquisitions came after the first
+minute. Aggregate performance was stable across the three one-minute windows.
+Recommend reviewing 2,000 keys for all entries while retaining the provisional
+60-second primary measurement.
+
+The corrected Raft run still had 141 pending requests at second 20 and a 6.8 s p95
+in seconds 20–25. Seconds 35–70 had no retries and a 498 ms p95. GeoLM's follow-up
+again transferred from East Asia to US East before load, and seconds 20–80
+completed all 709 arrivals with a 270 ms p95. The owner approved 35 seconds for
+new no-fault primary runs. Failure and recovery windows retain their original
+timing. At the 725-run ceiling, estimate 33.3 serial hours with 10,000 keys or 31.9
+hours with 2,000. The estimates use T1 setup costs, before deduplication and
+excluding calibration.
+
+Raw follow-up attempts, timing and derived comparisons are retained under
+`results/readiness-investigation`. The primary plan, sustainable rates and
+mandatory acceptance gates remain open.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

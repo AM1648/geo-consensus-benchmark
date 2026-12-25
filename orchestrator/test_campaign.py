@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from orchestrator.bench import PROTOCOLS, config_digest, json_write, process_token
+from orchestrator.bench import PROTOCOLS, Plan, config_digest, json_write, process_token
 from orchestrator.campaign import (calibrate_groups, execute, freeze, generate, list_batches, read_plan, status, write_new)
 
 
@@ -91,6 +91,26 @@ class CampaignTests(unittest.TestCase):
         json_write(target, changed)
         with self.assertRaisesRegex(ValueError, "hash"):
             read_plan(target)
+
+    def test_primary_performance_warmup_preserves_measurement_duration_and_fault_schedule(self):
+        from orchestrator.campaign import calibration_cells
+
+        self.spec.update(baseConfig=str(PRODUCTION), purpose="primary", performanceWarmupSeconds=35,
+                         calibrationSeed=21)
+        self.spec["groups"] = [{"id": "timing", "cells": [
+            {"id": "performance"}, {"id": "fault", "fault": {"kind": "targeted"}}]}]
+        plan = self.generate()
+        for effective in plan["runs"].values():
+            config = effective["config"]
+            expected = ({"warmup": 35, "measureEnd": 95} if config["fault"]["kind"] == "none" else
+                        {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120})
+            self.assertEqual(effective["timelineSeconds"], expected)
+            self.assertEqual(Plan.from_config(config).timeline, expected)
+        for calibration in calibration_cells(self.spec_path, self.spec, self.spec["groups"][0]):
+            self.assertEqual(calibration.timeline, {"warmup": 10, "measureEnd": 70})
+        self.spec.pop("performanceWarmupSeconds")
+        for effective in self.generate()["runs"].values():
+            self.assertEqual(effective["timelineSeconds"]["warmup"], 10)
 
     def test_resumes_batches_only_and_stops_before_new_attempt(self):
         plan = self.generate()

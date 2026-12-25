@@ -33,6 +33,10 @@ def read_spec(path):
     spec = json.loads(path.read_text())
     require(spec.get("purpose") in ("pilot", "primary"), "Specify purpose pilot or primary")
     require(type(spec.get("orderSeed")) is int, "Specify an integer orderSeed")
+    if "performanceWarmupSeconds" in spec:
+        warmup = spec["performanceWarmupSeconds"]
+        require(spec["purpose"] == "primary" and type(warmup) is int and warmup >= 0,
+                "performanceWarmupSeconds requires a nonnegative integer on a primary campaign")
     if "extensionOf" in spec:
         require(spec["purpose"] == "primary" and isinstance(spec["extensionOf"], str)
                 and re.fullmatch(r"[a-f0-9]{64}", spec["extensionOf"]),
@@ -236,7 +240,7 @@ def pack_batches(blocks, suites, order_seed, batch_size):
     return batches, batch_suites
 
 
-def experiment(base, cell, group, protocol, rep, index, order_seed, primary):
+def experiment(base, cell, group, protocol, rep, index, spec):
     config = configured(base, cell, protocol, rep["seed"])
     fault = cell.get("fault", base.get("fault", {"kind": "none"}))
     if isinstance(fault, list):
@@ -244,13 +248,16 @@ def experiment(base, cell, group, protocol, rep, index, order_seed, primary):
     if fault["kind"] == "targeted":
         fault = {"kind": "leader-owner-crash"}
     config["fault"] = fault
+    if fault["kind"] == "none" and "performanceWarmupSeconds" in spec:
+        config["performanceWarmupSeconds"] = spec["performanceWarmupSeconds"]
     if protocol == "wpaxos":
         return Plan.from_config(config)
     # Pair centralized protocols across both cells and repetitions. Rotate regions first.
     config.pop("initialLeader", None)
-    if primary:
+    if spec["purpose"] == "primary":
         config["requireInitialLeader"] = True
     plan = Plan.from_config(config)
+    order_seed = spec["orderSeed"]
     rng = random.Random(f"{order_seed}:{config['topology']}")
     region = plan.regions[(rng.randrange(len(plan.regions)) + index) % len(plan.regions)]
     eligible = [member["id"] for member in plan.members if member["region"] == region]
@@ -299,8 +306,7 @@ def generate(path, results, policy=None, inspect=image_identity):
                 pair = {"id": rep["id"], "seed": rep["seed"], "runs": {}}
                 output["repetitions"].append(pair)
                 for protocol in protocols:
-                    plan = experiment(base, cell, source, protocol, rep, index, spec["orderSeed"],
-                                      spec["purpose"] == "primary")
+                    plan = experiment(base, cell, source, protocol, rep, index, spec)
                     if spec["purpose"] == "primary":
                         require(not plan.smoke and "diagnosticMeasureEnd" not in plan.config
                                 and plan.config.get("checkHistory", True) is True,

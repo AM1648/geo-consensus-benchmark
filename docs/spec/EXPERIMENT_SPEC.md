@@ -32,7 +32,9 @@ EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared determi
 
 ## Timeline and faults
 
-FAULT-001 [F] Baseline: warmup [0,10), measurement [10,70), cooldown [70,80) seconds. Fault: warmup [0,10), pre-fault [10,40), inject t=40, fault [40,60), heal/restart initiated t=60, post-fault [60,120), cooldown [120,130). Reference baseline [20,40). Uniform 20-second fault window. Stop new arrivals during cooldown, drain existing up to deadline. Record actual timestamps and deviations; no pause of workload during fault/restart. Setup and correctness checking outside scheduled windows.
+FAULT-001 [F] No-fault primary runs: warmup [0,35), measurement [35,95), cooldown [95,105) seconds. Fault: warmup [0,10), pre-fault [10,40), inject t=40, fault [40,60), heal/restart initiated t=60, post-fault [60,120), cooldown [120,130). Reference baseline [20,40). Uniform 20-second fault window. Stop new arrivals during cooldown, drain existing up to deadline. Record actual timestamps and deviations; no pause of workload during fault/restart. Setup and correctness checking outside scheduled windows.
+
+The readiness descriptor records the approved performance warm-up explicitly. The 60-second primary performance measurement is provisional. Preserve startup and adaptation evidence separately. Calibration and diagnostic plans retain their own schedules.
 
 | Scenario | Target and action |
 |---|---|

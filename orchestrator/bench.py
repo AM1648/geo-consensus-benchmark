@@ -174,6 +174,12 @@ class Plan:
         else:
             self.timeline = ({"warmup": 10, "measureEnd": 70} if self.kind == "none"
                              else {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120})
+        if "performanceWarmupSeconds" in self.config:
+            warmup = self.config["performanceWarmupSeconds"]
+            if (self.smoke or self.kind != "none" or "calibration" in self.config
+                    or "diagnosticMeasureEnd" in self.config or type(warmup) is not int or warmup < 0):
+                raise ValueError("performanceWarmupSeconds requires a no-fault production performance run")
+            self.timeline = {"warmup": warmup, "measureEnd": warmup + 60}
         if "diagnosticMeasureEnd" in self.config:
             end = self.config["diagnosticMeasureEnd"]
             if self.smoke or "calibration" in self.config or type(end) is not int or end < self.timeline["measureEnd"]:

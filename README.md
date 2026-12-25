@@ -231,7 +231,8 @@ The original per-attempt `check` and `report` commands also work independently.
 ### Revised readiness campaign
 
 `configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared
-10,000-key baseline. It is an input descriptor. Use `readiness-t1.json` as the base
+10,000-key baseline. Its `performanceWarmupSeconds` sets the 35-second no-fault
+primary warm-up before the 60-second measurement. Use `readiness-t1.json` as the base
 for a diagnostic configuration in a separate results directory. Set an explicitly
 chosen pilot rate and protocol. A longer diagnostic can set `diagnosticMeasureEnd`
 in seconds without changing the warm-up or fault schedule. Reuse an existing
