@@ -79,7 +79,8 @@ final class WorkloadPlan {
     meanNanos = 1_000_000_000.0 * regions.size() / settings.workload().globalRate();
     if (settings.workload().distribution() == ClientSettings.Distribution.ZIPF) {
       for (int i = 0; i < regions.size(); i++) {
-        zipf.computeIfAbsent(poolSize(i), WorkloadPlan::cumulativeZipf);
+        zipf.computeIfAbsent(
+            poolSize(i), size -> cumulativeZipf(size, settings.workload().zipfExponent()));
       }
     }
   }
@@ -155,11 +156,11 @@ final class WorkloadPlan {
     return Math.addExact(Math.multiplyExact(request, regions.size()), home);
   }
 
-  private static double[] cumulativeZipf(int size) {
+  private static double[] cumulativeZipf(int size, double exponent) {
     var cumulative = new double[size];
     double total = 0;
     for (int i = 0; i < size; i++) {
-      total += 1.0 / StrictMath.pow(i + 1, 0.99);
+      total += 1.0 / StrictMath.pow(i + 1, exponent);
       cumulative[i] = total;
     }
     return cumulative;

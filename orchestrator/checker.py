@@ -178,6 +178,11 @@ def check_run(directory, *, enabled=True, recheck=False, seconds=DEFAULT_SECONDS
         evidence = {"engine": "porcupine", "checkedAtUtc": datetime.now(timezone.utc).isoformat(),
                     "limits": {"seconds": seconds, "maxOperationsPerKey": max_operations}}
         try:
+            path = directory / "config.json"
+            config = json.loads(path.read_text()) if path.is_file() else {}
+            keys = config.get("config", {}).get("workload", {}).get("keys",
+                       (config.get("wpaxos") or {}).get("keys", 100_000))
+            evidence["keys"] = keys
             records = archived_history(directory, archive)
             digest = hashlib.sha256()
             with archive.open("rb") as history:
@@ -186,6 +191,11 @@ def check_run(directory, *, enabled=True, recheck=False, seconds=DEFAULT_SECONDS
             evidence["historySha256"] = digest.hexdigest()
             if not checked_clock(directory, records):
                 raise ValueError("missing verified host clock mapping")
+            if type(keys) is not int or not 1 <= keys <= 100_000 or any(
+                    not row["key"].startswith("key-")
+                    or not row["key"][4:].isascii() or not row["key"][4:].isdecimal()
+                    or int(row["key"][4:]) >= keys for row in records):
+                raise ValueError("History contains a key outside the configured keyspace")
             result = check_records(records, seconds=seconds, max_operations=max_operations)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, subprocess.SubprocessError) as failure:
             result = {"status": "UNKNOWN", "reason": str(failure)}

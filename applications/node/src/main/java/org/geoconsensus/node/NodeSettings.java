@@ -32,6 +32,7 @@ record NodeSettings(
     Duration peerTimeout,
     long seed,
     FileWal.Mode walMode,
+    int keys,
     int intakeCapacity,
     int replicationWindow,
     GrpcLimits grpc,
@@ -50,7 +51,8 @@ record NodeSettings(
               List.of(
                   "nodeId", "dataDirectory", "members", "timingMs", "seed", "walMode", "limits"));
       if (raw instanceof Map<?, ?> map) {
-        for (String optional : List.of("geoScoresMs", "protocol", "simulationQuorums", "wpaxos")) {
+        for (String optional :
+            List.of("geoScoresMs", "protocol", "simulationQuorums", "wpaxos", "keys")) {
           if (map.containsKey(optional)) {
             required.add(optional);
           }
@@ -171,6 +173,13 @@ record NodeSettings(
       }
       wpaxos = new WpaxosSettings(new WpaxosQuorums(cluster, nearby), number(wp, "seed"), keys);
     }
+    int keys =
+        config.containsKey("keys")
+            ? integer(config, "keys")
+            : wpaxos == null ? BenchmarkData.KEY_COUNT : wpaxos.keys();
+    if (keys < 1 || keys > BenchmarkData.KEY_COUNT || wpaxos != null && keys != wpaxos.keys()) {
+      throw new IllegalArgumentException("Invalid or inconsistent benchmark key count");
+    }
     var peerTimeout = duration(timing, "peerTimeout");
     var geoScores = new HashMap<NodeId, Double>();
     if (config.containsKey("geoScoresMs")) {
@@ -204,6 +213,7 @@ record NodeSettings(
         peerTimeout,
         number(config, "seed"),
         FileWal.Mode.valueOf(string(config, "walMode")),
+        keys,
         intake,
         window,
         grpc,

@@ -47,7 +47,11 @@ public final class WpaxosSnapshot {
     if (total > snapshot.metadata().walSequence()) {
       throw new IOException("WPaxos snapshot exceeds its WAL cut");
     }
-    return new Restored(prefixes, snapshot.metadata().walSequence(), snapshot.payload().restore());
+    var machine = snapshot.payload().restore();
+    if (machine.keyCount() != keys) {
+      throw new IOException("Snapshot key count differs from the configured keyspace");
+    }
+    return new Restored(prefixes, snapshot.metadata().walSequence(), machine);
   }
 
   static void publish(Path path, int[] prefixes, long sequence, KvStateMachine machine)

@@ -34,8 +34,14 @@ public final class RaftSnapshot {
   }
 
   public static Restored loadOrGenesis(Path path) throws IOException {
+    return loadOrGenesis(path, null);
+  }
+
+  public static Restored loadOrGenesis(Path path, Integer keys) throws IOException {
     if (Files.notExists(path)) {
-      return new Restored(new Frontier(0, 0, 0), KvStateMachine.withGenesis());
+      return new Restored(
+          new Frontier(0, 0, 0),
+          keys == null ? KvStateMachine.withGenesis() : KvStateMachine.withGenesisPrefix(keys));
     }
     var restored = SnapshotFile.restore(path, KvStateMachine.Snapshot::readFrom);
     var metadata = restored.metadata();
@@ -43,10 +49,13 @@ public final class RaftSnapshot {
     if (encoded.remaining() != FRONTIER_BYTES || encoded.getInt() != VERSION) {
       throw new IOException("Unsupported Raft snapshot frontier encoding");
     }
+    var machine = restored.payload().restore();
+    if (keys != null && machine.keyCount() != keys) {
+      throw new IOException("Snapshot key count differs from the configured keyspace");
+    }
     try {
       return new Restored(
-          new Frontier(encoded.getInt(), encoded.getLong(), metadata.walSequence()),
-          restored.payload().restore());
+          new Frontier(encoded.getInt(), encoded.getLong(), metadata.walSequence()), machine);
     } catch (IllegalArgumentException cause) {
       throw new IOException("Invalid Raft snapshot frontier", cause);
     }

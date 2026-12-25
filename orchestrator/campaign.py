@@ -12,7 +12,7 @@ from orchestrator.calibration import (METHODOLOGY_NOTE, calibrate, calibration_h
                                       calibration_identity, retained_trial)
 
 
-WORKLOAD = {"readPercent", "distribution", "locality", "globalRate"}
+WORKLOAD = {"readPercent", "distribution", "locality", "globalRate", "keys", "zipfExponent"}
 KIND = "experiment-plan"
 
 

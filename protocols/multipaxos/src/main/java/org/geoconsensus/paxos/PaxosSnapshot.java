@@ -32,18 +32,27 @@ public final class PaxosSnapshot {
   }
 
   public static Restored loadOrGenesis(Path path) throws IOException {
+    return loadOrGenesis(path, null);
+  }
+
+  public static Restored loadOrGenesis(Path path, Integer keys) throws IOException {
     if (Files.notExists(path)) {
-      return new Restored(new Frontier(0, 0), KvStateMachine.withGenesis());
+      return new Restored(
+          new Frontier(0, 0),
+          keys == null ? KvStateMachine.withGenesis() : KvStateMachine.withGenesisPrefix(keys));
     }
     var restored = SnapshotFile.restore(path, KvStateMachine.Snapshot::readFrom);
     var encoded = ByteBuffer.wrap(restored.metadata().protocolState());
     if (encoded.remaining() != 2 * Integer.BYTES || encoded.getInt() != VERSION) {
       throw new IOException("Unsupported Paxos snapshot frontier");
     }
+    var machine = restored.payload().restore();
+    if (keys != null && machine.keyCount() != keys) {
+      throw new IOException("Snapshot key count differs from the configured keyspace");
+    }
     try {
       return new Restored(
-          new Frontier(encoded.getInt(), restored.metadata().walSequence()),
-          restored.payload().restore());
+          new Frontier(encoded.getInt(), restored.metadata().walSequence()), machine);
     } catch (IllegalArgumentException failure) {
       throw new IOException("Invalid Paxos snapshot", failure);
     }

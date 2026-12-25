@@ -141,6 +141,18 @@ class CheckerTests(unittest.TestCase):
             self.assertEqual(archive.read_bytes(), raw_archive)
             self.assertEqual(bounded_evidence.read_bytes(), bounded_bytes)
 
+    def test_retained_history_cannot_use_an_out_of_keyspace_key(self):
+        import json
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            client = raw_attempt(directory)
+            operations = client / "results/region-east-client-0/operations.csv"
+            operations.write_text(operations.read_text().replace(",key-0,", ",key-1,"))
+            (directory / "config.json").write_text(json.dumps({"config": {"workload": {"keys": 1}}}))
+            result = check_run(directory)
+            self.assertEqual(result["status"], "UNKNOWN")
+            self.assertIn("outside the configured keyspace", result["reason"])
+
     def test_not_checked_keeps_history_collection_optional(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

@@ -461,7 +461,7 @@ public final class NodeMain {
       }
     }
     if (settings.paxosQuorums() == null) {
-      var recovery = RaftSnapshot.loadOrGenesis(snapshot);
+      var recovery = RaftSnapshot.loadOrGenesis(snapshot, settings.keys());
       var geographic =
           settings.geoScoresMs().isEmpty()
               ? null
@@ -499,7 +499,7 @@ public final class NodeMain {
         throw failure;
       }
     }
-    var recovery = PaxosSnapshot.loadOrGenesis(snapshot);
+    var recovery = PaxosSnapshot.loadOrGenesis(snapshot, settings.keys());
     var timing = settings.timing();
     var inbox = new AtomicReference<Inbox<PaxosMessage>>();
     var transport =

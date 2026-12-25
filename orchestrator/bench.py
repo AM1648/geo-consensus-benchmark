@@ -99,24 +99,27 @@ class Plan:
         self.client_ips = {region: str(next(addresses)) for region in self.regions}
         self.paxos = self.protocol in ("multipaxos", "flexible-multipaxos")
         self.wpaxos = self.protocol == "wpaxos"
+        workload = self.config["workload"]
+        smoke_keys = self.config.get("smokeKeys")
+        if "smokeKeys" in self.config and (not self.smoke or not self.wpaxos or "keys" in workload):
+            raise ValueError("Legacy smokeKeys is only for WPaxos smoke without workload.keys")
+        self.keys = workload.get("keys", 100_000 if smoke_keys is None else smoke_keys)
+        self.zipf_exponent = workload.get("zipfExponent", .99)
+        if (type(self.keys) is not int or not len(self.regions) <= self.keys <= 100_000
+                or self.wpaxos and self.keys < len(self.members)):
+            raise ValueError("Keyspace must cover all workload regions and WPaxos owners")
+        if type(self.zipf_exponent) not in (int, float) or not 0 < self.zipf_exponent <= 1:
+            raise ValueError("zipfExponent must be in (0, 1]")
         self.wpaxos_config = None
         if self.wpaxos:
             if any(count % 2 == 0 for count in shape.values()):
                 raise ValueError("WPaxos requires odd-sized zones")
-            keys = self.config.get("smokeKeys", 100_000)
-            if (type(keys) is not int or not len(self.regions) <= keys <= 100_000
-                    or ("smokeKeys" in self.config and not self.smoke)):
-                raise ValueError("WPaxos reduced key counts are for smoke runs")
             self.wpaxos_config = {
-                "seed": self.config["workload"]["seed"], "keys": keys,
+                "seed": workload["seed"], "keys": self.keys,
                 "nearby": {source: sorted((target for target in self.regions if target != source),
                                           key=lambda target: (self.matrix.link(source, target).rtt, target))
                            for source in self.regions},
             }
-        elif "smokeKeys" in self.config:
-            raise ValueError("smokeKeys is reserved for WPaxos smoke")
-        if "keys" in self.config["workload"]:
-            raise ValueError("Benchmark workload keys are derived from the run profile")
         self.quorums = None
         if self.paxos:
             size = len(self.members)
@@ -227,7 +230,7 @@ def render(plan, directory, epoch_ms=0, image=None):
         if plan.require_initial_leader and member["id"] != plan.preferred:
             timing["initialElection"] = 30_000
         node_config = {"nodeId": member["id"], "dataDirectory": "/data",
-                   "seed": plan.seed + member["id"], "walMode": plan.config.get("walMode", "GROUP_COMMIT"),
+                   "seed": plan.seed + member["id"], "keys": plan.keys, "walMode": plan.config.get("walMode", "GROUP_COMMIT"),
                    "timingMs": timing, "limits": plan.config["nodeLimits"], "members": plan.members}
         if plan.geo_scores:
             node_config["geoScoresMs"] = plan.geo_scores
@@ -257,8 +260,7 @@ def render(plan, directory, epoch_ms=0, image=None):
         local = directory / name
         local.mkdir(exist_ok=True)
         (local / "results").mkdir(exist_ok=True)
-        workload = (dict(plan.config["workload"], keys=plan.wpaxos_config["keys"])
-                    if plan.wpaxos and plan.smoke else plan.config["workload"])
+        workload = dict(plan.config["workload"], keys=plan.keys, zipfExponent=plan.zipf_exponent)
         json_write(local / "client.json", {"runId": directory.parent.name, "region": region, "incarnation": 0,
                    "outputDirectory": "/results", "startEpochMillis": epoch_ms,
                    "durationMs": round(plan.timeline["measureEnd"] * 1000), "workload": workload,

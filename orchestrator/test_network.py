@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from orchestrator.bench import Compose, Plan, render, transfer_events, wait_leader
+from orchestrator.bench import PROTOCOLS, Compose, Plan, render, transfer_events, wait_leader
 from orchestrator.network import Link, Matrix, drop_filter
 
 
@@ -26,6 +26,23 @@ class NetworkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Plan(Path("configurations/experiments/raft-t1-pilot.json"),
                  dict(overrides, requireInitialLeader=False))
+
+    def test_configured_production_workload_is_shared_by_all_entries(self):
+        for protocol in PROTOCOLS:
+            config = Path("configurations/experiments/raft-t1-pilot.json")
+            workload = dict(json.loads(config.read_text())["workload"], keys=10_000, zipfExponent=.70,
+                            locality="LOCAL_80")
+            plan = Plan(config, {"protocol": protocol, "requireInitialLeader": False, "workload": workload})
+            with self.subTest(protocol=protocol), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                render(plan, directory)
+                node = json.loads((directory / "node-0/node.json").read_text())
+                client = json.loads((directory / "client-0/client.json").read_text())
+                self.assertEqual(node["keys"], 10_000)
+                self.assertEqual(client["workload"], workload)
+                self.assertEqual(plan.effective(plan.image)["config"]["workload"], workload)
+                if protocol == "wpaxos":
+                    self.assertEqual(node["wpaxos"]["keys"], node["keys"])
 
     def test_paxos_entries_render_distinct_quorum_policies(self):
         config = Path("configurations/experiments/raft-t1-pilot.json")

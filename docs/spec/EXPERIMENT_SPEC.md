@@ -14,7 +14,7 @@ The baseline uses T1, 10,000 keys, 1,024-byte values, 50/50 GET/PUT, Zipf 0.70 a
 | S3 Locality | Global, 80%, 95% | 75 |
 | S4 Read/write | 90/10, 50/50, 10/90 | 75 |
 | S5 Popularity | Uniform, Zipf 0.70, Zipf 0.99 | 75 |
-| S6 Failures | T1/T4 replica crash, region crash, region partition, leader/owner crash | Pending scope reconciliation |
+| S6 Failures | T1 and T4 replica crash, region crash, region partition; T1 leader/owner crash | 175 |
 
 EXP-002 [F/P] These slices require 50 distinct protocol/workload/topology calibration cells.
 S2 compares complete deployments. S2–S6 use a shared 50% of the minimum sustainable
@@ -22,9 +22,8 @@ rate in the relevant comparison group. S1 runs every protocol at the same retain
 built from 25% and 50% of the minimum, the five capacity estimates, 50% and 125%
 of the maximum. Record rounding, nearby-rate decisions, and observed passing/failing
 boundaries. Retain valid overload results. Execute S1 before the other primary suites.
-The requested 725-run ceiling allows seven S6 cells (175 runs). Listing all four
-faults on both topologies gives eight cells and 750 runs overall. Freeze S6 only
-after the owner resolves that discrepancy. Deduplicate only exact effective runs.
+The planning ceiling is 725 primary runs. The owner retained leader/owner crash on T1
+and omitted it on T4 to keep seven S6 cells. Deduplicate only exact effective runs.
 
 EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared deterministic seeded schedule varying regions across reps (no deliberately bad or optimal baseline). Establish via valid election/adoption, not bypassing safety. Record requested and actual leader before workload, then retain sampled leader and term observations separately for warmup and measurement. Controlled baseline Raft calibration uses one requested leader throughout its rate search and stops comparison if sampled leaders or replica coverage differ from the requested conditions. Raft+GeoLM calibration verifies the same initial placement and allows native optimization once the workload start barrier is released. Retain the per-node geographic scores and transfer events with each run. Precompute common fault target schedules covering central/peripheral and small/large regions; five reps cannot cover all seven regions, disclose coverage. Exact region assignments and seeds frozen with manifest. WPaxos initial ownership independent of locality.
 

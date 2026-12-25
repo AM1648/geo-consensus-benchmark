@@ -39,17 +39,21 @@ record ClientSettings(
       int readPercent,
       Distribution distribution,
       Locality locality,
-      int keys) {
+      int keys,
+      double zipfExponent) {
     Workload(
         long seed,
         double globalRate,
         int readPercent,
         Distribution distribution,
         Locality locality) {
-      this(seed, globalRate, readPercent, distribution, locality, BenchmarkData.KEY_COUNT);
+      this(seed, globalRate, readPercent, distribution, locality, BenchmarkData.KEY_COUNT, 0.99);
     }
 
     Workload {
+      if (!Double.isFinite(zipfExponent) || zipfExponent <= 0 || zipfExponent > 1) {
+        throw new IllegalArgumentException("Zipf exponent must be in (0, 1]");
+      }
       if (keys < 1 || keys > BenchmarkData.KEY_COUNT) {
         throw new IllegalArgumentException("Invalid workload key count");
       }
@@ -137,7 +141,7 @@ record ClientSettings(
         fields(
             config.get("workload"),
             "workload",
-            Set.of("keys"),
+            Set.of("keys", "zipfExponent"),
             "seed",
             "globalRate",
             "readPercent",
@@ -145,6 +149,10 @@ record ClientSettings(
             "locality");
     if (!(workload.get("globalRate") instanceof Number rate)) {
       throw new IllegalArgumentException("globalRate must be a number");
+    }
+    var exponent = workload.containsKey("zipfExponent") ? workload.get("zipfExponent") : 0.99;
+    if (!(exponent instanceof Number zipfExponent)) {
+      throw new IllegalArgumentException("zipfExponent must be a number");
     }
     var limits =
         fields(config.get("limits"), "limits", "outstanding", "journalRows", "messageBytes");
@@ -163,7 +171,8 @@ record ClientSettings(
             integer(workload, "readPercent"),
             Distribution.valueOf(string(workload, "distribution")),
             Locality.valueOf(string(workload, "locality")),
-            workload.containsKey("keys") ? integer(workload, "keys") : BenchmarkData.KEY_COUNT),
+            workload.containsKey("keys") ? integer(workload, "keys") : BenchmarkData.KEY_COUNT,
+            zipfExponent.doubleValue()),
         outstanding,
         integer(limits, "journalRows"),
         new GrpcLimits(outstanding, integer(limits, "messageBytes")),

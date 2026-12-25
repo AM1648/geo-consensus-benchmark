@@ -74,6 +74,9 @@ def summarize(directory):
               "recovery": recovery(timeline, completions, directory),
               "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
                                                                if row["region"] == row["operation"] == "all"))}
+    configured = effective.get("config", {}).get("workload", {})
+    result["workload"] = {"keys": (effective.get("wpaxos") or {}).get("keys", 100_000),
+                          "zipfExponent": .99, **configured}
     if result["protocol"] == "wpaxos":
         counters = result["traffic"]["sampledNodeCounters"]
         total = counters.get("ownershipRequests", 0)
