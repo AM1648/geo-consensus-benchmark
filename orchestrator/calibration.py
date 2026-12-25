@@ -58,6 +58,16 @@ def criteria(summary, offered_rate, growth, growth_limit):
                                    and not details["missingRegions"] and lag is not None and lag <= 5_000_000)
     details["pass"] = (details["generatorHealthy"] and scheduled > 0
                        and details["successRate"] >= .99 and growth <= growth_limit)
+    if details["missingRegions"] or details["expiredBeforeSend"] or lag is None or lag > 5_000_000:
+        details["failureMode"] = "GENERATOR_SCHEDULING_LIMIT"
+    elif details["clientCapacityRejects"]:
+        details["failureMode"] = "CLIENT_OUTSTANDING_LIMIT"
+    elif not scheduled:
+        details["failureMode"] = "EMPTY_ARRIVAL_COHORT"
+    elif details["successRate"] < .99:
+        details["failureMode"] = "SERVICE_SUCCESS_SHORTFALL"
+    elif growth > growth_limit:
+        details["failureMode"] = "OUTSTANDING_GROWTH"
     return details
 
 
@@ -229,7 +239,7 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
         summary = retained_trial(attempt, expected)
         stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
         entry = {"stage": stage, "attempt": str(attempt), "concurrencyPerRegion": concurrency,
-                 "offeredRate": rate, "measurement": stats}
+                 "offeredRate": rate, "measurement": stats, "resources": summary.get("resources")}
         entry["leadership"] = summary.get("leadership", {})
         entry["comparable"] = calibration_leadership(entry["leadership"], base.protocol, base.preferred,
                                                      {m["id"] for m in base.members})
@@ -256,7 +266,11 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
                       closedLoopIsLowerBound=not plateau,
                       capacityIsLowerBound=best is not None and upper is None,
                       configuredRateCeiling=policy["maximumRate"],
-                      rateCeilingReached=best == policy["maximumRate"], sweep=sampled, openValidation=observed)
+                      rateCeilingReached=best == policy["maximumRate"],
+                      failedUpperBoundReason=next((row["validation"].get("failureMode") for row in rows
+                                                   if upper is not None and row["offeredRate"] == upper
+                                                   and row.get("validation", {}).get("pass") is False), None),
+                      sweep=sampled, openValidation=observed)
     except Stopped:
         result.update(status="PAUSED")
     except KeyboardInterrupt:

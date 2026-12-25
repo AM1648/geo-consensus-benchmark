@@ -33,6 +33,10 @@ def read_spec(path):
     spec = json.loads(path.read_text())
     require(spec.get("purpose") in ("pilot", "primary"), "Specify purpose pilot or primary")
     require(type(spec.get("orderSeed")) is int, "Specify an integer orderSeed")
+    if "extensionOf" in spec:
+        require(spec["purpose"] == "primary" and isinstance(spec["extensionOf"], str)
+                and re.fullmatch(r"[a-f0-9]{64}", spec["extensionOf"]),
+                "An extension must name the parent frozen primary SHA-256")
     for field in ("batchSize", "maxInfrastructureAttempts"):
         require(type(spec.get(field)) is int and spec[field] > 0, f"{field} must be a positive integer")
     unique_ids(spec["groups"], "Comparison groups")
@@ -161,7 +165,12 @@ def capacity_records(path, spec, group, policy, results, environment):
         require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0 and
                 rate == max((row["offeredRate"] for row in evidence if row.get("validation", {}).get("pass")),
                             default=None), f"Invalid sustainable rate: {artifact}")
-        records[key] = {"protocol": plan.protocol, "passing": rate, "failedUpperBound": capacity.get("failedUpperBound")}
+        failed = min((row["offeredRate"] for row in evidence
+                      if row.get("validation", {}).get("pass") is False and row["offeredRate"] > rate),
+                     default=None)
+        require(failed == capacity.get("failedUpperBound"), f"Invalid failing upper bound: {artifact}")
+        records[key] = {"protocol": plan.protocol, "passing": rate, "failedUpperBound": failed,
+                        "failedUpperBoundReason": capacity.get("failedUpperBoundReason")}
     return records
 
 
@@ -291,7 +300,8 @@ def generate(path, results, policy=None, inspect=image_identity):
                     plan = experiment(base, cell, source, protocol, rep, index, spec["orderSeed"],
                                       spec["purpose"] == "primary")
                     if spec["purpose"] == "primary":
-                        require(not plan.smoke and plan.config.get("checkHistory", True) is True,
+                        require(not plan.smoke and "diagnosticMeasureEnd" not in plan.config
+                                and plan.config.get("checkHistory", True) is True,
                                 "Primary entries require a production topology and history checking")
                     if plan.image not in images:
                         images[plan.image] = inspect(plan.image)
@@ -307,6 +317,7 @@ def generate(path, results, policy=None, inspect=image_identity):
             "maxInfrastructureAttempts": spec["maxInfrastructureAttempts"], "groups": groups,
             "runs": unique, "batches": batches,
             **({"suiteOrder": suites, "batchSuites": batch_suites} if suites else {}),
+            **({"extensionOf": spec["extensionOf"]} if "extensionOf" in spec else {}),
             **({"calibrationNote": METHODOLOGY_NOTE} if environment else {})}
     if plan["purpose"] == "primary":
         # A matching pilot or a different approved campaign cannot supply primary observations.
@@ -356,7 +367,7 @@ def read_plan(path):
         campaigns = {config.get("primaryCampaign", "") for config in configs}
         require(len(campaigns) == 1 and re.fullmatch(r"[a-f0-9]{64}", next(iter(campaigns)))
                 and all(config["topology"] != "SMOKE" and config.get("checkHistory", True) is True
-                        and "calibration" not in config for config in configs),
+                        and "calibration" not in config and "diagnosticMeasureEnd" not in config for config in configs),
                 "Primary entries must share a campaign identity and require checked production runs")
     return plan
 

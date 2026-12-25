@@ -330,7 +330,9 @@ public final class NodeMain {
                       .addKeyValue(
                           "gcMillis",
                           collectors.stream().mapToLong(c -> c.getCollectionTime()).sum())
-                      .addKeyValue("cpuThrottledMicros", cpuThrottledMicros());
+                      .addKeyValue("cpuThrottledMicros", cpuThrottledMicros())
+                      .addKeyValue("cpuUsageMicros", cpuStat("usage_usec"))
+                      .addKeyValue("cgroupMemoryPeakBytes", cgroupMemoryPeak());
               if (progress instanceof PaxosNode.Progress paxos) {
                 sample
                     .addKeyValue("phaseOneCount", paxos.phaseOneCount())
@@ -354,9 +356,7 @@ public final class NodeMain {
                     .addKeyValue("phaseOneCount", wpaxos.phaseOneCompleted())
                     .addKeyValue("phaseOneNanos", wpaxos.phaseOneNanos())
                     .addKeyValue("historyPositions", wpaxos.historyPositions())
-                    .addKeyValue("historyFetches", wpaxos.historyFetches())
-                    .addKeyValue("cpuUsageMicros", cpuStat("usage_usec"))
-                    .addKeyValue("cgroupMemoryPeakBytes", cgroupMemoryPeak());
+                    .addKeyValue("historyFetches", wpaxos.historyFetches());
               }
               sample.log(family + "_progress");
               try {

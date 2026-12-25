@@ -173,6 +173,11 @@ class Plan:
         else:
             self.timeline = ({"warmup": 10, "measureEnd": 70} if self.kind == "none"
                              else {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120})
+        if "diagnosticMeasureEnd" in self.config:
+            end = self.config["diagnosticMeasureEnd"]
+            if self.smoke or "calibration" in self.config or type(end) is not int or end < self.timeline["measureEnd"]:
+                raise ValueError("diagnosticMeasureEnd must extend a production workload outside calibration")
+            self.timeline["measureEnd"] = end
         self.closed_loop = self.config.get("closedLoopConcurrency", 0) if self.smoke else 0
         if not 0 <= self.closed_loop <= self.config["clientLimits"]["outstanding"]:
             raise ValueError("Invalid closed-loop smoke concurrency")
@@ -369,6 +374,27 @@ def host_evidence(plan, root):
             "devices": capture("lsblk", "-J", "-o", "NAME,TYPE,ROTA,SIZE,MODEL"),
             "virtualization": v, "resources": resources, "physicalQualificationBlockers": reasons,
             "qualification": "smoke-only" if plan.smoke else "pilot required"}
+
+
+def host_activity_sample():
+    sample = {"monoNs": time.monotonic_ns(), "pressureTotalMicros": {}}
+    try:
+        cpu = Path("/proc/stat").read_text().splitlines()[0].split()[1:9]
+        sample["cpuTicks"] = [int(value) for value in cpu]
+        memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        sample["usedMemoryBytes"] = 1024 * (int(memory["MemTotal"].split()[0])
+                                           - int(memory["MemAvailable"].split()[0]))
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    for resource in ("cpu", "memory", "io"):
+        try:
+            for line in Path(f"/proc/pressure/{resource}").read_text().splitlines():
+                kind, *fields = line.split()
+                total = next(value for value in fields if value.startswith("total="))
+                sample["pressureTotalMicros"][f"{resource}.{kind}"] = int(total.split("=")[1])
+        except (OSError, ValueError, StopIteration):
+            continue
+    return sample
 
 
 def clock_evidence(image):
@@ -957,6 +983,7 @@ def run(plan, results, expected=None, reuse=None):
             temporary.write_text(f"{epoch_ms}\n")
             temporary.replace(directory / "sync" / "start-epoch-ms")
             advance("workloadExecution")
+            env["workloadHostSamples"] = {"start": host_activity_sample()}
             restored = None
             if plan.kind != "none":
                 try:
@@ -975,6 +1002,7 @@ def run(plan, results, expected=None, reuse=None):
                 exits = command("docker", "wait", *containers,
                                 timeout=max(20, epoch_s + plan.timeline["measureEnd"] + 20 - time.monotonic()))
                 clients_finished = True
+                env["workloadHostSamples"]["end"] = host_activity_sample()
                 checkpoint("afterWorkload")
                 if exits.stdout.split() != ["0"] * len(clients):
                     raise AttemptFailure("AMBIGUOUS", "Unexpected client wait results")

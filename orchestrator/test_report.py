@@ -110,3 +110,25 @@ class WorkloadReportTests(unittest.TestCase):
             self.assertIsNone(cohort["latency"]["p95Ns"])
             self.assertEqual(summary["leadership"]["warmup"]["selfReportedLeaders"], [0])
             self.assertEqual(summary["leadership"]["measurement"]["observations"][0]["leader"], -1)
+
+
+class ResourceSummaryTests(unittest.TestCase):
+    def test_replica_metrics_preserve_incarnations_and_host_pressure(self):
+        from orchestrator.report import resource_summary
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            samples = {"start": {"monoNs": 0, "cpuTicks": [10, 0, 0, 50, 0, 0, 0, 0],
+                                 "pressureTotalMicros": {"cpu.some": 5}},
+                       "end": {"monoNs": 30, "cpuTicks": [30, 0, 0, 70, 0, 0, 0, 0],
+                               "pressureTotalMicros": {"cpu.some": 15}}}
+            (directory / "env.json").write_text(json.dumps({"startMonoNs": 0, "workloadHostSamples": samples}))
+            rows = [{"node": 0, "incarnation": inc, "mono": mono, "cpuUsageMicros": cpu,
+                     "cgroupMemoryPeakBytes": memory}
+                    for inc, mono, cpu, memory in [(1, 10, 90, 700), (1, 20, 120, 800), (2, 29, 1, 500)]]
+            (directory / "node-progress.json").write_text(json.dumps(rows))
+            result = resource_summary(directory, 10, 30)
+            self.assertEqual(result["host"]["cpuNonIdleFraction"], .5)
+            self.assertEqual(result["host"]["pressureMicros"], {"cpu.some": 10})
+            first, restarted = result["replicaIncarnations"]
+            self.assertEqual((first["cpuMicros"], first["memoryPeakBytesThroughSample"]), (30, 800))
+            self.assertIsNone(restarted["cpuMicros"])

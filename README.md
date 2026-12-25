@@ -228,6 +228,46 @@ Partial groups and matched-pair counts are explicit. Recovery observations keep
 their censoring, and the report links each attempted run to its raw artifacts.
 The original per-attempt `check` and `report` commands also work independently.
 
+### Revised readiness campaign
+
+`configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared
+10,000-key baseline. It is an input descriptor. Use `readiness-t1.json` as the base
+for a diagnostic configuration in a separate results directory. Set an explicitly
+chosen pilot rate and protocol. A longer diagnostic can set `diagnosticMeasureEnd`
+in seconds without changing the warm-up or fault schedule. Reuse an existing
+matching WAN audit by making its `network-audits` directory available under the
+chosen results root.
+
+After the pilot review and admission gates, supply the approved calibration policy
+and use the same persistent results directory for calibration, plan generation and
+execution. Calibrate selected groups incrementally. Capacity-based plan generation
+requires matching retained capacities for the requested descriptor.
+
+```sh
+bench() { python3 -m orchestrator.bench "$@"; }
+S=configurations/experiments/readiness-campaign.json
+R=results/primary
+POLICY=path/to/approved-calibration-policy.json
+
+bench calibrate "$S" --group performance --policy "$POLICY" --results "$R" --stop-file "$R/STOP"
+bench calibrate "$S" --group topology --group locality --group read-write --group popularity --group failures \
+  --policy "$POLICY" --results "$R" --stop-file "$R/STOP"
+bench generate-plan "$S" "$R/draft.json" --policy "$POLICY" --results "$R"
+bench freeze-plan "$R/draft.json" "$R/frozen.json"
+bench list-batches "$R/frozen.json" --suite S1 --results "$R"
+bench run-suite "$R/frozen.json" --suite S1 --results "$R" --stop-file "$R/STOP"
+bench status "$R/frozen.json" --suite S1 --results "$R"
+bench resume "$R/frozen.json" --batch batch-001 --results "$R" --stop-file "$R/STOP"
+bench report "$R/frozen.json" --results "$R" --output "$R/report"
+```
+
+Create `$R/STOP` to pause between attempts and remove it before resuming. Batches target
+25 runs and preserve the paired blocks. After S1 completes, select any later suite.
+Keep an approved extension in a separate descriptor and frozen file, and set
+`extensionOf` to its parent plan's frozen SHA-256. Reports show successful latency with
+success rates and separate scheduler delays, the client outstanding limit, and sampled
+host pressure. These observations help diagnose overload during the pilot.
+
 ## Development
 
 Install a Java 21 JDK. The Gradle Wrapper downloads the pinned Gradle distribution on

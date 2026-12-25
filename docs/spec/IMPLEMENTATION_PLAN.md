@@ -233,7 +233,11 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Evaluate calibration against the realized arrival cohort and retain generator-health evidence.
 - [x] Generate the approved suite slices and capacity-driven shared load grid.
 - [x] Unify leader/owner selection and separate affected-key recovery from learner catch-up.
-- [ ] Verify manual execution, immutable evidence and cumulative reporting.
+- [x] Verify manual execution, immutable evidence and cumulative reporting.
 - [ ] Run the diagnostic pilot, review parameters, then complete outstanding admission gates.
+
+The 24-key debug smoke passed Porcupine, produced owner-selection and restart evidence,
+and resumed without creating a second attempt. The measured-WAN 10,000-key diagnostic
+pilot remains pending.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

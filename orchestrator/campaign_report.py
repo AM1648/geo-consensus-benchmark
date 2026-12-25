@@ -1,5 +1,5 @@
 """Rebuild cumulative campaign tables and figures from retained run evidence."""
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 from itertools import combinations
 import os
@@ -14,7 +14,10 @@ from orchestrator.campaign import status
 from orchestrator.report import summarize
 
 
-METRICS = ("completionThroughputPerSecond", "p95LatencyMs")
+METRICS = ("completionThroughputPerSecond", "p50LatencyMs", "p95LatencyMs", "p99LatencyMs", "successRate")
+REQUEST_COLUMNS = ("nominalOfferedPerSecond", "scheduledArrivals", "scheduledPerSecond", "issuedRequests",
+                   "issuedPerSecond", "successes", "protocolTimeouts", "protocolRejections", "timeoutRate",
+                   "rejectionRate", "pendingIssuedAtMeasurementEnd", "unresolved", *METRICS)
 
 
 def distribution(values):
@@ -64,9 +67,15 @@ def load_measurements(rows, summarize_run):
         try:
             summary, _ = summarize_run(Path(completed["attempt"]))
             cohort = next(item for item in summary["cohorts"] if item["operation"] == item["region"] == "all")
-            latency = cohort["latency"]["p95Ns"]
-            row["measurement"] = {**cohort, "p95LatencyMs": latency / 1e6 if latency is not None else None,
-                                  "recovery": summary.get("recovery"),
+            percentiles = {f"{name}LatencyMs": None if value is None else value / 1e6
+                           for name, value in ((p, cohort["latency"].get(p + "Ns")) for p in ("p50", "p95", "p99"))}
+            row["measurement"] = {**cohort, **percentiles, "recovery": summary.get("recovery"),
+                                  "faultTarget": summary.get("faultTarget"),
+                                  "generator": summary.get("generator"), "resources": summary.get("resources"),
+                                  "serviceObservation": summary.get("serviceObservation"),
+                                  "leadership": summary.get("leadership"), "wpaxos": summary.get("wpaxos"),
+                                  "regional": [item for item in summary["cohorts"]
+                                               if item["operation"] == "all" and item["region"] != "all"],
                                   "sampledPeerBytesPerSuccess": summary.get("traffic", {}).get(
                                       "sampledPeerBytesPerSuccess")}
         except (OSError, ValueError, KeyError, TypeError, StopIteration, csv.Error) as failure:
@@ -80,7 +89,7 @@ def treatment(group, cell, protocol, observations):
             "completed": len(rows), "state": "COMPLETE" if len(rows) == len(all_rows) else "PARTIAL",
             "runStates": dict(Counter(row["state"] for row in all_rows)),
             "metrics": {metric: distribution([row["measurement"][metric] for row in rows
-                                               if row["measurement"][metric] is not None]) for metric in METRICS},
+                                               if row["measurement"].get(metric) is not None]) for metric in METRICS},
             "recovery": recovery_counts(rows)}
 
 
@@ -90,7 +99,7 @@ def comparison(group, left, right, treatments):
     common = [rep for rep in sorted(expected) if eligible(first[rep]) and eligible(second[rep])]
     estimates = {}
     for metric in METRICS:
-        pairs = [(first[rep]["measurement"][metric], second[rep]["measurement"][metric]) for rep in common]
+        pairs = [(first[rep]["measurement"].get(metric), second[rep]["measurement"].get(metric)) for rep in common]
         deltas = [b - a for a, b in pairs if a is not None and b is not None]
         estimates[metric] = {"samples": len(deltas), "delta": paired_delta(deltas)}
     return {"group": group, "leftCell": left[0], "leftProtocol": left[1], "rightCell": right[0],
@@ -110,7 +119,8 @@ def comparisons(plan, by_id):
                     treatments.setdefault((cell["id"], protocol), {})[rep["id"]] = by_id[run_id]
         rows = [treatment(group["id"], *labels, observations) for labels, observations in treatments.items()]
         summaries.extend(rows)
-        groups.append({"id": group["id"], "state": "COMPLETE" if all(r["state"] == "COMPLETE" for r in rows)
+        groups.append({"id": group["id"], "suite": group.get("suite"), "rateSelection": group.get("rateSelection"),
+                       "state": "COMPLETE" if all(r["state"] == "COMPLETE" for r in rows)
                        else "PARTIAL",
                        "completed": sum(r["completed"] for r in rows), "expected": sum(r["expected"] for r in rows)})
         for left, right in combinations(treatments, 2):
@@ -163,21 +173,95 @@ def draw(path, rows, metric, label, partial):
     os.replace(stream.name, path)
 
 
+def performance_rows(plan, by_id):
+    return [{"group": group["id"], "cell": cell["id"], "repetition": rep["id"],
+             "admitted": eligible(by_id[run_id]), **by_id[run_id]["workload"],
+             **by_id[run_id].get("measurement", {}), "runId": run_id,
+             "protocol": protocol, "state": by_id[run_id]["state"],
+             "correctness": by_id[run_id].get("correctness")}
+            for group in plan["groups"] if group.get("suite") == "S1"
+            for cell in group["cells"] for rep in cell["repetitions"]
+            for protocol, run_id in rep["runs"].items()]
+
+
+def draw_performance(path, rows):
+    svg = ET.Element("svg", xmlns="http://www.w3.org/2000/svg", viewBox="0 0 760 590", role="img")
+    ET.SubElement(svg, "title").text = "T1 latency-throughput curves with success rates"
+    ET.SubElement(svg, "rect", x="0", y="0", width="760", height="590", fill="#ffffff")
+    colors = ("#1e59a0", "#a53927", "#148062", "#783d86", "#8c5c00")
+    labels = (("completionThroughputPerSecond", "Successful throughput (ops/s) vs nominal offered load"),
+              ("p95LatencyMs", "Successful operations p95 (ms) vs achieved throughput"),
+              ("successRate", "Arrival-cohort success fraction vs nominal offered load"))
+    rates = sorted({row["globalRate"] for row in rows})
+    achieved = defaultdict(list)
+    for row in rows:
+        if row["admitted"]:
+            achieved[(row["protocol"], row["globalRate"])].append(row["completionThroughputPerSecond"])
+    medians = {key: statistics.median(values) for key, values in achieved.items()}
+    for panel, (metric, label) in enumerate(labels):
+        top = 38 + 166 * panel
+        ET.SubElement(svg, "text", x="14", y=str(top - 12)).text = label
+        points = defaultdict(list)
+        for row in rows:
+            if row["admitted"] and row.get(metric) is not None:
+                points[(row["protocol"], row["globalRate"])].append(row[metric])
+        values = {key: statistics.median(samples) for key, samples in points.items()}
+        maximum = 1 if metric == "successRate" else (max(values.values(), default=0) or 1)
+        x_max = (max(medians.values(), default=0) or 1) if metric == "p95LatencyMs" else max(rates)
+        factor = 640 / x_max
+        for tick in range(6):
+            ET.SubElement(svg, "text", x=str(58 + 128 * tick), y=str(top + 122),
+                          **{"text-anchor": "middle", "font-size": "12"}).text = f"{x_max * tick / 5:.3g}"
+        for tick in range(3):
+            y = top + 50 * tick
+            ET.SubElement(svg, "line", x1="58", x2="698", y1=str(y), y2=str(y), stroke="#d7dee8")
+            ET.SubElement(svg, "text", x="52", y=str(y + 4), **{"text-anchor": "end",
+                          "font-size": "12"}).text = f"{maximum * (1 - tick / 2):.3g}"
+        for protocol, color in zip(PROTOCOLS, colors):
+            previous = None
+            for rate in rates:
+                value = values.get((protocol, rate))
+                if value is None:
+                    previous = None
+                    continue
+                x_value = medians[(protocol, rate)] if metric == "p95LatencyMs" else rate
+                x, y = str(58 + factor * x_value), str(top + 100 * (1 - value / maximum))
+                if previous is not None:
+                    ET.SubElement(svg, "line", x1=previous[0], y1=previous[1], x2=x, y2=y, stroke=color)
+                point = ET.SubElement(svg, "circle", cx=x, cy=y, r="3", fill=color)
+                ET.SubElement(point, "title").text = f"{protocol}, {rate} offered ops/s, {value:.3g}"
+                previous = x, y
+    ET.SubElement(svg, "text", x="378", y="518", **{"text-anchor": "middle"}).text = (
+        "Lines follow increasing nominal load. Gaps indicate missing observations.")
+    for index, (protocol, color) in enumerate(zip(PROTOCOLS, colors)):
+        ET.SubElement(svg, "text", x=str(16 + 148 * index), y="544", fill=color,
+                      **{"font-size": "13"}).text = protocol
+    caption = "Partial observations · medians of available paired repetitions" if not all(
+        row["admitted"] for row in rows) else "Medians across paired repetitions"
+    ET.SubElement(svg, "text", x="16", y="572", **{"font-size": "13"}).text = caption
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        ET.ElementTree(svg).write(stream, encoding="utf-8", xml_declaration=True)
+    os.replace(stream.name, path)
+
+
 def campaign_report(plan, results, output, summarize_run=summarize):
     rows = status(plan, results)
     load_measurements(rows, summarize_run)
-    groups, treatments, pairs = comparisons(plan, {row["id"]: row for row in rows})
+    by_id = {row["id"]: row for row in rows}
+    groups, treatments, pairs = comparisons(plan, by_id)
     partial = any(group["state"] == "PARTIAL" for group in groups)
     report = {"schemaVersion": 1, "planSha256": plan.get("sha256"), "purpose": plan["purpose"],
               "state": "PARTIAL" if partial else "COMPLETE", "groups": groups,
+              "extensionOf": plan.get("extensionOf"),
               "treatments": treatments, "pairedComparisons": pairs, "runs": rows}
     output.mkdir(parents=True, exist_ok=True)
     json_write(output / "campaign.json", report)
-    write_csv(output / "runs.csv", ("id", "batch", "state", "protocol", "topology", "kind", "seed",
-                                    "globalRate", "readPercent", "distribution", "locality", "offered",
-                                    "successes", *METRICS, "correctness", "evidence", "reason", "reportError"),
+    write_csv(output / "runs.csv", ("id", "batch", "suite", "state", "protocol", "topology", "kind", "seed",
+                                    "globalRate", "readPercent", "distribution", "zipfExponent", "keys",
+                                    "locality", *REQUEST_COLUMNS, "serviceObservation",
+                                    "correctness", "evidence", "reason", "reportError"),
               [row | row["workload"] | (row["fault"] or {}) | row.get("measurement", {}) for row in rows])
-    write_csv(output / "groups.csv", ("id", "state", "completed", "expected"), groups)
+    write_csv(output / "groups.csv", ("id", "suite", "state", "completed", "expected"), groups)
     write_csv(output / "paired-comparisons.csv",
               ("group", "leftCell", "leftProtocol", "rightCell", "rightProtocol", "state",
                "expectedPairs", "observedPairs", "metric", "samples", "medianDelta", "bootstrap95"),
@@ -185,4 +269,10 @@ def campaign_report(plan, results, output, summarize_run=summarize):
                for pair in pairs for name, data in pair["metrics"].items()])
     draw(output / "throughput.svg", rows, METRICS[0], "Completion throughput (ops/s)", partial)
     draw(output / "latency-p95.svg", rows, METRICS[1], "Per-run p95 latency (ms)", partial)
+    curves = performance_rows(plan, by_id)
+    if curves:
+        write_csv(output / "latency-throughput.csv",
+                  ("group", "cell", "repetition", "runId", "admitted", "protocol", "state",
+                   "correctness", "globalRate", *REQUEST_COLUMNS), curves)
+        draw_performance(output / "latency-throughput.svg", curves)
     return report

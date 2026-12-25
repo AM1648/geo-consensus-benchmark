@@ -310,3 +310,25 @@ class CampaignTests(unittest.TestCase):
         self.assertTrue(first and all(row["suite"] == "S1" for row in first))
         with self.assertRaisesRegex(ValueError, "Complete S1"):
             execute(plan, self.root, None, None, suite="S2")
+
+    def test_s1_curve_lists_every_repetition_and_preserves_partial_eligibility(self):
+        from orchestrator.campaign_report import campaign_report
+        self.spec["suiteOrder"] = ["S1"]
+        self.spec["groups"] = [{"id": "performance", "suite": "S1", "protocols": ["raft", "raft-geolm"],
+                               "cells": [{"id": "lower", "globalRate": 10}, {"id": "upper", "globalRate": 20}]}]
+        plan = self.generate()
+        first = next(iter(plan["runs"]))
+        attempt = self.root / "runs" / first / "attempt-001"
+        attempt.mkdir(parents=True)
+        json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "PASS"})
+        json_write(attempt / "config.json", plan["runs"][first])
+        def summarize_run(path):
+            return {"cohorts": [{"operation": "all", "region": "all", "latency": {"p95Ns": 1000},
+                                 "successRate": .5, "completionThroughputPerSecond": 5}]}, []
+
+        output = self.root / "report"
+        self.assertEqual(campaign_report(plan, self.root, output, summarize_run)["state"], "PARTIAL")
+        table = (output / "latency-throughput.csv").read_text()
+        self.assertEqual(len(table.splitlines()), 9)
+        self.assertIn("successRate", table.splitlines()[0])
+        self.assertIn("Partial observations", (output / "latency-throughput.svg").read_text())

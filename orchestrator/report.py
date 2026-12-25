@@ -109,14 +109,22 @@ def summarize(directory):
                  "capacityRejections": totals["outcomes"]["CLIENT_CAPACITY"],
                  "expiredBeforeSend": totals["outcomes"]["EXPIRED_BEFORE_SEND"],
                  "missingRegions": sorted(regions - client_regions)}
-    result = {"schemaVersion": 3, "generator": generator, "protocol": effective.get("protocol", "raft"),
+    generator["schedulingHealthy"] = (not generator["missingRegions"] and generator["expiredBeforeSend"] == 0
+                                      and worst_lag is not None and worst_lag <= 5_000_000)
+    generator["healthy"] = generator["schedulingHealthy"] and generator["capacityRejections"] == 0
+    resources = resource_summary(directory, start, stop)
+    result = {"schemaVersion": 4, "generator": generator, "resources": resources,
+              "serviceObservation": ("GENERATOR_SCHEDULING_LIMIT" if not generator["schedulingHealthy"]
+                                     else "CLIENT_OUTSTANDING_LIMIT" if generator["capacityRejections"]
+                                     else "SUCCESS_SHORTFALL" if (totals["successRate"] or 0) < .99
+                                     else "NO_SUCCESS_SHORTFALL"), "protocol": effective.get("protocol", "raft"),
               "measurementSeconds": window, "cohorts": measurement,
               "leadership": leadership(directory, effective, start, stop),
               "recovery": recovery(timeline, completions, directory),
               **({"faultTarget": target} if target else {}),
               "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
                                                                if row["region"] == row["operation"] == "all"))}
-    result["workload"] = {"keys": (effective.get("wpaxos") or {}).get("keys", 100_000),
+    result["workload"] = {"valueBytes": 1024, "keys": (effective.get("wpaxos") or {}).get("keys", 100_000),
                           "zipfExponent": .99, **configured}
     if result["protocol"] == "wpaxos":
         counters = result["traffic"]["sampledNodeCounters"]
@@ -130,6 +138,7 @@ def summarize(directory):
         result["wpaxos"] = {
             "initialOwnershipElapsedNs": max(ends) - min(starts)
             if ends and len(ends) == len(effective.get("members", [])) else None,
+            "initialOwnersByNode": {node: row["keysOwned"] for node, row in initial.items() if "keysOwned" in row},
             "sampledLocalOwnershipProposalFraction": counters.get("localOwnershipRequests", 0) / total if total else None,
             "sampledOwnerProposalAdmissions": total,
             "ownershipEvents": {
@@ -141,6 +150,51 @@ def summarize(directory):
     buckets = [{"region": r, "operation": op, "second": second, **row}
                for (r, op, second), row in sorted(seconds.items())]
     return result, buckets
+
+
+def resource_summary(directory, start, stop):
+    env = json.loads((directory / "env.json").read_text())
+    epoch = env["startMonoNs"]
+    grouped = defaultdict(list)
+    for row in json.loads((directory / "node-progress.json").read_text()):
+        if start <= row["mono"] - epoch <= stop:
+            grouped[(row["node"], row.get("incarnation", 0))].append(row)
+    replicas = []
+    for (node, incarnation), rows in sorted(grouped.items()):
+        observed = sorted(rows, key=lambda row: row["mono"])
+        usage = [row for row in observed if row.get("cpuUsageMicros", -1) >= 0]
+        throttling = [row for row in observed if row.get("cpuThrottledMicros", -1) >= 0]
+
+        def delta(samples, field):
+            return samples[-1][field] - samples[0][field] if len(samples) > 1 else None
+
+        replicas.append({"node": node, "incarnation": incarnation,
+                         "cpuMicros": delta(usage, "cpuUsageMicros"),
+                         "cpuCoveredNs": usage[-1]["mono"] - usage[0]["mono"] if len(usage) > 1 else 0,
+                         "throttledMicros": delta(throttling, "cpuThrottledMicros"),
+                         "memoryPeakBytesThroughSample": max((row["cgroupMemoryPeakBytes"] for row in observed
+                                                              if row.get("cgroupMemoryPeakBytes", -1) >= 0),
+                                                             default=None),
+                         "sampledJvmHeapPeakBytes": max((row["heapUsedBytes"] for row in observed
+                                                         if "heapUsedBytes" in row), default=None)})
+    samples = env.get("workloadHostSamples", {})
+    host = None
+    if "start" in samples and "end" in samples:
+        first, last = samples["start"], samples["end"]
+        host = {"startMonoNs": first["monoNs"], "endMonoNs": last["monoNs"],
+                "usedMemoryBytesAtStart": first.get("usedMemoryBytes"),
+                "usedMemoryBytesAtEnd": last.get("usedMemoryBytes"), "cpuNonIdleFraction": None,
+                "pressureMicros": {metric: total - first["pressureTotalMicros"][metric]
+                                   for metric, total in last.get("pressureTotalMicros", {}).items()
+                                   if metric in first.get("pressureTotalMicros", {})}}
+        if "cpuTicks" in first and "cpuTicks" in last:
+            ticks = [end - begin for begin, end in zip(first["cpuTicks"], last["cpuTicks"])]
+            total = sum(ticks)
+            if total > 0:
+                host["cpuNonIdleFraction"] = 1 - (ticks[3] + ticks[4]) / total
+                host["cpuIoWaitFraction"] = ticks[4] / total
+    return {"scope": "host spans workload and drain; replica counters are measurement samples",
+            "host": host, "replicaIncarnations": replicas}
 
 
 def traffic(directory, start, stop, successes):
@@ -233,8 +287,12 @@ def leadership(directory, effective, start, stop):
                 leaders.add(leader)
             if leader == node:
                 self_reported.add(node)
+        last_sample = {row["node"]: row for row in sorted(rows, key=lambda row: row["mono"])
+                       if low <= row["mono"] - epoch < high}
+        final = [node for node, row in last_sample.items()
+                 if row["leader"] == node and epoch + high - row["mono"] < 3 * SECOND]
         result[label] = {"leaders": sorted(leaders), "selfReportedLeaders": sorted(self_reported),
-                         "observedNodes": sorted(latest),
+                         "observedNodes": sorted(latest), "finalObserved": final[0] if len(final) == 1 else None,
                          "observations": transitions}
     return result
 
