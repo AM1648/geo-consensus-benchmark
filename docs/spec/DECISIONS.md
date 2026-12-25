@@ -42,7 +42,8 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Retry/dedup | Same-ID conflict handling is conservative safety refinement; test interaction with generalized consensus and replay. |
 | Checker | Finalize checker bounds and validate evidence and clock mapping at production scale. Benchmark checks remain configurable. |
 | Timers / queue limits | Exact deterministic formulas, maximum outstanding and queue capacities pilot-determined. |
-| Calibration | Use actual scheduled arrivals for the success denominator, with separate generator-health checks. Review the backlog, rate search and repetitions after the revised diagnostic pilot. |
+| Calibration | Use actual scheduled arrivals for the success denominator and retain independent generator-health checks. The revised pilot passed a common 4 ops/s and Raft passed 30 ops/s. The 45 and 60 ops/s Raft runs exceeded scheduler lag limits while service failed, so they cannot isolate a protocol saturation bound. Review the rate search, backlog and repetitions before primary calibration. |
+| Readiness timing candidate | Review a common 35-second warm-up with the existing measurement and fault windows. GeoLM's first 12 ops/s run had early failures through the startup transient, and its longer run sustained 1,110 of 1,110 successes from seconds 35–125. Keep affected-key recovery censoring. The candidate requires owner approval before changing the frozen timing. |
 | Fault/recovery | Freeze target observation windows, exact recovery timing/censor conventions and protocol-native frontier capture. |
 | Experiment counts | Pre-dedup counts verified arithmetically; exact dedup only after rates and effective configs freeze. |
 | Network verification | Validate NetEm RTT, jitter and loss with statistically sufficient samples and confirm HTB ceilings are nonbinding. Record reordering as an observation; per-run short probe not loss certification. |

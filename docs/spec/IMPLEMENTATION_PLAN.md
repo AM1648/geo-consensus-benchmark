@@ -234,10 +234,29 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Generate the approved suite slices and capacity-driven shared load grid.
 - [x] Unify leader/owner selection and separate affected-key recovery from learner catch-up.
 - [x] Verify manual execution, immutable evidence and cumulative reporting.
-- [ ] Run the diagnostic pilot, review parameters, then complete outstanding admission gates.
+- [x] Run the revised T1 diagnostic pilot.
+- [ ] Review the timing and calibration policy, then complete outstanding admission gates.
 
-The 24-key debug smoke passed Porcupine, produced owner-selection and restart evidence,
-and resumed without creating a second attempt. The measured-WAN 10,000-key diagnostic
-pilot remains pending.
+The 10,000-key measured-WAN pilot retained 15 runs under
+`results/readiness-pilot-20261225`. All passed Porcupine and reused the matching T1
+WAN qualification. All five entries issued and completed 247 of 247 paired arrivals
+at 4 ops/s. At 12 ops/s four entries completed 719 of 719 and GeoLM completed
+619 of 719 after a transient startup backlog. GeoLM elected the lower-score US East
+replica after transfer from East Asia in each run. Its longer 12 ops/s run completed
+all 1,110 arrivals from seconds 35–125 with 265 ms p95.
+
+Raft passed the diagnostic cohort checks at 30 ops/s. At 45 and 60 ops/s it issued
+all scheduled requests but observed no measurement successes and exceeded the
+scheduler-lag criterion. These trials preserve overload evidence and leave isolated
+service capacity unresolved. WPaxos established balanced ownership in 57–65 seconds.
+No adaptive steals occurred at 4 or 12 ops/s. The targeted owner caught up 16.7
+seconds after restart completed. Aggregate service recovery was confirmed 54.8
+seconds after restart began, and affected-key recovery was censored.
+
+Review a common 35-second warm-up with the existing measurement and fault windows
+before freezing timing. The pilot estimates about 29.5 serial hours for the 725-run
+ceiling with current timing, or 34.5 hours with that candidate warm-up, before
+deduplication and excluding calibration. These estimates use observed T1 timings.
+The primary plan, sustainable rates and mandatory acceptance gates remain open.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
