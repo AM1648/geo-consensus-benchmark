@@ -209,7 +209,8 @@ class Plan:
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": None if self.wpaxos else self.preferred,
                 **({"protocol": self.protocol} if self.protocol != "raft" else {}),
-                **({"geoScoresMs": self.geo_scores} if self.geo_scores else {}),
+                **({"geoScoresMs": {str(node): score for node, score in self.geo_scores.items()}}
+                   if self.geo_scores else {}),
                 **({"quorums": self.quorums} if self.paxos else {}),
                 **({"wpaxos": self.wpaxos_config} if self.wpaxos else {})}
 

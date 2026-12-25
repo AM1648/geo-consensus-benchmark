@@ -284,6 +284,15 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(len(configs), 50)
         self.assertEqual(spec["batchSize"], 25)
 
+    def test_production_geolm_identity_survives_json_round_trip(self):
+        self.spec["baseConfig"] = str(PRODUCTION)
+        self.spec["groups"] = [{"id": "geolm", "protocols": ["raft-geolm"], "cells": [{"id": "one"}]}]
+        generated = self.generate()
+        draft = self.root / "production-geolm.json"
+        write_new(draft, generated)
+        self.assertEqual(read_plan(draft), generated)
+        self.assertEqual(freeze(draft, inspect=lambda image: IMAGE)["runs"], generated["runs"])
+
     def test_grid_keeps_capacity_anchors_and_does_not_merge_across_bounds(self):
         from orchestrator.campaign import shared_grid
         records = {name: {"protocol": name, "passing": rate, "failedUpperBound": upper}
