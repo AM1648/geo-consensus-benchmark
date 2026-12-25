@@ -108,7 +108,7 @@ def validate_rates(start, policy, measure):
         if classification == SUSTAINABLE:
             best = rate
             higher = min(policy["maximumRate"], max(rate + 1, math.ceil(rate * policy["growthFactor"])))
-            if higher == rate or any(failed <= higher for failed in fails):
+            if generator_fallback_used or higher == rate or any(failed <= higher for failed in fails):
                 break
             rate = higher
         elif classification == UNSUSTAINABLE:

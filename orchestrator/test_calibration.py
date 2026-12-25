@@ -63,6 +63,13 @@ class CalibrationTests(unittest.TestCase):
                 self.assertEqual((best, upper), (100, None))
                 self.assertEqual([x["classification"] for x in observations], [SUSTAINABLE, outcome])
 
+    def test_passing_fallback_does_not_reapproach_a_generator_limited_rate(self):
+        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
+        trials = iter([INCONCLUSIVE_GENERATOR, SUSTAINABLE])
+        best, upper, observations = validate_rates(100, policy, lambda _: {"classification": next(trials)})
+        self.assertEqual((best, upper), (90, None))
+        self.assertEqual([x["offeredRate"] for x in observations], [100, 90])
+
     def test_client_capacity_rejection_can_reflect_downstream_overload(self):
         summary = {"cohorts": [{"operation": "all", "region": "all", "offered": 1000, "successes": 999,
                                 "arrivalGoodputPerSecond": 100, "outcomes": {"CLIENT_CAPACITY": 1},
