@@ -231,7 +231,7 @@ def experiment(base, cell, group, protocol, rep, index, order_seed, primary):
     if isinstance(fault, list):
         fault = fault[index]
     if fault["kind"] == "targeted":
-        fault = {"kind": "owner-crash" if protocol == "wpaxos" else "leader-crash"}
+        fault = {"kind": "leader-owner-crash"}
     config["fault"] = fault
     if protocol == "wpaxos":
         return Plan.from_config(config)

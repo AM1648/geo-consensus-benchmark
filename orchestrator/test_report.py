@@ -40,6 +40,23 @@ class RecoveryTests(unittest.TestCase):
     def test_empty_reference_is_undefined(self):
         self.assertEqual(self.measure(range(20, 40)), {"status": "UNDEFINED_BASELINE"})
 
+    def test_affected_key_service_and_replica_catch_up_use_separate_observations(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "env.json").write_text(json.dumps({"startMonoNs": 0}))
+            (directory / "fault.json").write_text(json.dumps(
+                {"injectMonoNs": 40 * SECOND, "healMonoNs": 60 * SECOND,
+                 "catchUp": {"1": 80 * SECOND, "2": None}}))
+            global_values = [(s * SECOND, 1000) for s in range(120)]
+            affected = [(s * SECOND, 1000) for s in range(120) if not 40 <= s < 68]
+            result = recovery({"inject": 40, "measureEnd": 120},
+                              {("all", "all"): global_values,
+                               ("affectedWpaxosKeys", "all"): affected}, directory)
+            self.assertEqual(result["regions"]["all"]["beforeHeal"]["status"], "CONFIRMED")
+            self.assertEqual(result["affectedWpaxosKeys"]["beforeHeal"]["status"], "CENSORED")
+            self.assertEqual(result["affectedWpaxosKeys"]["postHeal"]["status"], "CONFIRMED")
+            self.assertEqual(result["catchUpFromRestartNs"], {"1": 20 * SECOND, "2": None})
+
 
 class TrafficCoverageTests(unittest.TestCase):
     def test_reports_crash_gap_and_counts_restarted_incarnation_from_zero(self):

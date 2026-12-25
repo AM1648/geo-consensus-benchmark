@@ -25,6 +25,22 @@ final class WpaxosEvidence {
   }
 
   void sample(WpaxosNode node) throws Exception {
+    Path target = sync.resolve("target-cutoff");
+    if (Files.exists(target) && Files.notExists(data.resolve("target-activity.json"))) {
+      long cutoff = Long.parseLong(Files.readString(target).strip());
+      var activity = node.ownerActivity(cutoff).toCompletableFuture().get(2, TimeUnit.SECONDS);
+      write(
+          "target-activity.json",
+          "{\"cutoffMonoNs\":"
+              + activity.cutoffMonoNs()
+              + ",\"sampledMonoNs\":"
+              + activity.sampledMonoNs()
+              + ",\"distinctRequests\":"
+              + activity.distinctRequests()
+              + ",\"ownedKeys\":"
+              + activity.ownedKeys()
+              + "}\n");
+    }
     if (!captured && Files.exists(sync.resolve("wpaxos-capture"))) {
       long start = System.nanoTime();
       var frontier = node.frontier().toCompletableFuture().get(2, TimeUnit.SECONDS);

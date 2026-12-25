@@ -9,11 +9,13 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -28,6 +30,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.geoconsensus.common.NodeId;
+import org.geoconsensus.common.RequestId;
 import org.geoconsensus.common.config.NodeConfig;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
@@ -175,9 +178,18 @@ public final class NodeMain {
             }
             transport.validateCommandSize(command);
           };
+      String leaderTargetPath = System.getenv("BENCH_LEADER_TARGET");
+      var leaderRequests =
+          leaderTargetPath == null ? null : new ConcurrentHashMap<RequestId, Long>();
+      var leaderActivityCaptured = new AtomicBoolean();
       Function<KvCommand, CompletionStage<KvResult>> local =
           command -> {
             admit.accept(command);
+            if (leaderRequests != null
+                && !leaderActivityCaptured.get()
+                && id.equals(replica.leaderHint())) {
+              leaderRequests.putIfAbsent(command.requestId(), System.nanoTime());
+            }
             return submitToLeader(replica, command);
           };
       var kv =
@@ -253,6 +265,15 @@ public final class NodeMain {
               }
               while (!boundaries.isEmpty() && boundaries.getFirst() <= sampleTime) {
                 boundaries.removeFirst();
+              }
+              if (leaderRequests != null && !leaderActivityCaptured.get()) {
+                try {
+                  leaderActivityCaptured.set(
+                      sampleLeaderRequests(
+                          Path.of(leaderTargetPath), settings.dataDirectory(), leaderRequests));
+                } catch (IOException failure) {
+                  LOG.atWarn().setCause(failure).log("leader_target_evidence_unavailable");
+                }
               }
               if (evidence != null && replica instanceof WpaxosNode wpaxos) {
                 try {
@@ -453,6 +474,9 @@ public final class NodeMain {
                 new WpaxosWal(wal),
                 transport,
                 recovery);
+        if (System.getenv("BENCH_WPAXOS_TARGET") != null) {
+          replica.trackOwnerRequests();
+        }
         inbox.set(new Inbox<>(replica));
         return new Engine(replica, transport);
       } catch (RuntimeException failure) {
@@ -542,6 +566,33 @@ public final class NodeMain {
 
   private static long cpuThrottledMicros() {
     return cpuStat("throttled_usec");
+  }
+
+  private static boolean sampleLeaderRequests(Path signal, Path data, Map<RequestId, Long> requests)
+      throws IOException {
+    Path evidence = data.resolve("target-activity.json");
+    if (Files.exists(evidence)) {
+      return true;
+    }
+    if (Files.notExists(signal)) {
+      return false;
+    }
+    long cutoff = Long.parseLong(Files.readString(signal).strip());
+    long begin = cutoff - TimeUnit.SECONDS.toNanos(15);
+    long count = requests.values().stream().filter(mono -> mono >= begin && mono < cutoff).count();
+    var temporary =
+        Files.writeString(
+            data.resolve("target-activity.json.tmp"),
+            "{\"cutoffMonoNs\":"
+                + cutoff
+                + ",\"sampledMonoNs\":"
+                + System.nanoTime()
+                + ",\"distinctRequests\":"
+                + count
+                + "}\n");
+    Files.move(temporary, evidence, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    requests.clear();
+    return true;
   }
 
   private static long cpuStat(String field) {

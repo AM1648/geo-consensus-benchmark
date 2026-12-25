@@ -22,6 +22,7 @@ import java.util.function.Consumer;
 import java.util.random.RandomGenerator;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.RegionId;
+import org.geoconsensus.common.RequestId;
 import org.geoconsensus.common.kv.BenchmarkData;
 import org.geoconsensus.common.kv.KvCommand;
 import org.geoconsensus.common.kv.KvResult;
@@ -135,6 +136,14 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       implements Input {}
 
   private record CheckApplied(Map<Integer, Integer> prefixes, CompletableFuture<Boolean> result)
+      implements Input {}
+
+  public record OwnerActivity(
+      long cutoffMonoNs, long sampledMonoNs, long distinctRequests, List<Integer> ownedKeys) {}
+
+  private record OwnerRequest(int key, long handledMonoNs) {}
+
+  private record ReadOwnerActivity(long cutoff, CompletableFuture<OwnerActivity> result)
       implements Input {}
 
   private sealed interface Effect {}
@@ -343,6 +352,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private long localRequests;
   private long requests;
   private int applied;
+  private Map<RequestId, OwnerRequest> ownerRequests;
+  private OwnerActivity capturedOwnerActivity;
   private volatile Progress progress =
       new Progress(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
@@ -449,6 +460,51 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
             waiters.forEach(reply -> reply.completeExceptionally(failure));
           }
         });
+  }
+
+  /** Enable once before start for the benchmark's single targeted fault. */
+  public void trackOwnerRequests() {
+    ownerRequests = new HashMap<>();
+  }
+
+  public CompletionStage<OwnerActivity> ownerActivity(long cutoff) {
+    var reply = new CompletableFuture<OwnerActivity>();
+    track(reply);
+    if (submit(new ReadOwnerActivity(cutoff, reply), historyIntake) != Submission.ACCEPTED) {
+      reply.completeExceptionally(
+          new RejectedExecutionException("WPaxos evidence intake unavailable"));
+    }
+    return reply.minimalCompletionStage();
+  }
+
+  private void captureOwnerActivity(ReadOwnerActivity request) {
+    if (capturedOwnerActivity != null && capturedOwnerActivity.cutoffMonoNs() == request.cutoff()) {
+      request.result().complete(capturedOwnerActivity);
+      return;
+    }
+    if (!initialized || ownerRequests == null) {
+      request
+          .result()
+          .completeExceptionally(
+              new IllegalStateException("WPaxos owner observation is unavailable"));
+      return;
+    }
+    var keys = new ArrayList<Integer>();
+    for (var session : objects) {
+      if (session != null && session.object.activeBallot() != null) {
+        keys.add(session.key);
+      }
+    }
+    long begin = request.cutoff() - java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+    long count =
+        ownerRequests.values().stream()
+            .filter(row -> row.handledMonoNs() >= begin && row.handledMonoNs() < request.cutoff())
+            .filter(row -> objects[row.key()].object.activeBallot() != null)
+            .count();
+    capturedOwnerActivity =
+        new OwnerActivity(request.cutoff(), clock.nanoTime(), count, List.copyOf(keys));
+    ownerRequests = null;
+    request.result().complete(capturedOwnerActivity);
   }
 
   @Override
@@ -618,6 +674,10 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
             }
             case HistoryTick ignored -> historyTick();
             case HistoryLearn repair -> historyLearns.addLast(repair.incoming());
+            case ReadOwnerActivity observation -> {
+              historyIntake.release();
+              captureOwnerActivity(observation);
+            }
             case CheckApplied check -> {
               historyIntake.release();
               check
@@ -1061,6 +1121,9 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   }
 
   private void observeDemand(ObjectSession session, Request request, long now) {
+    if (ownerRequests != null) {
+      ownerRequests.putIfAbsent(request.command().requestId(), new OwnerRequest(session.key, now));
+    }
     requests++;
     var localRegion = quorum.region(local);
     if (request.origin().equals(localRegion)) {

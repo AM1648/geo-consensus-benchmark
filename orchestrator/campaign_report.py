@@ -9,7 +9,7 @@ import statistics
 from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
 
-from orchestrator.bench import PROTOCOLS, json_write
+from orchestrator.bench import PROTOCOLS, TARGET_FAULTS, json_write
 from orchestrator.campaign import status
 from orchestrator.report import summarize
 
@@ -117,7 +117,7 @@ def comparisons(plan, by_id):
             if left[0] != right[0] and left[1] != right[1]:
                 continue
             if left[1] != right[1] and any(
-                    row["fault"]["kind"] in ("leader-crash", "owner-crash")
+                    row["fault"]["kind"] in TARGET_FAULTS
                     for observations in (treatments[left], treatments[right]) for row in observations.values()):
                 continue
             pairs.append(comparison(group["id"], left, right, treatments))

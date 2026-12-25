@@ -50,7 +50,7 @@ class ProcessFailureTests(unittest.TestCase):
             compose = Mock(directory=Path(tmp))
             compose.progress.return_value = []
             plan = SimpleNamespace(kind="leader-crash", timeline={"inject": 0},
-                                   members=[{"id": 0}], paxos=False)
+                                   members=[{"id": 0}], paxos=False, wpaxos=False)
             with self.assertRaises(AttemptFailure) as outcome:
                 inject(compose, plan, 0, Mock(), set())
             self.assertEqual(outcome.exception.status, "FAULT_NOT_EXECUTABLE")
@@ -65,3 +65,21 @@ class ProcessFailureTests(unittest.TestCase):
                 with self.assertRaises(AttemptFailure):
                     run_with_attempt_budget(None, None, 2)
                 run.assert_called_once()
+
+
+class OwnerSelectionTests(unittest.TestCase):
+    def test_owner_requires_complete_fresh_observations_and_breaks_ties_by_node(self):
+        from orchestrator.bench import select_owner
+        cutoff = 15_000_000_000
+        def observation(count, key):
+            return {"cutoffMonoNs": cutoff, "sampledMonoNs": cutoff + 5,
+                    "distinctRequests": count, "ownedKeys": [key]}
+
+        samples = {4: observation(11, 80), 2: observation(11, 12), 1: observation(0, 3)}
+        target, reason = select_owner(samples, {1, 2, 4}, cutoff)
+        self.assertIsNone(reason)
+        self.assertEqual((target["node"], target["requestShare"], target["affectedKeys"]),
+                         (2, .5, ["key-12"]))
+        self.assertIsNone(select_owner(samples, {0, 1, 2, 4}, cutoff)[0])
+        self.assertIsNone(select_owner({node: observation(0, node) for node in samples}, {1, 2, 4}, cutoff)[0])
+        self.assertIsNone(select_owner(samples, {1, 2, 4}, cutoff + 1)[0])

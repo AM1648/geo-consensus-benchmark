@@ -232,7 +232,7 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Use a common configurable keyspace and independent Zipf exponent.
 - [x] Evaluate calibration against the realized arrival cohort and retain generator-health evidence.
 - [x] Generate the approved suite slices and capacity-driven shared load grid.
-- [ ] Unify leader/owner selection and separate affected-key recovery from learner catch-up.
+- [x] Unify leader/owner selection and separate affected-key recovery from learner catch-up.
 - [ ] Verify manual execution, immutable evidence and cumulative reporting.
 - [ ] Run the diagnostic pilot, review parameters, then complete outstanding admission gates.
 

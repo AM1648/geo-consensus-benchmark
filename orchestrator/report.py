@@ -32,6 +32,12 @@ def summarize(directory):
                                   "completions": 0, "retries": 0, "failures": Counter(),
                                   "latencyHistogramUs": Counter()})
     completions = defaultdict(list)
+    fault_path = directory / "fault.json"
+    fault = json.loads(fault_path.read_text()) if fault_path.is_file() else {}
+    target = fault.get("target") or {}
+    affected = set(target.get("affectedKeys", []))
+    if affected:
+        completions[("affectedWpaxosKeys", "all")] = []
     client_regions = set()
     for client in sorted(directory.glob("client-*/results/region-*-client-*")):
         region = json.loads((client / "config.yaml").read_text())["region"]
@@ -44,7 +50,10 @@ def summarize(directory):
                 ns = int(row["latency_ns"]) if success else None
                 attempts = int(row["attempts"])
                 category = row["operation"]
-                for r, op in (("all", "all"), (region, "all"), (region, category), ("all", category)):
+                views = [("all", "all"), (region, "all"), (region, category), ("all", category)]
+                if row.get("key") in affected:
+                    views.append(("affectedWpaxosKeys", "all"))
+                for r, op in views:
                     bucket = seconds[(r, op, scheduled // SECOND)]
                     bucket["offered"] += 1
                     bucket["retries"] += max(0, attempts - 1)
@@ -77,7 +86,7 @@ def summarize(directory):
                             if nominal is not None and (regions or client_regions) else None)
         measurement.append({"region": region, "operation": op, "offered": len(rows),
                             "offeredPerSecond": len(rows) / window, "successes": len(successful),
-                            "nominalOfferedPerSecond": regional_nominal if op == "all" else None,
+                            "nominalOfferedPerSecond": regional_nominal if op == "all" and region != "affectedWpaxosKeys" else None,
                             "scheduledArrivals": len(rows), "scheduledPerSecond": len(rows) / window,
                             "issuedRequests": issued, "issuedPerSecond": issued / window,
                             "successRate": len(successful) / len(rows) if rows else None,
@@ -92,7 +101,7 @@ def summarize(directory):
                             "outcomes": outcomes, "retryAttempts": sum(max(0, n-1) for n in attempts),
                             "schedulerP99LagNs": percentile([int(row["scheduler_lag_ns"]) for row, _ in rows], .99),
                             "latency": latency(successful)})
-    regional = [row for row in measurement if row["operation"] == "all" and row["region"] != "all"]
+    regional = [row for row in measurement if row["operation"] == "all" and row["region"] in client_regions]
     worst_lag = max((row["schedulerP99LagNs"] for row in regional
                      if row["schedulerP99LagNs"] is not None), default=None)
     totals = next(row for row in measurement if row["operation"] == row["region"] == "all")
@@ -104,6 +113,7 @@ def summarize(directory):
               "measurementSeconds": window, "cohorts": measurement,
               "leadership": leadership(directory, effective, start, stop),
               "recovery": recovery(timeline, completions, directory),
+              **({"faultTarget": target} if target else {}),
               "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
                                                                if row["region"] == row["operation"] == "all"))}
     result["workload"] = {"keys": (effective.get("wpaxos") or {}).get("keys", 100_000),
@@ -254,21 +264,26 @@ def recovery(timeline, completions, directory):
             sample = [ns for t, ns in values if (second - 10) * SECOND <= t < second * SECOND]
             healthy[second] = bool(sample) and len(sample) / 10 >= minimum and percentile(sample, .95) <= maximum
 
-        def confirmed(start):
+        def confirmed(start, through=end_second):
             onset = None
-            for second in range(start, end_second + 1):
+            for second in range(start, through + 1):
                 if not healthy[second]:
                     onset = None
                     continue
                 onset = second if onset is None else onset
                 if second - onset >= 10:
                     return {"status": "CONFIRMED", "onsetSeconds": onset, "confirmedSeconds": second}
-            return {"status": "CENSORED", "throughSeconds": end_second}
+            return {"status": "CENSORED", "throughSeconds": through}
 
-        inject, heal = fault["injectMonoNs"], fault["healMonoNs"]
+        inject, heal = fault.get("injectedMonoNs", fault["injectMonoNs"]), fault["healMonoNs"]
         first_second = max(40, -((epoch - inject) // SECOND))
         heal_second = max(first_second, -((epoch - heal) // SECOND))
         injection = confirmed(first_second)
+        last_before_heal = min(end_second, (heal - epoch - 1) // SECOND)
+        before_heal = confirmed(first_second, last_before_heal)
+        before_heal["throughMonoNs"] = heal
+        if before_heal["status"] == "CONFIRMED":
+            before_heal["elapsedNs"] = epoch + before_heal["confirmedSeconds"] * SECOND - inject
         # Healing can expose a new outage after an earlier recovery. Measure recovery from
         # the first unhealthy boundary after healing, ignoring the initial healthy interval.
         outage = next((s for s in range(heal_second, end_second + 1) if not healthy[s]), None)
@@ -280,8 +295,14 @@ def recovery(timeline, completions, directory):
                                  and epoch + injection["confirmedSeconds"] * SECOND <= heal)
             healing["elapsedNs"] = 0 if already_recovered else epoch + healing["confirmedSeconds"] * SECOND - heal
         rows[region] = {**injection, "sinceInjectionNs": injection.get("elapsedNs"),
-                        "sinceHealNs": healing.get("elapsedNs"), "postHeal": healing}
-    return {"regions": rows, "catchUpMonoNs": fault.get("catchUp")}
+                        "sinceHealNs": healing.get("elapsedNs"), "beforeHeal": before_heal, "postHeal": healing}
+    affected = rows.pop("affectedWpaxosKeys", None)
+    catch_up = fault.get("catchUp")
+    return {"regions": rows, "catchUpMonoNs": catch_up,
+            "catchUpFromRestartNs": None if catch_up is None else {
+                node: None if observed is None else observed - fault["healMonoNs"]
+                for node, observed in catch_up.items()},
+            **({"affectedWpaxosKeys": affected} if affected is not None else {})}
 
 
 def write_report(directory):

@@ -259,11 +259,46 @@ class WpaxosNodeTest {
     assertThat(scans).contains(0);
   }
 
+  @Test
+  void targetedActivityDeduplicatesAdmissionsAndExcludesLostOwnership() {
+    for (boolean preempt : List.of(false, true)) {
+      var cluster = new Cluster();
+      cluster.trackOwnerRequests = true;
+      cluster.startAll();
+      cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().initialized()));
+      int key = 0;
+      var owner = cluster.genesis.candidate(key);
+      var replica = cluster.nodes.get(owner.value());
+      var forwarded = new NodeId((owner.value() + 1) % 3);
+      var command = get(key, 51);
+      cluster.await(replica.propose(command, forwarded, false).toCompletableFuture());
+      cluster.await(replica.propose(command, forwarded, false).toCompletableFuture());
+      cluster.await(replica.propose(get(key, 52)).toCompletableFuture());
+      if (preempt) {
+        replica.receive(
+            forwarded,
+            new WpaxosPacket.ObjectMessage(
+                key, new PaxosMessage.Prepare(new PaxosRecord.Ballot(50, forwarded), 0)));
+        cluster.until(() -> replica.progress().keysOwned() == 0);
+      }
+      var activity = replica.ownerActivity(cluster.time.nanoTime()).toCompletableFuture();
+      cluster.await(activity);
+      assertThat(activity.join().distinctRequests()).isEqualTo(preempt ? 0 : 2);
+      assertThat(activity.join().ownedKeys())
+          .containsExactlyElementsOf(preempt ? List.of() : List.of(key));
+      var peer = cluster.nodes.get(forwarded.value());
+      var proxy = peer.ownerActivity(cluster.time.nanoTime()).toCompletableFuture();
+      cluster.await(proxy);
+      assertThat(proxy.join().distinctRequests()).isZero();
+    }
+  }
+
   private static KvCommand get(int key, int index) {
     return new KvCommand.Get(new RequestId(new ClientId("test"), index), BenchmarkData.key(key));
   }
 
   private static final class Cluster {
+    boolean trackOwnerRequests;
     final WpaxosQuorums quorum = WpaxosQuorumsTest.quorums(new int[] {1, 1, 1});
     final WpaxosGenesis genesis =
         new WpaxosGenesis(List.of(new NodeId(0), new NodeId(1), new NodeId(2)), 3, 5);
@@ -322,6 +357,9 @@ class WpaxosNodeTest {
               disks.get(at).open(),
               endpoint,
               snapshot);
+      if (trackOwnerRequests) {
+        node.trackOwnerRequests();
+      }
       nodes.set(at, node);
       node.start();
     }

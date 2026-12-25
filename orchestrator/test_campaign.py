@@ -69,7 +69,7 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(config["requireInitialLeader"], not wpaxos)
             kind = config["fault"]["kind"]
             self.assertEqual(kind, "region-crash" if config["workload"]["seed"] == 17 else
-                             ("owner-crash" if wpaxos else "leader-crash"))
+                             "leader-owner-crash")
         with self.assertRaisesRegex(ValueError, "Freeze"):
             execute(plan, self.root, "batch-001", None)
         first = set(plan["runs"])

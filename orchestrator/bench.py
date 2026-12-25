@@ -27,7 +27,8 @@ PROGRESS = re.compile(r'(\w+)="(-?\d+)"')
 LOG_VALUES = re.compile(r'(\w+)="([^"]*)"')
 CLUSTER_PORT = 18080
 PROTOCOLS = ("raft", "raft-geolm", "multipaxos", "flexible-multipaxos", "wpaxos")
-FAULTS = ("none", "node-crash", "region-crash", "region-partition", "leader-crash", "owner-crash")
+TARGET_FAULTS = ("leader-owner-crash", "leader-crash", "owner-crash")
+FAULTS = ("none", "node-crash", "region-crash", "region-partition", *TARGET_FAULTS)
 
 
 def command(*args, timeout=90, check=True, input=None):
@@ -250,6 +251,10 @@ def render(plan, directory, epoch_ms=0, image=None):
             service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
         if plan.wpaxos:
             service["environment"]["BENCH_WPAXOS_EVIDENCE"] = "/sync"
+            if plan.kind in TARGET_FAULTS:
+                service["environment"]["BENCH_WPAXOS_TARGET"] = "1"
+        elif plan.kind in TARGET_FAULTS:
+            service["environment"]["BENCH_LEADER_TARGET"] = "/sync/target-cutoff"
         service.update(image=image, entrypoint=["/opt/geo/start-node"], cap_drop=["ALL"],
                        cap_add=["NET_ADMIN", "NET_RAW", "SETUID", "SETGID"],
                        volumes=[f"{local}/node.json:/config/node.json:ro", f"{local}/shape.sh:/config/shape.sh:ro",
@@ -641,42 +646,94 @@ def container_states(compose):
             for entry in containers}
 
 
+def observed_leader(rows, threshold):
+    now = time.monotonic_ns()
+    fresh = [row for row in rows if now - row["mono"] < 3_000_000_000]
+    leaders = [row for row in fresh if row["leader"] == row["node"]
+               and sum(ballot(peer) == ballot(row) and peer["leader"] == row["node"]
+                       for peer in fresh) >= threshold]
+    return leaders[0] if len(leaders) == 1 else None
+
+
+def fresh_target_observations(samples, expected, cutoff):
+    return set(samples) == expected and all(
+        row["cutoffMonoNs"] == cutoff and cutoff <= row["sampledMonoNs"] <= cutoff + 3_000_000_000
+        for row in samples.values())
+
+
+def select_owner(samples, expected, cutoff):
+    if not fresh_target_observations(samples, expected, cutoff):
+        return None, "WPaxos owner observations were missing or stale"
+    counts = {node: row["distinctRequests"] for node, row in samples.items()}
+    if not any(counts.values()):
+        return None, "No still-active WPaxos owner handled a distinct request in the preceding 15 seconds"
+    owner = min(counts, key=lambda node: (-counts[node], node))
+    return {"node": owner, "role": "active-owner", "distinctRequests": counts[owner],
+            "requestShare": counts[owner] / sum(counts.values()),
+            "affectedKeys": [f"key-{key}" for key in samples[owner]["ownedKeys"]]}, None
+
+
+def target_observations(directory, members, cutoff):
+    signal = directory / "sync" / "target-cutoff"
+    pending = signal.with_suffix(".tmp")
+    pending.write_text(f"{cutoff}\n")
+    pending.replace(signal)
+    files = {member["id"]: directory / f"node-{member['id']}/data/target-activity.json" for member in members}
+    deadline = cutoff + 2_500_000_000
+    while time.monotonic_ns() < deadline and not all(path.exists() for path in files.values()):
+        time.sleep(.025)
+    return {node: json.loads(path.read_text()) for node, path in files.items() if path.exists()}
+
+
 def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     sleep_until(epoch_s + plan.timeline["inject"])
     checkpoint("beforeFault")
     progress = compose.progress()
     latest = {row["node"]: row for row in progress}
-    kinds = plan.kind
-    if kinds == "leader-crash":
-        fresh = [r for r in latest.values() if time.monotonic_ns() - r["mono"] < 3_000_000_000]
-        threshold = plan.quorums["phaseTwo"] if plan.paxos else len(plan.members) // 2 + 1
-        leaders = [r for r in fresh if r["leader"] == r["node"]
-                   and sum(ballot(v) == ballot(r) and v["leader"] == r["node"] for v in fresh) >= threshold]
-        if len(leaders) != 1:
-            reason = "Targeted fault had no uniquely observed leader"
+    kinds = "leader-owner-crash" if plan.kind in TARGET_FAULTS else plan.kind
+    selection = {}
+    if kinds == "leader-owner-crash":
+        reason = None
+        if plan.wpaxos:
+            cutoff = time.monotonic_ns()
+            samples = target_observations(compose.directory, plan.members, cutoff)
+            owner, reason = select_owner(samples, {member["id"] for member in plan.members}, cutoff)
+            selection = {"ownerObservationCutoffMonoNs": cutoff, "ownerObservations": samples,
+                         "target": owner}
+        else:
+            threshold = plan.quorums["phaseTwo"] if plan.paxos else len(plan.members) // 2 + 1
+            if observed_leader(latest.values(), threshold) is None:
+                reason = "Targeted fault had no uniquely observed leader"
+            else:
+                cutoff = time.monotonic_ns()
+                samples = target_observations(compose.directory, plan.members, cutoff)
+                current = {row["node"]: row for row in compose.progress(compose.logs(tail=6))}
+                leader = observed_leader(current.values(), threshold)
+                selection = {"leaderObservationCutoffMonoNs": cutoff, "leaderObservations": samples,
+                             "rolesAtSelection": current}
+                if leader is None:
+                    reason = "Targeted fault had no uniquely observed leader at injection"
+                else:
+                    node = leader["node"]
+                    complete = fresh_target_observations(samples, {m["id"] for m in plan.members}, cutoff)
+                    total = sum(row["distinctRequests"] for row in samples.values()) if complete else 0
+                    selection["target"] = {"node": node, "role": "leader", "requestShare": (
+                        samples[node]["distinctRequests"] / total if total else None),
+                        "distinctRequests": samples[node]["distinctRequests"] if complete else None,
+                        "requestShareBasis": "distinct leader-local submissions"}
+        if reason is not None:
             json_write(compose.directory / "fault.json",
                        {"kind": kinds, "scheduledInjectSeconds": plan.timeline["inject"],
-                        "rolesBefore": latest, "error": reason})
+                        "rolesBefore": latest, **selection, "error": reason})
             raise AttemptFailure("FAULT_NOT_EXECUTABLE", reason)
-        target = [plan.members[leaders[0]["node"]]]
-    elif kinds == "owner-crash":
-        fresh = [row for row in latest.values() if time.monotonic_ns() - row["mono"] < 3_000_000_000
-                 and row["recentOwnedKeys"] > 0]
-        if not fresh:
-            reason = "WPaxos had no recently active owner to target"
-            json_write(compose.directory / "fault.json",
-                       {"kind": kinds, "scheduledInjectSeconds": plan.timeline["inject"],
-                        "rolesBefore": latest, "error": reason})
-            raise AttemptFailure("FAULT_NOT_EXECUTABLE", reason)
-        owner = min(fresh, key=lambda row: (-row["recentOwnedKeys"], row["node"]))
-        target = [plan.members[owner["node"]]]
+        target = [plan.members[selection["target"]["node"]]]
     elif kinds == "node-crash":
         target = [plan.members[plan.fault["node"]]]
     else:
         target = [m for m in plan.members if m["region"] == plan.fault["region"]]
     names = [f"node-{m['id']}" for m in target]
     event = {"kind": kinds, "nodes": [m["id"] for m in target], "scheduledInjectSeconds": plan.timeline["inject"],
-             "scheduledHealSeconds": plan.timeline["heal"], "rolesBefore": latest,
+             "scheduledHealSeconds": plan.timeline["heal"], "rolesBefore": latest, **selection,
              "injectMonoNs": time.monotonic_ns()}
     if kinds == "region-partition":
         event["partitionApply"] = partition_batches(compose, plan.members, {m["id"] for m in target}, heal=False)
