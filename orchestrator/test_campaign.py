@@ -272,3 +272,41 @@ class CampaignTests(unittest.TestCase):
         state = attempt_status(self.root, run_id, effective, 2, require_pass=True)
         self.assertEqual(state["state"], "COMPLETED")
         self.assertEqual(state["completed"]["recheck"]["evidence"], "correctness-rechecks/passing.json")
+
+    def test_readiness_spec_has_725_scheduled_slots_and_50_calibration_cells(self):
+        from orchestrator.campaign import calibration_cells, read_spec
+        path = Path("configurations/experiments/readiness-campaign.json")
+        spec = read_spec(path)
+        maxima = [9 if group.get("capacityGrid") else len(group["cells"]) for group in spec["groups"]]
+        self.assertEqual([cells * 25 for cells in maxima], [225, 100, 75, 75, 75, 175])
+        configs = {config_digest(plan.config) for group in spec["groups"]
+                   for plan in calibration_cells(path, spec, group)}
+        self.assertEqual(len(configs), 50)
+        self.assertEqual(spec["batchSize"], 25)
+
+    def test_grid_keeps_capacity_anchors_and_does_not_merge_across_bounds(self):
+        from orchestrator.campaign import shared_grid
+        records = {name: {"protocol": name, "passing": rate, "failedUpperBound": upper}
+                   for name, rate, upper in zip(PROTOCOLS, (100, 104, 120, 122, 214),
+                                                (106, 112, None, 130, None))}
+        grid = shared_grid(records)
+        self.assertEqual(grid["rates"], [25, 50, 100, 104, 107, 120, 122, 214, 268])
+        self.assertTrue(all(item["decision"] == "retained" for item in grid["candidates"]))
+        records["raft"]["failedUpperBound"] = None
+        records["raft-geolm"]["passing"] = 109
+        merged = shared_grid(records)
+        half = next(item for item in merged["candidates"] if item["candidate"] == "maximum-half")
+        self.assertEqual((half["decision"], half["keptRate"]), ("nearby", 109))
+        self.assertIn(100, merged["rates"])
+        self.assertIn(109, merged["rates"])
+
+    def test_suite_order_blocks_later_suites_until_first_is_complete(self):
+        self.spec["suiteOrder"] = ["S1", "S2"]
+        self.spec["groups"][1]["cells"][0]["globalRate"] = 22
+        for group, suite in zip(self.spec["groups"], self.spec["suiteOrder"]):
+            group["suite"] = suite
+        plan = self.generate()
+        first = [row for row in list_batches(plan, self.root, "S1")]
+        self.assertTrue(first and all(row["suite"] == "S1" for row in first))
+        with self.assertRaisesRegex(ValueError, "Complete S1"):
+            execute(plan, self.root, None, None, suite="S2")

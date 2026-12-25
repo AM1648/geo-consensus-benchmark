@@ -20,7 +20,10 @@ EXP-002 [F/P] These slices require 50 distinct protocol/workload/topology calibr
 S2 compares complete deployments. S2–S6 use a shared 50% of the minimum sustainable
 rate in the relevant comparison group. S1 runs every protocol at the same retained grid
 built from 25% and 50% of the minimum, the five capacity estimates, 50% and 125%
-of the maximum. Record rounding, nearby-rate decisions, and observed passing/failing
+of the maximum. Round loads down to positive integers except the 125% overload point,
+which rounds up. Compare nearby rates directly against retained anchors, preserve
+individual capacity anchors, and protect observed passing/failing boundaries.
+Record the candidates, rounding, and deduplication decisions with those
 boundaries. Retain valid overload results. Execute S1 before the other primary suites.
 The planning ceiling is 725 primary runs. The owner retained leader/owner crash on T1
 and omitted it on T4 to keep seven S6 cells. Deduplicate only exact effective runs.

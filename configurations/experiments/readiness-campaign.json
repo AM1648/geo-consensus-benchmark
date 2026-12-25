@@ -1,0 +1,300 @@
+{
+  "purpose": "primary",
+  "baseConfig": "readiness-t1.json",
+  "orderSeed": 57,
+  "calibrationSeed": 21,
+  "batchSize": 25,
+  "maxInfrastructureAttempts": 3,
+  "suiteOrder": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6"
+  ],
+  "repetitions": [
+    {
+      "id": "r1",
+      "seed": 101
+    },
+    {
+      "id": "r2",
+      "seed": 203
+    },
+    {
+      "id": "r3",
+      "seed": 307
+    },
+    {
+      "id": "r4",
+      "seed": 409
+    },
+    {
+      "id": "r5",
+      "seed": 503
+    }
+  ],
+  "groups": [
+    {
+      "id": "performance",
+      "suite": "S1",
+      "capacityGrid": true,
+      "cells": [
+        {
+          "id": "baseline"
+        }
+      ]
+    },
+    {
+      "id": "topology",
+      "suite": "S2",
+      "rateFraction": 0.5,
+      "cells": [
+        {
+          "id": "T1",
+          "topology": "T1"
+        },
+        {
+          "id": "T2",
+          "topology": "T2"
+        },
+        {
+          "id": "T3",
+          "topology": "T3"
+        },
+        {
+          "id": "T4",
+          "topology": "T4"
+        }
+      ]
+    },
+    {
+      "id": "locality",
+      "suite": "S3",
+      "rateFraction": 0.5,
+      "cells": [
+        {
+          "id": "global",
+          "locality": "GLOBAL"
+        },
+        {
+          "id": "local-80",
+          "locality": "LOCAL_80"
+        },
+        {
+          "id": "local-95",
+          "locality": "LOCAL_95"
+        }
+      ]
+    },
+    {
+      "id": "read-write",
+      "suite": "S4",
+      "rateFraction": 0.5,
+      "cells": [
+        {
+          "id": "read-90",
+          "readPercent": 90
+        },
+        {
+          "id": "read-50",
+          "readPercent": 50
+        },
+        {
+          "id": "read-10",
+          "readPercent": 10
+        }
+      ]
+    },
+    {
+      "id": "popularity",
+      "suite": "S5",
+      "rateFraction": 0.5,
+      "cells": [
+        {
+          "id": "uniform",
+          "distribution": "UNIFORM"
+        },
+        {
+          "id": "zipf-070",
+          "zipfExponent": 0.7
+        },
+        {
+          "id": "zipf-099",
+          "zipfExponent": 0.99
+        }
+      ]
+    },
+    {
+      "id": "failures",
+      "suite": "S6",
+      "rateFraction": 0.5,
+      "cells": [
+        {
+          "id": "T1-node-crash",
+          "topology": "T1",
+          "fault": [
+            {
+              "kind": "node-crash",
+              "node": 0
+            },
+            {
+              "kind": "node-crash",
+              "node": 6
+            },
+            {
+              "kind": "node-crash",
+              "node": 12
+            },
+            {
+              "kind": "node-crash",
+              "node": 18
+            },
+            {
+              "kind": "node-crash",
+              "node": 24
+            }
+          ]
+        },
+        {
+          "id": "T1-region-crash",
+          "topology": "T1",
+          "fault": [
+            {
+              "kind": "region-crash",
+              "region": "east-asia"
+            },
+            {
+              "kind": "region-crash",
+              "region": "south-america"
+            },
+            {
+              "kind": "region-crash",
+              "region": "us-east"
+            },
+            {
+              "kind": "region-crash",
+              "region": "us-west"
+            },
+            {
+              "kind": "region-crash",
+              "region": "western-europe"
+            }
+          ]
+        },
+        {
+          "id": "T1-region-partition",
+          "topology": "T1",
+          "fault": [
+            {
+              "kind": "region-partition",
+              "region": "east-asia"
+            },
+            {
+              "kind": "region-partition",
+              "region": "south-america"
+            },
+            {
+              "kind": "region-partition",
+              "region": "us-east"
+            },
+            {
+              "kind": "region-partition",
+              "region": "us-west"
+            },
+            {
+              "kind": "region-partition",
+              "region": "western-europe"
+            }
+          ]
+        },
+        {
+          "id": "T4-node-crash",
+          "topology": "T4",
+          "fault": [
+            {
+              "kind": "node-crash",
+              "node": 0
+            },
+            {
+              "kind": "node-crash",
+              "node": 8
+            },
+            {
+              "kind": "node-crash",
+              "node": 12
+            },
+            {
+              "kind": "node-crash",
+              "node": 17
+            },
+            {
+              "kind": "node-crash",
+              "node": 24
+            }
+          ]
+        },
+        {
+          "id": "T4-region-crash",
+          "topology": "T4",
+          "fault": [
+            {
+              "kind": "region-crash",
+              "region": "east-asia"
+            },
+            {
+              "kind": "region-crash",
+              "region": "south-america"
+            },
+            {
+              "kind": "region-crash",
+              "region": "us-east"
+            },
+            {
+              "kind": "region-crash",
+              "region": "us-west"
+            },
+            {
+              "kind": "region-crash",
+              "region": "western-europe"
+            }
+          ]
+        },
+        {
+          "id": "T4-region-partition",
+          "topology": "T4",
+          "fault": [
+            {
+              "kind": "region-partition",
+              "region": "east-asia"
+            },
+            {
+              "kind": "region-partition",
+              "region": "south-america"
+            },
+            {
+              "kind": "region-partition",
+              "region": "us-east"
+            },
+            {
+              "kind": "region-partition",
+              "region": "us-west"
+            },
+            {
+              "kind": "region-partition",
+              "region": "western-europe"
+            }
+          ]
+        },
+        {
+          "id": "T1-leader-owner-crash",
+          "topology": "T1",
+          "fault": {
+            "kind": "targeted"
+          }
+        }
+      ]
+    }
+  ]
+}

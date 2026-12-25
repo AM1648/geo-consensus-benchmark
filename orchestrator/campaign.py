@@ -1,5 +1,6 @@
 """Generate and execute independently selectable batches of paired experiments."""
-from collections import Counter
+from collections import Counter, defaultdict
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import json
 import math
 from pathlib import Path
@@ -35,6 +36,11 @@ def read_spec(path):
     for field in ("batchSize", "maxInfrastructureAttempts"):
         require(type(spec.get(field)) is int and spec[field] > 0, f"{field} must be a positive integer")
     unique_ids(spec["groups"], "Comparison groups")
+    suites = spec.get("suiteOrder", [])
+    require(isinstance(suites, list) and len(set(suites)) == len(suites)
+            and all(isinstance(suite, str) and suite for suite in suites)
+            and (not suites or set(suites) == {group.get("suite") for group in spec["groups"]}),
+            "suiteOrder must list every named suite once")
     for group in spec["groups"]:
         protocols = group.get("protocols", list(PROTOCOLS))
         require(isinstance(protocols, list) and protocols and set(protocols) <= set(PROTOCOLS)
@@ -45,6 +51,10 @@ def read_spec(path):
         seeds = [rep["seed"] for rep in repetitions]
         require(all(type(seed) is int and -(2**63) <= seed < 2**63 - 25 for seed in seeds)
                 and len(seeds) == len(set(seeds)), "Paired repetitions need distinct Java long seeds")
+        if group.get("capacityGrid"):
+            require(len(group["cells"]) == 1 and set(protocols) == set(PROTOCOLS)
+                    and "rateFraction" not in group and "globalRate" not in group["cells"][0],
+                    "A capacity grid needs one baseline cell for all five protocols")
         if "rateFraction" in group:
             fraction = group["rateFraction"]
             require(type(fraction) in (float, int) and 0 < fraction <= 1, "rateFraction must be in (0, 1]")
@@ -122,8 +132,7 @@ def calibrate_groups(path, names, policy, results, stop_file):
             print(calibrate(plan, policy, results, stop_file, environment), flush=True)
 
 
-def group_rate(path, spec, group, policy, results, environment):
-    require(policy is not None, "A rateFraction requires the calibration --policy")
+def capacity_records(path, spec, group, policy, results, environment):
     records = {}
     for plan in calibration_cells(path, spec, group):
         identity = calibration_identity(plan, policy, environment)
@@ -152,10 +161,68 @@ def group_rate(path, spec, group, policy, results, environment):
         require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0 and
                 rate == max((row["offeredRate"] for row in evidence if row.get("validation", {}).get("pass")),
                             default=None), f"Invalid sustainable rate: {artifact}")
-        records[key] = rate
-    rate = math.floor(group["rateFraction"] * min(records.values()))
-    require(rate > 0, "The listed capacities do not support a positive group rate")
-    return rate, {"fraction": group["rateFraction"], "offeredRate": rate, "capacities": records}
+        records[key] = {"protocol": plan.protocol, "passing": rate, "failedUpperBound": capacity.get("failedUpperBound")}
+    return records
+
+
+def shared_grid(records):
+    bounds = [(Decimal(str(row["passing"])),
+               None if row["failedUpperBound"] is None else Decimal(str(row["failedUpperBound"])))
+              for row in records.values()]
+    low, high = min(passing for passing, _ in bounds), max(passing for passing, _ in bounds)
+    items = []
+
+    def candidate(label, value, anchor=False, round_up=False):
+        rounded = max(1, int(value.to_integral_value(rounding=ROUND_CEILING if round_up else ROUND_FLOOR)))
+        items.append({"candidate": label, "unroundedRate": str(value), "roundedRate": rounded, "anchor": anchor})
+
+    candidate("minimum-quarter", low * Decimal(".25"))
+    candidate("minimum-half", low * Decimal(".50"))
+    for row in sorted(records.values(), key=lambda row: row["protocol"]):
+        candidate(row["protocol"], Decimal(str(row["passing"])), anchor=True)
+    candidate("maximum-half", high * Decimal(".50"))
+    candidate("maximum-125-percent", high * Decimal("1.25"), anchor=True, round_up=True)
+
+    def equivalent(a, b):
+        low, high = sorted((a, b))
+        return 10 * (high - low) <= low and not any(
+            low <= passing < high or failed is not None and low < failed <= high for passing, failed in bounds)
+
+    retained = set()
+    for item in sorted(items, key=lambda row: (not row["anchor"], row["roundedRate"])):
+        rate = item["roundedRate"]
+        nearby = [other for other in retained if equivalent(rate, other)] if not item["anchor"] else []
+        if rate in retained:
+            item.update(keptRate=rate, decision="exact")
+        elif nearby:
+            item.update(keptRate=min(nearby, key=lambda other: (abs(rate - other), other)), decision="nearby")
+        else:
+            retained.add(rate)
+            item.update(keptRate=rate, decision="retained")
+    return {"rates": sorted(retained), "candidates": items, "capacityBounds": records}
+
+
+def pack_batches(blocks, suites, order_seed, batch_size):
+    rng = random.Random(order_seed)
+    assigned = set()
+    batches = {}
+    batch_suites = {}
+    for suite in suites:
+        rng.shuffle(blocks[suite])
+        chunks = [[]]
+        for block in blocks[suite]:
+            rng.shuffle(block)
+            new = [run_id for run_id in block if run_id not in assigned]
+            if chunks[-1] and new and len(chunks[-1]) + len(new) > batch_size:
+                chunks.append([])
+            chunks[-1].extend(new)
+            assigned.update(new)
+        for chunk in filter(None, chunks):
+            batch = f"batch-{len(batches) + 1:03d}"
+            batches[batch] = chunk
+            if suite is not None:
+                batch_suites[batch] = suite
+    return batches, batch_suites
 
 
 def experiment(base, cell, group, protocol, rep, index, order_seed, primary):
@@ -186,28 +253,42 @@ def generate(path, results, policy=None, inspect=image_identity):
     images = {}
     unique = {}
     groups = []
-    blocks = []
+    blocks = defaultdict(list)
+    suites = spec.get("suiteOrder", [])
     environment = None
     for source in spec["groups"]:
         base = group_base(path, spec, source)
         group = {"id": source["id"], "cells": []}
         groups.append(group)
-        rate = None
-        if "rateFraction" in source:
-            require(policy is not None, "A rateFraction requires the calibration --policy")
+        cells = source["cells"]
+        suite = source.get("suite") if suites else None
+        if suite is not None:
+            group["suite"] = suite
+        if "rateFraction" in source or source.get("capacityGrid"):
+            require(policy is not None, "Capacity-based rates require the calibration --policy")
             if environment is None:
                 environment = calibration_host(next(calibration_cells(path, spec, source)), results)
-            rate, group["rateSelection"] = group_rate(path, spec, source, policy, results, environment)
+            records = capacity_records(path, spec, source, policy, results, environment)
+            if source.get("capacityGrid"):
+                grid = shared_grid(records)
+                group["rateSelection"] = grid
+                cells = [dict(cells[0], id=f"rate-{rate}", globalRate=rate) for rate in grid["rates"]]
+            else:
+                rates = {key: row["passing"] for key, row in records.items()}
+                fraction = source["rateFraction"]
+                rate = math.floor(Decimal(str(fraction)) * Decimal(str(min(rates.values()))))
+                require(rate > 0, "The listed capacities do not support a positive group rate")
+                group["rateSelection"] = {"fraction": fraction, "offeredRate": rate, "capacities": rates}
+                cells = [dict(cell, globalRate=rate) for cell in cells]
         protocols = source.get("protocols", PROTOCOLS)
-        for cell in source["cells"]:
+        for cell in cells:
             output = {"id": cell["id"], "repetitions": []}
             group["cells"].append(output)
-            chosen = dict(cell, globalRate=rate) if rate is not None else cell
             for index, rep in enumerate(source.get("repetitions", spec.get("repetitions"))):
                 pair = {"id": rep["id"], "seed": rep["seed"], "runs": {}}
                 output["repetitions"].append(pair)
                 for protocol in protocols:
-                    plan = experiment(base, chosen, source, protocol, rep, index, spec["orderSeed"],
+                    plan = experiment(base, cell, source, protocol, rep, index, spec["orderSeed"],
                                       spec["purpose"] == "primary")
                     if spec["purpose"] == "primary":
                         require(not plan.smoke and plan.config.get("checkHistory", True) is True,
@@ -220,25 +301,12 @@ def generate(path, results, policy=None, inspect=image_identity):
                             f"Run identity collision: {run_id}")
                     unique[run_id] = effective
                     pair["runs"][protocol] = run_id
-                blocks.append(sorted(pair["runs"].values()))
-    rng = random.Random(spec["orderSeed"])
-    rng.shuffle(blocks)
-    batches = []
-    assigned = set()
-    batch = []
-    for block in blocks:
-        rng.shuffle(block)
-        new = [run_id for run_id in block if run_id not in assigned]
-        if batch and new and len(batch) + len(new) > spec["batchSize"]:
-            batches.append(batch)
-            batch = []
-        batch.extend(new)
-        assigned.update(new)
-    if batch:
-        batches.append(batch)
+                blocks[suite].append(sorted(pair["runs"].values()))
+    batches, batch_suites = pack_batches(blocks, suites or [None], spec["orderSeed"], spec["batchSize"])
     plan = {"kind": KIND, "schemaVersion": 1, "purpose": spec["purpose"], "orderSeed": spec["orderSeed"],
             "maxInfrastructureAttempts": spec["maxInfrastructureAttempts"], "groups": groups,
-            "runs": unique, "batches": {f"batch-{i:03d}": runs for i, runs in enumerate(batches, 1)},
+            "runs": unique, "batches": batches,
+            **({"suiteOrder": suites, "batchSuites": batch_suites} if suites else {}),
             **({"calibrationNote": METHODOLOGY_NOTE} if environment else {})}
     if plan["purpose"] == "primary":
         # A matching pilot or a different approved campaign cannot supply primary observations.
@@ -319,19 +387,23 @@ def write_new(path, document):
             temporary.unlink(missing_ok=True)
 
 
-def batch_ids(plan, batch):
+def batch_ids(plan, batch, suite=None):
+    if suite is not None:
+        require(suite in plan.get("suiteOrder", []), f"Unknown suite: {suite}")
+    available = [name for name in plan["batches"]
+                 if suite is None or plan.get("batchSuites", {}).get(name) == suite]
     if batch is None:
-        return list(plan["batches"])
-    require(batch in plan["batches"], f"Unknown batch: {batch}")
+        return available
+    require(batch in available, f"Unknown batch in the selection: {batch}")
     return [batch]
 
 
-def status(plan, results, batch=None):
+def status(plan, results, batch=None, suite=None):
     rows = []
-    for batch_id in batch_ids(plan, batch):
+    for batch_id in batch_ids(plan, batch, suite):
         for run_id in plan["batches"][batch_id]:
             effective = plan["runs"][run_id]
-            run = {"id": run_id, "batch": batch_id, "protocol": effective.get("protocol", "raft"),
+            run = {"id": run_id, "batch": batch_id, "suite": plan.get("batchSuites", {}).get(batch_id), "protocol": effective.get("protocol", "raft"),
                    "topology": effective["config"]["topology"], "workload": effective["config"]["workload"],
                    "fault": effective["config"].get("fault")}
             rows.append(run | attempt_status(results, run_id, effective, plan["maxInfrastructureAttempts"],
@@ -339,20 +411,25 @@ def status(plan, results, batch=None):
     return rows
 
 
-def list_batches(plan, results):
-    rows = status(plan, results)
+def list_batches(plan, results, suite=None):
+    rows = status(plan, results, suite=suite)
     counters = {batch: Counter() for batch in plan["batches"]}
     for row in rows:
         counters[row["batch"]][row["state"]] += 1
-    return [{"id": batch, "runs": len(ids), "counts": dict(counters[batch])}
-            for batch, ids in plan["batches"].items()]
+    return [{"id": batch, "suite": plan.get("batchSuites", {}).get(batch),
+             "runs": len(plan["batches"][batch]), "counts": dict(counters[batch])}
+            for batch in batch_ids(plan, None, suite)]
 
 
-def execute(plan, results, batch, stop_file, skip_blocked=False):
+def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
     require(plan["purpose"] != "primary" or "sha256" in plan, "Freeze the approved primary plan before running")
-    names = batch_ids(plan, batch)
-    require(len(names) == 1, "Select a batch with --batch")
-    for run_id in plan["batches"][names[0]]:
+    names = batch_ids(plan, batch, suite)
+    require(suite is not None or len(names) == 1, "Select a suite or batch")
+    first = plan.get("suiteOrder", [None])[0]
+    if first is not None and any(plan["batchSuites"][name] != first for name in names):
+        pending = [row for row in status(plan, results, suite=first) if row["state"] != "COMPLETED"]
+        require(not pending, f"Complete {first} before running later suites ({len(pending)} outstanding)")
+    for run_id in (run_id for name in names for run_id in plan["batches"][name]):
         if stop_file is not None and stop_file.exists():
             print(f"Stopped between runs: {stop_file}", flush=True)
             return

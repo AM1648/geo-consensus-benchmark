@@ -1165,6 +1165,7 @@ def main():
             sub.add_argument("--stop-file", type=Path)
         if name in ("run-suite", "resume"):
             sub.add_argument("--batch")
+            sub.add_argument("--suite")
             sub.add_argument("--skip-blocked", action="store_true")
         if name == "calibrate":
             sub.add_argument("--policy", type=Path, required=True)
@@ -1178,6 +1179,8 @@ def main():
             sub.add_argument("--results", type=Path, default=ROOT / "results")
         if name == "generate-plan":
             sub.add_argument("--policy", type=Path)
+        if name in ("list-batches", "status"):
+            sub.add_argument("--suite")
         if name == "status":
             sub.add_argument("--batch")
     for name in ("check", "report"):
@@ -1230,10 +1233,10 @@ def main():
     elif args.action in ("run-suite", "resume"):
         from orchestrator.campaign import KIND, execute, read_plan
         if json.loads(args.config.read_text()).get("kind") == KIND:
-            execute(read_plan(args.config), args.results, args.batch, args.stop_file, args.skip_blocked)
+            execute(read_plan(args.config), args.results, args.batch, args.stop_file, args.skip_blocked, args.suite)
         else:
-            if args.batch or args.skip_blocked:
-                parser.error("--batch and --skip-blocked require a generated plan")
+            if args.batch or args.suite or args.skip_blocked:
+                parser.error("--batch, --suite and --skip-blocked require a generated plan")
             run_suite(args.config, args.results, args.action == "resume", args.stop_file)
     elif args.action == "calibrate":
         from orchestrator.calibration import METHODOLOGY_NOTE, calibrate, load_policy
@@ -1258,8 +1261,8 @@ def main():
     elif args.action in ("list-batches", "status"):
         from orchestrator.campaign import list_batches, read_plan, status
         plan = read_plan(args.config)
-        rows = (list_batches(plan, args.results) if args.action == "list-batches" else
-                status(plan, args.results, args.batch))
+        rows = (list_batches(plan, args.results, args.suite) if args.action == "list-batches" else
+                status(plan, args.results, args.batch, args.suite))
         print(json.dumps(rows, indent=2))
     elif args.action == "validate":
         plan = Plan(args.config)
