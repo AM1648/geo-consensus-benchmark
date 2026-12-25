@@ -109,8 +109,9 @@ class Plan:
         if (type(self.keys) is not int or not len(self.regions) <= self.keys <= 100_000
                 or self.wpaxos and self.keys < len(self.members)):
             raise ValueError("Keyspace must cover all workload regions and WPaxos owners")
-        if type(self.zipf_exponent) not in (int, float) or not 0 < self.zipf_exponent <= 1:
-            raise ValueError("zipfExponent must be in (0, 1]")
+        if (type(self.zipf_exponent) not in (int, float) or not math.isfinite(self.zipf_exponent)
+                or self.zipf_exponent <= 0):
+            raise ValueError("zipfExponent must be finite and positive")
         self.wpaxos_config = None
         if self.wpaxos:
             if any(count % 2 == 0 for count in shape.values()):

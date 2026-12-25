@@ -51,8 +51,8 @@ record ClientSettings(
     }
 
     Workload {
-      if (!Double.isFinite(zipfExponent) || zipfExponent <= 0 || zipfExponent > 1) {
-        throw new IllegalArgumentException("Zipf exponent must be in (0, 1]");
+      if (!Double.isFinite(zipfExponent) || zipfExponent <= 0) {
+        throw new IllegalArgumentException("Zipf exponent must be finite and positive");
       }
       if (keys < 1 || keys > BenchmarkData.KEY_COUNT) {
         throw new IllegalArgumentException("Invalid workload key count");

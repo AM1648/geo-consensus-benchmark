@@ -44,6 +44,14 @@ class NetworkTests(unittest.TestCase):
                 if protocol == "wpaxos":
                     self.assertEqual(node["wpaxos"]["keys"], node["keys"])
 
+    def test_zipf_exponent_validation_allows_positive_finite_values(self):
+        path = Path("configurations/experiments/readiness-t1.json")
+        workload = json.loads(path.read_text())["workload"]
+        self.assertEqual(Plan(path, {"workload": dict(workload, zipfExponent=1.2)}).zipf_exponent, 1.2)
+        for exponent in (0, -1, float("inf"), float("nan")):
+            with self.assertRaisesRegex(ValueError, "finite and positive"):
+                Plan(path, {"workload": dict(workload, zipfExponent=exponent)})
+
     def test_paxos_entries_render_distinct_quorum_policies(self):
         config = Path("configurations/experiments/raft-t1-pilot.json")
         for protocol, expected in (("multipaxos", {"phaseOne": 13, "phaseTwo": 13}),
