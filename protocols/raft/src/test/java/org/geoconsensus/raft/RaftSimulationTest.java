@@ -387,6 +387,36 @@ class RaftSimulationTest {
   }
 
   @Test
+  void exactRetriesShareOneDurableProposalWhileCallerCancellationRemainsLocal() {
+    var delayed = new AtomicBoolean();
+    var cluster =
+        new Cluster(
+            3,
+            0,
+            (source, destination, message) ->
+                delayed.get() && destination.equals(id(1)) && message instanceof Appended
+                    ? List.of(20L)
+                    : List.of(1L));
+    cluster.startAll();
+    cluster.runTo(170);
+    int before = cluster.node(1).progress().lastIndex();
+    delayed.set(true);
+
+    var original = cluster.propose(1, put(1));
+    cluster.until(() -> cluster.stored(1, put(1)), 190);
+    assertThat(original.cancel(false)).isTrue();
+    var retry = cluster.propose(1, put(1));
+    var duplicate = cluster.propose(1, put(1));
+    assertThat(retry).isNotDone();
+
+    cluster.until(retry::isDone, 250);
+    assertThat(retry).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(duplicate).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(cluster.node(1).progress().lastIndex()).isEqualTo(before + 1);
+    assertThat(cluster.machine(1).appliedRequestCount()).isOne();
+  }
+
+  @Test
   void pipelinesEntriesWithinTheWindowBeforeReceivingDurableReplies() {
     var delayReplies = new AtomicBoolean();
     var cluster =
@@ -572,11 +602,13 @@ class RaftSimulationTest {
     assertThat(first).isNotDone();
     assertThat(cluster.machine(1).appliedRequestCount()).isZero();
 
+    var retry = cluster.propose(1, put(1));
     cluster.nodes.get(1).disk.failNextSync();
     var second = cluster.propose(1, put(2));
     cluster.runTo(225);
     assertThat(cluster.node(1).status().state()).isEqualTo(ProtocolRuntime.State.FAILED);
     assertThat(first).isCompletedExceptionally();
+    assertThat(retry).isCompletedExceptionally();
     assertThat(second).isCompletedExceptionally();
     assertThat(cluster.machine(1).appliedRequestCount()).isZero();
   }

@@ -190,6 +190,8 @@ public final class RaftNode implements ConsensusReplica<RaftMessage> {
   private final Semaphore snapshotSlot = new Semaphore(1);
   private final RaftSnapshot.Frontier restored;
   private final Set<CompletableFuture<?>> waiters = ConcurrentHashMap.newKeySet();
+  private final Map<KvCommand, CompletableFuture<KvResult>> pendingCommands =
+      new ConcurrentHashMap<>();
 
   // The event loop publishes this routing hint to the RPC handlers.
   private volatile NodeId leaderHint;
@@ -482,12 +484,28 @@ public final class RaftNode implements ConsensusReplica<RaftMessage> {
    */
   public CompletionStage<KvResult> propose(KvCommand command) {
     Objects.requireNonNull(command);
+    // An RPC deadline can expire while the original command still awaits a durable quorum.
+    // Share that proposal only for an exact retry. Conflicting request IDs go through execution.
+    var pending = pendingCommands.get(command);
+    if (pending != null) {
+      return pending.minimalCompletionStage();
+    }
     if (!clientSlots.tryAcquire()) {
+      pending = pendingCommands.get(command);
+      if (pending != null) {
+        return pending.minimalCompletionStage();
+      }
       return CompletableFuture.failedStage(new RejectedExecutionException("Raft proposals full"));
     }
     var reply = new CompletableFuture<KvResult>();
+    pending = pendingCommands.putIfAbsent(command, reply);
+    if (pending != null) {
+      clientSlots.release();
+      return pending.minimalCompletionStage();
+    }
     waiters.add(reply);
     reply.whenComplete((result, failure) -> {
+      pendingCommands.remove(command, reply);
       waiters.remove(reply);
       clientSlots.release();
     });
