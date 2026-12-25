@@ -38,13 +38,26 @@ def backlog_growth(attempt, timeline):
 
 def criteria(summary, offered_rate, growth, growth_limit):
     population = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
-    details = {"successRate": population["successes"] / population["offered"] if population["offered"] else None,
+    scheduled = population.get("scheduledArrivals", population["offered"])
+    generator = summary.get("generator", {})
+    lag = generator.get("worstRegionalSchedulerP99LagNs", population["schedulerP99LagNs"])
+    details = {"nominalOfferedPerSecond": offered_rate, "scheduledArrivals": scheduled,
+               "scheduledPerSecond": population.get("scheduledPerSecond"),
+               "issuedRequests": population.get("issuedRequests"), "successes": population["successes"],
+               "successRate": population["successes"] / scheduled if scheduled else None,
                "arrivalGoodputPerSecond": population["arrivalGoodputPerSecond"],
+               "protocolTimeouts": population.get("protocolTimeouts"),
+               "protocolRejections": population.get("protocolRejections"),
+               "unresolved": population.get("unresolved"),
+               "pendingIssuedAtMeasurementEnd": population.get("pendingIssuedAtMeasurementEnd"),
                "clientCapacityRejects": population["outcomes"].get("CLIENT_CAPACITY", 0),
-               "schedulerP99LagNs": population["schedulerP99LagNs"], "outstandingSlopePerSecond": growth}
-    details["pass"] = (details["successRate"] is not None and details["successRate"] >= .99 and details["arrivalGoodputPerSecond"] >= .99 * offered_rate
-                       and details["clientCapacityRejects"] == 0 and details["schedulerP99LagNs"] <= 5_000_000
-                       and growth <= growth_limit)
+               "expiredBeforeSend": population["outcomes"].get("EXPIRED_BEFORE_SEND", 0),
+               "schedulerP99LagNs": lag, "missingRegions": generator.get("missingRegions", []),
+               "outstandingSlopePerSecond": growth}
+    details["generatorHealthy"] = (details["clientCapacityRejects"] == details["expiredBeforeSend"] == 0
+                                   and not details["missingRegions"] and lag is not None and lag <= 5_000_000)
+    details["pass"] = (details["generatorHealthy"] and scheduled > 0
+                       and details["successRate"] >= .99 and growth <= growth_limit)
     return details
 
 
@@ -115,9 +128,8 @@ def calibration_leadership(evidence, protocol, requested, members):
 
 
 METHODOLOGY_NOTE = (
-    "The pilot still compares realized arrival goodput against 99% of nominal offered rate. "
-    "Poisson arrivals can reject a healthy step. Resolve the criterion, repetitions, "
-    "rate increments and backlog threshold before primary calibration."
+    "Validation uses successes among actual scheduled arrivals and independent generator-health checks. "
+    "Review search increments, repetitions and backlog threshold after the diagnostic pilot."
 )
 
 
@@ -157,7 +169,7 @@ def calibration_host(base, results):
 
 def calibration_identity(base, policy, environment):
     _, effective = identify(base)
-    return {"schemaVersion": 1, "base": effective, "policy": policy, "environment": environment}
+    return {"schemaVersion": 2, "base": effective, "policy": policy, "environment": environment}
 
 
 def retained_trial(attempt, expected):
@@ -241,7 +253,10 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
                                               lambda rate: step("open-loop-validation", rate=rate)["validation"]["pass"])
         result.update(status="VALIDATED" if best is not None else "BLOCKED",
                       sustainableOfferedRate=best, failedUpperBound=upper, observedPlateau=plateau,
-                      closedLoopIsLowerBound=not plateau, sweep=sampled, openValidation=observed)
+                      closedLoopIsLowerBound=not plateau,
+                      capacityIsLowerBound=best is not None and upper is None,
+                      configuredRateCeiling=policy["maximumRate"],
+                      rateCeilingReached=best == policy["maximumRate"], sweep=sampled, openValidation=observed)
     except Stopped:
         result.update(status="PAUSED")
     except KeyboardInterrupt:

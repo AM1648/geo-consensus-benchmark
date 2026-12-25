@@ -51,6 +51,18 @@ class CalibrationTests(unittest.TestCase):
                                 "schedulerP99LagNs": 100}]}
         self.assertFalse(criteria(summary, 100, 0, 0)["pass"])
 
+    def test_poisson_sampling_shortfall_is_not_a_protocol_failure(self):
+        population = {"region": "all", "operation": "all", "offered": 47, "successes": 47,
+                      "scheduledPerSecond": 47 / 60, "arrivalGoodputPerSecond": 47 / 60,
+                      "outcomes": {}, "schedulerP99LagNs": 100}
+        summary = {"cohorts": [population]}
+        self.assertTrue(criteria(summary, 1, 0, 0)["pass"])
+        summary["generator"] = {"worstRegionalSchedulerP99LagNs": 6_000_000}
+        self.assertFalse(criteria(summary, 1, 0, 0)["generatorHealthy"])
+        summary.pop("generator")
+        population["successes"] -= 1
+        self.assertFalse(criteria(summary, 1, 0, 0)["pass"])
+
     def test_controlled_trials_require_the_verified_leader_in_both_windows(self):
         from orchestrator.calibration import comparable_leadership
 

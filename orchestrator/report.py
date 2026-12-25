@@ -24,13 +24,18 @@ def summarize(directory):
     timeline = effective["timelineSeconds"]
     start, stop = (round(timeline[key] * SECOND) for key in ("warmup", "measureEnd"))
     window = (stop - start) / SECOND
+    configured = effective.get("config", {}).get("workload", {})
+    nominal = configured.get("globalRate")
+    regions = {member["region"] for member in effective.get("members", [])}
     cohorts = defaultdict(list)
     seconds = defaultdict(lambda: {"offered": 0, "successesFromCohort": 0,
                                   "completions": 0, "retries": 0, "failures": Counter(),
                                   "latencyHistogramUs": Counter()})
     completions = defaultdict(list)
+    client_regions = set()
     for client in sorted(directory.glob("client-*/results/region-*-client-*")):
         region = json.loads((client / "config.yaml").read_text())["region"]
+        client_regions.add(region)
         with (client / "operations.csv").open(newline="") as stream:
             for row in csv.DictReader(stream):
                 scheduled = int(row["scheduled_ns"])
@@ -61,20 +66,46 @@ def summarize(directory):
         attempts = [int(row["attempts"]) for row, _ in rows]
         completed = sum(start <= t < stop for t, _ in completions[(region, op)])
         outcomes = Counter(row["outcome"] for row, _ in rows)
+        terminal_statuses = Counter(row.get("status", "UNKNOWN") for row, _ in rows)
+        issued = sum(bool(row.get("first_send_ns", row["attempts"] != "0")) for row, _ in rows)
+        pending = sum(bool(row.get("first_send_ns")) and int(row["first_send_ns"]) < stop
+                      <= int(row["terminal_ns"]) for row, _ in rows)
+        timeouts = sum(row["outcome"] != "EXPIRED_BEFORE_SEND" and row.get("status") == "DEADLINE_EXCEEDED"
+                       for row, _ in rows)
+        rejections = sum(terminal_statuses[code] for code in ("ABORTED", "RESOURCE_EXHAUSTED", "INVALID_ARGUMENT"))
+        regional_nominal = (nominal if region == "all" else nominal / len(regions or client_regions)
+                            if nominal is not None and (regions or client_regions) else None)
         measurement.append({"region": region, "operation": op, "offered": len(rows),
                             "offeredPerSecond": len(rows) / window, "successes": len(successful),
+                            "nominalOfferedPerSecond": regional_nominal if op == "all" else None,
+                            "scheduledArrivals": len(rows), "scheduledPerSecond": len(rows) / window,
+                            "issuedRequests": issued, "issuedPerSecond": issued / window,
+                            "successRate": len(successful) / len(rows) if rows else None,
+                            "protocolTimeouts": timeouts, "protocolRejections": rejections,
+                            "timeoutRate": timeouts / len(rows) if rows else None,
+                            "rejectionRate": rejections / len(rows) if rows else None,
+                            "pendingIssuedAtMeasurementEnd": pending,
+                            "unresolved": outcomes["INDETERMINATE"],
+                            "terminalStatuses": terminal_statuses,
                             "arrivalGoodputPerSecond": len(successful) / window,
                             "completionThroughputPerSecond": completed / window,
                             "outcomes": outcomes, "retryAttempts": sum(max(0, n-1) for n in attempts),
                             "schedulerP99LagNs": percentile([int(row["scheduler_lag_ns"]) for row, _ in rows], .99),
                             "latency": latency(successful)})
-    result = {"schemaVersion": 2, "protocol": effective.get("protocol", "raft"),
+    regional = [row for row in measurement if row["operation"] == "all" and row["region"] != "all"]
+    worst_lag = max((row["schedulerP99LagNs"] for row in regional
+                     if row["schedulerP99LagNs"] is not None), default=None)
+    totals = next(row for row in measurement if row["operation"] == row["region"] == "all")
+    generator = {"worstRegionalSchedulerP99LagNs": worst_lag,
+                 "capacityRejections": totals["outcomes"]["CLIENT_CAPACITY"],
+                 "expiredBeforeSend": totals["outcomes"]["EXPIRED_BEFORE_SEND"],
+                 "missingRegions": sorted(regions - client_regions)}
+    result = {"schemaVersion": 3, "generator": generator, "protocol": effective.get("protocol", "raft"),
               "measurementSeconds": window, "cohorts": measurement,
               "leadership": leadership(directory, effective, start, stop),
               "recovery": recovery(timeline, completions, directory),
               "traffic": traffic(directory, start, stop, next(row["successes"] for row in measurement
                                                                if row["region"] == row["operation"] == "all"))}
-    configured = effective.get("config", {}).get("workload", {})
     result["workload"] = {"keys": (effective.get("wpaxos") or {}).get("keys", 100_000),
                           "zipfExponent": .99, **configured}
     if result["protocol"] == "wpaxos":

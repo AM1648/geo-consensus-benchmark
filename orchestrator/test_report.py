@@ -73,8 +73,8 @@ class WorkloadReportTests(unittest.TestCase):
             (client / "config.yaml").write_text('{"region": "east"}')
             (client / "traffic.csv").write_text("observed_ns,kind,framed_bytes\n")
             (client / "operations.csv").write_text(
-                "scheduled_ns,terminal_ns,outcome,attempts,operation,scheduler_lag_ns\n"
-                "1000000000,1500000000,TIMEOUT,2,GET,0\n")
+                "scheduled_ns,terminal_ns,outcome,attempts,operation,scheduler_lag_ns,first_send_ns,status\n"
+                "1000000000,2500000000,INDETERMINATE,2,GET,0,1100000000,DEADLINE_EXCEEDED\n")
             artifacts = {
                 "config": {"timelineSeconds": {"warmup": 1, "measureEnd": 2}, "requestedInitialLeader": 0},
                 "env": {"startMonoNs": 0, "leaderBeforeWorkload": {"node": 0}},
@@ -86,7 +86,10 @@ class WorkloadReportTests(unittest.TestCase):
             summary, _ = summarize(directory)
             cohort = next(row for row in summary["cohorts"] if row["region"] == row["operation"] == "all")
             self.assertEqual((cohort["offered"], cohort["successes"], cohort["retryAttempts"]), (1, 0, 1))
-            self.assertEqual(cohort["outcomes"], {"TIMEOUT": 1})
+            self.assertEqual(cohort["outcomes"], {"INDETERMINATE": 1})
+            self.assertEqual((cohort["scheduledArrivals"], cohort["issuedRequests"],
+                              cohort["pendingIssuedAtMeasurementEnd"], cohort["protocolTimeouts"],
+                              cohort["unresolved"]), (1, 1, 1, 1, 1))
             self.assertIsNone(cohort["latency"]["p95Ns"])
             self.assertEqual(summary["leadership"]["warmup"]["selfReportedLeaders"], [0])
             self.assertEqual(summary["leadership"]["measurement"]["observations"][0]["leader"], -1)

@@ -203,8 +203,8 @@ python3 -m orchestrator.bench calibrate campaign.json --group approved-group \
 Instead of explicit cell rates, set a group `rateFraction` and pass the same
 `--policy` to `generate-plan`. The generator takes the floor of that fraction
 times the minimum matching validated capacity across the group. It records
-the rate and contributing calibration identities. The Poisson-arrival acceptance
-criterion and other calibration freeze decisions remain open in
+the rate and contributing calibration identities. Calibration evaluates successes against actual scheduled arrivals and retains
+independent generator-health checks. The remaining calibration freeze decisions are in
 [DECISIONS.md](docs/spec/DECISIONS.md). The example policy is for pilot use.
 
 Once the owner approves the primary matrix and methodology and the mandatory
