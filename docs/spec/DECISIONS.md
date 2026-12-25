@@ -41,7 +41,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Retry/dedup | Same-ID conflict handling is conservative safety refinement; test interaction with generalized consensus and replay. |
 | Checker | Finalize checker bounds and validate evidence and clock mapping at production scale. Benchmark checks remain configurable. |
 | Timers / queue limits | Exact deterministic formulas, maximum outstanding and queue capacities pilot-determined. |
-| Calibration | Freeze the backlog, rate increments, repetitions and treatment of Poisson arrival variation before primary calibration. A healthy pilot run can miss a nominal-rate threshold when the realized number of arrivals is low. |
+| Calibration | Use actual scheduled arrivals for the success denominator, with separate generator-health checks. Review the backlog, rate search and repetitions after the revised diagnostic pilot. |
 | Fault/recovery | Freeze target observation windows, exact recovery timing/censor conventions and protocol-native frontier capture. |
 | Experiment counts | Pre-dedup counts verified arithmetically; exact dedup only after rates and effective configs freeze. |
 | Network verification | Validate NetEm RTT, jitter and loss with statistically sufficient samples and confirm HTB ceilings are nonbinding. Record reordering as an observation; per-run short probe not loss certification. |

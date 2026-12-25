@@ -4,15 +4,27 @@
 
 EXP-001 [F] Five protocol entries, five independent paired repetitions, fresh state, matched seeds and common fault targets; randomized protocol order within block, preserved execution plan. Use frozen real-world network profile. No full factorial sweep. Let S(p,t,m,d,l) be validated sustainable offered rate. For a comparison group use floor(fraction * min S over every protocol and all values of the studied parameter). Record exact rate and grouping. Capacity reported separately. Never silently recalculate a rate after primary runs begin.
 
-| Suite | Topologies | Mix | Popularity | Locality | Rate fractions | Fault | Runs pre-dedup |
-|---|---|---|---|---|---|---|---:|
-| S1 core | T1 | all 3 | both | global | .25,.50,.75 per workload cell across protocols | none | 450 |
-| S2 topology | all 4 | 50/50 | both | global | .50 across protocols and all topologies per popularity | none | 200 |
-| S3 locality | all 4 | 50/50,10/90 | both | all 3 | .50 across protocols and locality per topology/mix/popularity | none | 1,200 |
-| S4 common faults | all 4 | 50/50 | Zipf | global,80% | .50 across protocols, topologies and both locality levels | 3 common | 600 |
-| S5 targeted faults | T1 | 50/50 | Zipf | 80% | .50 across protocols at selected cell | targeted | 25 |
+The baseline uses T1, 10,000 keys, 1,024-byte values, 50/50 GET/PUT, Zipf 0.70 and
+80% geographic locality with equal regional Poisson load.
 
-EXP-002 [F] The suites schedule 2,475 runs before deduplication (1,850 baseline and 625 fault). At 80 seconds per baseline and 130 seconds per fault run, scheduled time totals 229,250 seconds (63 h 40 min 50 s) excluding setup, calibration and correctness checking. S3 has 48 workload/topology cells and S1 adds two beyond the four it shares with S3. The 50 distinct workload/topology cells across five entries give 250 calibration cells, with multiple steps per cell. S2/S4/S5 are subsets of these cells. Rates differ by suite; deduplicate only exact frozen effective run configurations including rate, seed, leader/fault schedule and resource/profile hashes. Generate final counts programmatically after calibration. The full factorial of 12,600 measurement runs remains excluded. Do not promise runtime based on these totals alone.
+| Suite | Single varied dimension | Ceiling before deduplication |
+|---|---|---:|
+| S1 Performance | Shared T1 baseline load grid | 225 |
+| S2 Topology | T1, T2, T3, T4 | 100 |
+| S3 Locality | Global, 80%, 95% | 75 |
+| S4 Read/write | 90/10, 50/50, 10/90 | 75 |
+| S5 Popularity | Uniform, Zipf 0.70, Zipf 0.99 | 75 |
+| S6 Failures | T1/T4 replica crash, region crash, region partition, leader/owner crash | Pending scope reconciliation |
+
+EXP-002 [F/P] These slices require 50 distinct protocol/workload/topology calibration cells.
+S2 compares complete deployments. S2–S6 use a shared 50% of the minimum sustainable
+rate in the relevant comparison group. S1 runs every protocol at the same retained grid
+built from 25% and 50% of the minimum, the five capacity estimates, 50% and 125%
+of the maximum. Record rounding, nearby-rate decisions, and observed passing/failing
+boundaries. Retain valid overload results. Execute S1 before the other primary suites.
+The requested 725-run ceiling allows seven S6 cells (175 runs). Listing all four
+faults on both topologies gives eight cells and 750 runs overall. Freeze S6 only
+after the owner resolves that discrepancy. Deduplicate only exact effective runs.
 
 EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared deterministic seeded schedule varying regions across reps (no deliberately bad or optimal baseline). Establish via valid election/adoption, not bypassing safety. Record requested and actual leader before workload, then retain sampled leader and term observations separately for warmup and measurement. Controlled baseline Raft calibration uses one requested leader throughout its rate search and stops comparison if sampled leaders or replica coverage differ from the requested conditions. Raft+GeoLM calibration verifies the same initial placement and allows native optimization once the workload start barrier is released. Retain the per-node geographic scores and transfer events with each run. Precompute common fault target schedules covering central/peripheral and small/large regions; five reps cannot cover all seven regions, disclose coverage. Exact region assignments and seeds frozen with manifest. WPaxos initial ownership independent of locality.
 
@@ -25,9 +37,9 @@ FAULT-001 [F] Baseline: warmup [0,10), measurement [10,70), cooldown [70,80) sec
 | single-node crash | Predetermined replica SIGKILL, preserved storage, restart same ID at heal |
 | regional crash | SIGKILL all replicas in predetermined region, clients stay running; restart at heal |
 | regional partition | Block all bidirectional peer communication between selected region and others, preserve local service paths; remove block at heal |
-| targeted failure (separate S5) | Kill and restart the current leader for Raft and Multi-Paxos variants or the replica owning the most recently accessed keys for WPaxos |
+| leader/owner crash | Kill and restart the current leader for Raft and Multi-Paxos variants. For WPaxos select the active owner with the most distinct logical requests handled in the preceding 15 seconds, restricted to still-owned keys, with lowest node ID breaking ties |
 
-FAULT-002 [F/G] Common targets identical across protocols for corresponding repetition. Record role at injection and actual blast radius. Targeted failures are not equivalent, report separately. Freeze the WPaxos recent-access window and deterministic tie-break before runs; use lightweight observations, not protocol-aware client routing. If no valid leader at scheduled injection, record as non-executable targeted attempt, not a normal successful test. No remote client failover. If surviving quorums cannot form, loss of progress is a result, not infrastructure failure.
+FAULT-002 [F/G] Common targets identical across protocols for corresponding repetition. Record role at injection and actual blast radius. Targeted failures are not equivalent, report separately. Exclude retry duplicates and proxy-only forwarding. Record the selected owner’s share and service recovery for traffic accessing its affected keys. If no valid target at scheduled injection, record as non-executable targeted attempt, not a normal successful test. No remote client failover. If surviving quorums cannot form, loss of progress is a result, not infrastructure failure.
 
 ## Metrics and measurement conventions
 
@@ -61,7 +73,6 @@ proposal admissions and can include retries. The sampled Phase 1 counters distin
 from completed acquisitions and record elapsed time for completions. Preserve per-replica
 initialization timestamps and startup counters. The runner captures surviving decided slots
 before healing and records when returning replicas have executed every referenced slot.
-Inventory responses and missing-slot fetches have separate counters. Reduced key counts are
-specific to smoke runs. Production keeps the common 100,000-key workload.
+Inventory responses and missing-slot fetches have separate counters. All entries use the same configured keyspace for comparable runs.
 
 STAT-001 [F] Per-run percentiles first, median and IQR across five reps; show every rep point. Paired differences/ratios with paired bootstrap 95% intervals (exploratory with n=5), effect sizes prioritized; no default multiple-comparison correction, no confirmatory significance claims. Recovery/catch-up right-censored, report censor counts and use survival-aware summaries (median only if estimable); never replace censored time with timeout. No comparison of targeted failures as equivalent roles. Required regenerable figures: capacity, throughput-latency, locality and topology sensitivity, per-region latency, WAN amplification, failures, recovery series/distributions, protocol path/ownership metrics. Include load/rate and quorum availability trade-offs. Analyze controlled-rate results and capacity separately; not all interactions covered. Follow-up repetitions separately identified, not cherry-picked.

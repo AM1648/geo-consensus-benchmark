@@ -226,4 +226,14 @@ resource samples and phase timings under the ignored `results/m7` directory.
 
 The full admission suite, final experimental plan and calibration-methodology freeze remain open.
 
+### Benchmark Readiness and Experiment Plan Finalization
+
+- [x] Review existing workload, calibration, reporting and campaign tooling and record the revised methodology.
+- [ ] Use a common configurable keyspace and independent Zipf exponent.
+- [ ] Evaluate calibration against the realized arrival cohort and retain generator-health evidence.
+- [ ] Generate the approved suite slices and capacity-driven shared load grid.
+- [ ] Unify leader/owner selection and separate affected-key recovery from learner catch-up.
+- [ ] Verify manual execution, immutable evidence and cumulative reporting.
+- [ ] Run the diagnostic pilot, review parameters, then complete outstanding admission gates.
+
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
