@@ -190,19 +190,24 @@ class CampaignTests(unittest.TestCase):
                 json_write(artifact / "identity.json", identity)
                 json_write(artifact / "capacity.json", {"status": "VALIDATED", "sustainableOfferedRate": rate,
                                                          "calibrationIdentity": key})
-                from orchestrator.bench import Plan
-                config = dict(base.config, calibration={"phase": "open-loop-validation", "identity": key})
-                effective = Plan.from_config(config).effective(IMAGE)
-                attempt = self.root / "runs" / config_digest(effective)[:20] / "attempt-001"
-                for index in range(len(base.regions)):
-                    raw = attempt / f"client-{index}/results/test/operations.csv"
-                    raw.parent.mkdir(parents=True)
-                    raw.touch()
-                json_write(attempt / "config.json", effective)
-                json_write(attempt / "status.json", {"status": "COMPLETED"})
-                json_write(attempt / "summary.json", {})
-                json_write(artifact / "measurements.json", [{"attempt": str(attempt), "offeredRate": rate,
-                                                              "validation": {"classification": "SUSTAINABLE"}}])
+                rows = []
+                for stage in ("open-loop-validation", "open-loop-confirmation"):
+                    config = dict(base.config, calibration={"phase": stage, "identity": key},
+                                  initialLeader=base.preferred, environmentSeed=base.seed)
+                    seed = base.seed if stage == "open-loop-validation" else identity["confirmationWorkloadSeed"]
+                    config["workload"] = dict(config["workload"], globalRate=rate, seed=seed)
+                    effective = Plan.from_config(config).effective(IMAGE)
+                    attempt = self.root / "runs" / config_digest(effective)[:20] / "attempt-001"
+                    for index in range(len(base.regions)):
+                        raw = attempt / f"client-{index}/results/test/operations.csv"
+                        raw.parent.mkdir(parents=True)
+                        raw.touch()
+                    json_write(attempt / "config.json", effective)
+                    json_write(attempt / "status.json", {"status": "COMPLETED"})
+                    json_write(attempt / "summary.json", {})
+                    rows.append({"stage": stage, "attempt": str(attempt), "offeredRate": rate,
+                                 "validation": {"classification": "SUSTAINABLE"}})
+                json_write(artifact / "measurements.json", rows)
             plan = generate(self.spec_path, self.root, policy, inspect=lambda image: IMAGE)
             self.assertEqual({e["config"]["workload"]["globalRate"] for e in plan["runs"].values()}, {15})
             self.assertEqual(len(plan["groups"][0]["rateSelection"]["capacities"]), 2)

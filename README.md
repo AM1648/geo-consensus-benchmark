@@ -101,7 +101,7 @@ Paxos entry. The [Paxos smoke suite](configurations/experiments/paxos-smoke-suit
 uses small clusters on the lossless debug network to exercise leader crash and restart.
 Set `"protocol": "wpaxos"` to use per-key ownership and geographic quorums.
 The [WPaxos smoke suite](configurations/experiments/wpaxos-smoke-suite.json) establishes
-balanced ownership for 24 keys and exercises an owner crash, restart, and learner catch-up.
+acquisition on first access across 24 keys and exercises an owner crash, restart, and learner catch-up.
 
 The T1 pilot configuration illustrates the production resource settings. Inspect
 the host before launching it.
@@ -231,7 +231,7 @@ The original per-attempt `check` and `report` commands also work independently.
 ### Revised readiness campaign
 
 `configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared
-10,000-key baseline. Its `performanceWarmupSeconds` sets the 35-second no-fault
+1,000-key baseline. Its `performanceWarmupSeconds` sets the 35-second no-fault
 primary warm-up before the 60-second measurement. Use `readiness-t1.json` as the base
 for a diagnostic configuration in a separate results directory. Set an explicitly
 chosen pilot rate and protocol. A longer diagnostic can set `diagnosticMeasureEnd`
@@ -242,7 +242,7 @@ chosen results root.
 After the pilot review and admission gates, supply the approved calibration policy
 and use the same persistent results directory for calibration, plan generation and
 execution. Calibrate selected groups incrementally. Capacity-based plan generation
-requires matching retained capacities for the requested descriptor.
+requires matching retained capacities with a passing independent-seed confirmation.
 
 ```sh
 bench() { python3 -m orchestrator.bench "$@"; }

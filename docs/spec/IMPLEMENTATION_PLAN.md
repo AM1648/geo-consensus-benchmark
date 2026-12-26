@@ -240,7 +240,8 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Compare 2,000 and 10,000 WPaxos keys in matched 180-second T1 diagnostics.
 - [x] Apply the approved 35-second warm-up to new no-fault primary runs.
 - [x] Acquire WPaxos ownership on first access through durable Phase 1.
-- [ ] Approve the keyspace, freeze calibration policy, and complete admission gates.
+- [x] Apply the 1,000-key primary workload and independent-seed calibration policy.
+- [ ] Complete remaining production and simulator admission gates.
 
 The 10,000-key measured-WAN pilot retained 15 runs under
 `results/readiness-pilot-20261225`. All passed Porcupine and reused the matching T1
@@ -269,8 +270,8 @@ Porcupine. With 2,000 keys, initial Phase 1 took 26.3 seconds versus 59.1 second
 keyspace produced five adaptive acquisitions and a 23.5% sampled local-owner share
 versus zero acquisitions and 19.2% with 10,000. Two acquisitions came after the first
 minute. Aggregate performance was stable across the three one-minute windows.
-Recommend reviewing 2,000 keys for all entries while retaining the provisional
-60-second primary measurement.
+These were the comparison candidates before the owner selected 1,000 keys and
+lazy ownership.
 
 The corrected Raft run still had 141 pending requests at second 20 and a 6.8 s p95
 in seconds 20–25. Seconds 35–70 had no retries and a 498 ms p95. GeoLM's follow-up

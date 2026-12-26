@@ -5,9 +5,11 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import statistics
 
-from orchestrator.bench import (InfrastructureFailure, Plan, attempt_status, config_digest,
+from orchestrator.bench import (CALIBRATION_MEASUREMENT_SECONDS, CALIBRATION_SWEEP_SECONDS, CALIBRATION_WARMUP,
+                               InfrastructureFailure, Plan, attempt_status, config_digest,
                                host_evidence, identify, json_write, run_saved, sha)
 
 
@@ -81,15 +83,29 @@ def sweep(measure):
     below = 0
     last = None
     samples = []
-    for concurrency in CONCURRENCY:
-        rate = measure(concurrency)
+    lower = False
+
+    def sample(concurrency):
+        measurement = measure(concurrency)
+        rate = measurement["completionThroughputPerSecond"]
         samples.append({"concurrencyPerRegion": concurrency, "completionThroughputPerSecond": rate})
+        return rate, measurement.get("classification") == UNSUSTAINABLE
+
+    for concurrency in CONCURRENCY:
+        rate, unsustainable = sample(concurrency)
+        if concurrency == CONCURRENCY[0] and unsustainable:
+            lower = True
+            break
         small_gain = last is not None and (rate < last * 1.05 or rate == last == 0)
         below = below + 1 if small_gain else 0
         if below == 2:
+            lower = len(samples) == 3
             break
         last = rate
-    best = max(samples, key=lambda row: row["completionThroughputPerSecond"])
+    if lower:
+        for concurrency in (1, 2, 4):
+            sample(concurrency)
+    best = max(samples, key=lambda row: (row["completionThroughputPerSecond"], -row["concurrencyPerRegion"]))
     return best["concurrencyPerRegion"], below == 2, samples
 
 
@@ -152,7 +168,7 @@ def calibration_leadership(evidence, protocol, requested, members):
 
 METHODOLOGY_NOTE = (
     "Validation uses successes among actual scheduled arrivals and independent generator-health checks. "
-    "Review search increments, repetitions and backlog threshold after the diagnostic pilot."
+    "The highest passing open-loop rate requires confirmation with a separate workload seed."
 )
 
 
@@ -190,9 +206,20 @@ def calibration_host(base, results):
                         ("calibration.py", "bench.py", "network.py", "report.py")}}
 
 
+def confirmation_seed(base):
+    proposed = random.Random(base.seed).randrange(2**62)
+    seed = base.config.get("calibrationConfirmationSeed", proposed + (proposed == base.seed))
+    if type(seed) is not int or not -(2**63) <= seed < 2**63 or seed == base.seed:
+        raise ValueError("Calibration confirmation requires an independent Java long workload seed")
+    return seed
+
+
 def calibration_identity(base, policy, environment):
     _, effective = identify(base)
-    return {"schemaVersion": 3, "base": effective, "policy": policy, "environment": environment}
+    return {"schemaVersion": 4, "base": effective, "policy": policy, "environment": environment,
+            "confirmationWorkloadSeed": confirmation_seed(base),
+            "timing": {"warmup": CALIBRATION_WARMUP, "sweep": CALIBRATION_SWEEP_SECONDS,
+                       "confirmation": CALIBRATION_MEASUREMENT_SECONDS}}
 
 
 def retained_trial(attempt, expected):
@@ -241,12 +268,16 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
             config["calibration"]["concurrency"] = concurrency
         if rate:
             config["workload"] = dict(config["workload"], globalRate=rate)
+        if stage == "open-loop-confirmation":
+            config["workload"]["seed"] = identity["confirmationWorkloadSeed"]
+            config["environmentSeed"] = base.environment_seed
         path = artifact / f"step-{len(rows):02d}.json"
         json_write(path, config)
         plan = Plan(path)
         # Bind every trial to the image inspected for the calibration identity.
         expected = plan.effective(identity["base"]["image"])
-        entry = {"stage": stage, "concurrencyPerRegion": concurrency, "offeredRate": rate}
+        entry = {"stage": stage, "concurrencyPerRegion": concurrency, "offeredRate": rate,
+                 "workloadSeed": plan.seed, "environmentSeed": plan.environment_seed}
         try:
             attempt = run_saved(plan, results, policy["maxInfrastructureAttempts"], expected, stop_file=stop_file)
         except InfrastructureFailure as failure:
@@ -268,28 +299,32 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
         entry["comparable"] = calibration_leadership(entry["leadership"], base.protocol, base.preferred,
                                                      {m["id"] for m in base.members})
         rows.append(entry)
-        if rate and entry["comparable"]:
-            entry["validation"] = criteria(summary, rate, backlog_growth(attempt, plan.timeline),
-                                           policy["maxBacklogGrowthPerSecond"])
+        entry["validation"] = criteria(summary, rate, backlog_growth(attempt, plan.timeline) if rate else 0,
+                                       policy["maxBacklogGrowthPerSecond"])
         json_write(artifact / "measurements.json", rows)
         if not entry["comparable"]:
             raise RuntimeError(f"Leadership observations prevent controlled comparison: {attempt}")
         return entry
 
+    def closed(stage, concurrency):
+        row = step(stage, concurrency)
+        classification = row["validation"]["classification"]
+        if classification in (INCONCLUSIVE_GENERATOR, INCONCLUSIVE_EVIDENCE):
+            raise RuntimeError(f"Closed-loop evidence is {classification}: {row['attempt']}")
+        return dict(row["measurement"], classification=classification)
+
     result = {"calibrationIdentity": key, "methodologyNote": METHODOLOGY_NOTE,
               "sustainableOfferedRate": None}
     try:
-        concurrency, plateau, sampled = sweep(
-            lambda c: step("closed-loop-sweep", c)["measurement"]["completionThroughputPerSecond"])
-        confirmation = step("closed-loop-confirmation", concurrency)
-        initial = confirmation["measurement"]["completionThroughputPerSecond"]
+        concurrency, plateau, sampled = sweep(lambda c: closed("closed-loop-sweep", c))
+        initial = closed("closed-loop-confirmation", concurrency)["completionThroughputPerSecond"]
         best, upper, observed = validate_rates(
             initial, policy, lambda rate: step("open-loop-validation", rate=rate)["validation"])
         invalid = any(row["classification"] == INVALID_INFRASTRUCTURE for row in observed)
-        result.update(status="VALIDATED" if best is not None and not invalid else "BLOCKED",
-                      sustainableOfferedRate=best, failedUpperBound=upper, observedPlateau=plateau,
+        result.update(status="BLOCKED", highestPassingSearchRate=best,
+                      failedUpperBound=upper, observedPlateau=plateau,
                       closedLoopIsLowerBound=not plateau,
-                      capacityIsLowerBound=best is not None and upper is None,
+                      capacityIsLowerBound=False,
                       configuredRateCeiling=policy["maximumRate"],
                       rateCeilingReached=best == policy["maximumRate"],
                       failedUpperBoundReason=next((row["validation"].get("failureMode") for row in rows
@@ -297,6 +332,14 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
                                                    and row.get("validation", {}).get("classification")
                                                    == UNSUSTAINABLE), None),
                       sweep=sampled, openValidation=observed)
+        if best is not None and not invalid:
+            confirmation = step("open-loop-confirmation", rate=best)["validation"]
+            result["openConfirmation"] = dict(confirmation, offeredRate=best,
+                                               workloadSeed=identity["confirmationWorkloadSeed"])
+            if confirmation["classification"] == SUSTAINABLE:
+                result.update(status="VALIDATED", sustainableOfferedRate=best, capacityIsLowerBound=upper is None)
+            else:
+                result["reason"] = f"Independent confirmation: {confirmation['classification']}"
     except Stopped:
         result.update(status="PAUSED")
     except InfrastructureFailure as failure:

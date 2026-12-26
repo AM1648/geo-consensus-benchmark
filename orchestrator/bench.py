@@ -42,6 +42,11 @@ def json_write(path, data):
     temporary.replace(path)
 
 
+CALIBRATION_WARMUP = 35
+CALIBRATION_SWEEP_SECONDS = 30
+CALIBRATION_MEASUREMENT_SECONDS = 60
+
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -114,11 +119,16 @@ class Plan:
                 or self.zipf_exponent <= 0):
             raise ValueError("zipfExponent must be finite and positive")
         self.wpaxos_config = None
+        self.seed = workload["seed"]
+        self.environment_seed = self.config.get("environmentSeed", self.seed)
+        if ("environmentSeed" in self.config and
+                (type(self.environment_seed) is not int or not -(2**63) <= self.environment_seed < 2**63 - 25)):
+            raise ValueError("environmentSeed must fit the Java long range after adding replica IDs")
         if self.wpaxos:
             if any(count % 2 == 0 for count in shape.values()):
                 raise ValueError("WPaxos requires odd-sized zones")
             self.wpaxos_config = {
-                "seed": workload["seed"], "keys": self.keys,
+                "seed": self.environment_seed, "keys": self.keys,
                 "nearby": {source: sorted((target for target in self.regions if target != source),
                                           key=lambda target: (self.matrix.link(source, target).rtt, target))
                            for source in self.regions},
@@ -138,7 +148,6 @@ class Plan:
                 self.quorums = {"phaseOne": size - phase_two + 1, "phaseTwo": phase_two}
         self.node_resources = profile(self.config["nodeResources"])
         self.client_resources = profile(self.config["clientResources"])
-        self.seed = self.config["workload"]["seed"]
         self.fault = self.config.get("fault", {"kind": "none"})
         self.kind = self.fault["kind"]
         if self.kind not in FAULTS:
@@ -196,11 +205,13 @@ class Plan:
                 raise ValueError("Use a production topology without an injected fault for calibration")
             if phase in ("closed-loop-sweep", "closed-loop-confirmation"):
                 self.closed_loop = calibration["concurrency"]
-                if self.closed_loop not in (8, 16, 32, 64, 128, 256, 512, 1024):
+                if self.closed_loop not in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024):
                     raise ValueError("Invalid closed-loop calibration concurrency")
-            elif phase != "open-loop-validation":
+            elif phase not in ("open-loop-validation", "open-loop-confirmation"):
                 raise ValueError(f"Invalid calibration stage: {phase}")
-            self.timeline = {"warmup": 10, "measureEnd": 40 if phase == "closed-loop-sweep" else 70}
+            duration = (CALIBRATION_SWEEP_SECONDS if phase == "closed-loop-sweep"
+                        else CALIBRATION_MEASUREMENT_SECONDS)
+            self.timeline = {"warmup": CALIBRATION_WARMUP, "measureEnd": CALIBRATION_WARMUP + duration}
         if not 0 <= self.timeline["warmup"] < self.timeline["measureEnd"]:
             raise ValueError("Invalid warmup or measurement end")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
@@ -245,7 +256,8 @@ def render(plan, directory, epoch_ms=0, image=None):
         if plan.require_initial_leader and member["id"] != plan.preferred:
             timing["initialElection"] = 30_000
         node_config = {"nodeId": member["id"], "dataDirectory": "/data",
-                   "seed": plan.seed + member["id"], "keys": plan.keys, "walMode": plan.config.get("walMode", "GROUP_COMMIT"),
+                   "seed": plan.environment_seed + member["id"], "keys": plan.keys,
+                   "walMode": plan.config.get("walMode", "GROUP_COMMIT"),
                    "timingMs": timing, "limits": plan.config["nodeLimits"], "members": plan.members}
         if plan.geo_scores:
             node_config["geoScoresMs"] = plan.geo_scores
@@ -256,7 +268,7 @@ def render(plan, directory, epoch_ms=0, image=None):
         if plan.wpaxos:
             node_config.update(protocol="wpaxos", wpaxos=plan.wpaxos_config)
         json_write(local / "node.json", node_config)
-        (local / "shape.sh").write_text(plan.matrix.script(member, plan.members, plan.seed,
+        (local / "shape.sh").write_text(plan.matrix.script(member, plan.members, plan.environment_seed,
                                           plan.config["queuePackets"], plan.config["ceilingMbit"]))
         service = service_limits(plan.node_resources)
         service["environment"].update(BENCH_UID=str(os.getuid()), BENCH_GID=str(os.getgid()),

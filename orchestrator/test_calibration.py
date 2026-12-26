@@ -22,23 +22,33 @@ class CalibrationTests(unittest.TestCase):
 
     def test_sweep_requires_two_consecutive_small_improvements(self):
         measurements = iter([100, 125, 128, 129])
-        limit, plateau, samples = sweep(lambda c: next(measurements))
+        limit, plateau, samples = sweep(lambda c: {"completionThroughputPerSecond": next(measurements)})
         self.assertEqual(limit, 64)
         self.assertTrue(plateau)
         self.assertEqual(len(samples), 4)
 
     def test_incomplete_saturation_produces_a_lower_bound(self):
-        limit, plateau, samples = sweep(lambda concurrency: concurrency)
+        limit, plateau, samples = sweep(lambda concurrency: {"completionThroughputPerSecond": concurrency})
         self.assertEqual(limit, CONCURRENCY[-1])
         self.assertFalse(plateau)
         self.assertEqual(len(samples), len(CONCURRENCY))
 
     def test_sweep_stops_after_consecutive_zero_rates_and_confirms_the_peak(self):
-        measurements = iter([40.0, 0.0, 0.0])
-        concurrency, plateau, samples = sweep(lambda concurrency: next(measurements))
-        self.assertEqual(concurrency, 8)
+        measurements = iter([40.0, 0.0, 0.0, 25.0, 41.0, 41.0])
+        concurrency, plateau, samples = sweep(lambda concurrency: {"completionThroughputPerSecond": next(measurements)})
+        self.assertEqual(concurrency, 2)
         self.assertTrue(plateau)
-        self.assertEqual([row["concurrencyPerRegion"] for row in samples], [8, 16, 32])
+        self.assertEqual([row["concurrencyPerRegion"] for row in samples], [8, 16, 32, 1, 2, 4])
+
+    def test_saturated_start_probes_lower_concurrency_immediately(self):
+        def measure(concurrency):
+            return {"completionThroughputPerSecond": 30 - abs(4 - concurrency),
+                    "classification": UNSUSTAINABLE if concurrency == 8 else SUSTAINABLE}
+
+        best, plateau, samples = sweep(measure)
+        self.assertEqual(best, 4)
+        self.assertFalse(plateau)
+        self.assertEqual([row["concurrencyPerRegion"] for row in samples], [8, 1, 2, 4])
 
     def test_open_loop_records_failure_and_validated_lower_bound(self):
         policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
@@ -148,10 +158,12 @@ class CalibrationResumeTests(unittest.TestCase):
         policy = {"minimumRate": 10, "maximumRate": 40, "maxOpenTrials": 1, "growthFactor": 1.1,
                   "maxBacklogGrowthPerSecond": 0, "maxInfrastructureAttempts": 2}
         calls = []
+        configs = []
 
         def trial(plan, results, expected, reuse):
             stage = plan.config["calibration"]["phase"]
             calls.append(stage)
+            configs.append(plan)
             if len(calls) == 4:
                 raise KeyboardInterrupt
             attempt = results / "runs" / config_digest(expected)[:20] / "attempt-001"
@@ -160,8 +172,9 @@ class CalibrationResumeTests(unittest.TestCase):
             leader = plan.preferred
             phase = {"leaders": [leader], "selfReportedLeaders": [leader],
                      "observedNodes": [m["id"] for m in plan.members]}
+            successful = 98 if stage == "open-loop-confirmation" and results.name == "failure" else 100
             summary = {"leadership": {"verifiedBeforeWorkload": leader, "warmup": phase, "measurement": phase},
-                       "cohorts": [{"operation": "all", "region": "all", "offered": 100, "successes": 100,
+                       "cohorts": [{"operation": "all", "region": "all", "offered": 100, "successes": successful,
                                     "completionThroughputPerSecond": 40, "arrivalGoodputPerSecond": 40,
                                     "outcomes": {}, "schedulerP99LagNs": 100}]}
             (attempt / "summary.json").write_text(json.dumps(summary))
@@ -184,9 +197,22 @@ class CalibrationResumeTests(unittest.TestCase):
             self.assertEqual(calibrate(base, policy, results, environment={"bootId": "first"}), artifact)
             capacity = json.loads((artifact / "capacity.json").read_text())
             self.assertEqual(capacity["sustainableOfferedRate"], 40)
-            self.assertEqual(calls, ["closed-loop-sweep"] * 3 +
-                             ["closed-loop-confirmation"] * 2 + ["open-loop-validation"])
+            self.assertEqual(calls, ["closed-loop-sweep"] * 7 +
+                             ["closed-loop-confirmation", "open-loop-validation", "open-loop-confirmation"])
             calibrate(base, policy, results, environment={"bootId": "first"})
-            self.assertEqual(len(calls), 6)
+            self.assertEqual(len(calls), 10)
+            previous, confirm = configs[-2:]
+            self.assertNotEqual(confirm.seed, previous.seed)
+            self.assertEqual(confirm.environment_seed, previous.environment_seed)
+            self.assertEqual(confirm.preferred, previous.preferred)
+            self.assertEqual(confirm.timeline, {"warmup": 35, "measureEnd": 95})
+            self.assertEqual(configs[0].timeline, {"warmup": 35, "measureEnd": 65})
             self.assertNotEqual(calibrate(base, policy, results, environment={"bootId": "second"}), artifact)
-            self.assertEqual(len(calls), 11)
+            self.assertEqual(len(calls), 19)
+            failed = calibrate(base, policy, results / "failure", environment={"bootId": "first"})
+            capacity = json.loads((failed / "capacity.json").read_text())
+            self.assertEqual(capacity["status"], "BLOCKED")
+            self.assertIsNone(capacity["sustainableOfferedRate"])
+            self.assertIsNone(capacity["failedUpperBound"])
+            self.assertEqual(capacity["highestPassingSearchRate"], 40)
+            self.assertEqual(capacity["openConfirmation"]["classification"], UNSUSTAINABLE)

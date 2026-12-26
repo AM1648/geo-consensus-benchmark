@@ -4,7 +4,7 @@
 
 EXP-001 [F] Five protocol entries, five independent paired repetitions, fresh state, matched seeds and common fault targets; randomized protocol order within block, preserved execution plan. Use frozen real-world network profile. No full factorial sweep. Let S(p,t,m,d,l) be validated sustainable offered rate. For a comparison group use floor(fraction * min S over every protocol and all values of the studied parameter). Record exact rate and grouping. Capacity reported separately. Never silently recalculate a rate after primary runs begin.
 
-The baseline uses T1, 10,000 keys, 1,024-byte values, 50/50 GET/PUT, Zipf 0.70 and
+The baseline uses T1, 1,000 keys, 1,024-byte values, 50/50 GET/PUT, Zipf 0.70 and
 80% geographic locality with equal regional Poisson load.
 
 | Suite | Single varied dimension | Ceiling before deduplication |
@@ -28,13 +28,13 @@ boundaries. Retain valid overload results. Execute S1 before the other primary s
 The planning ceiling is 725 primary runs. The owner retained leader/owner crash on T1
 and omitted it on T4 to keep seven S6 cells. Deduplicate only exact effective runs.
 
-EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared deterministic seeded schedule varying regions across reps (no deliberately bad or optimal baseline). Establish via valid election/adoption, not bypassing safety. Record requested and actual leader before workload, then retain sampled leader and term observations separately for warmup and measurement. Controlled baseline Raft calibration uses one requested leader throughout its rate search and stops comparison if sampled leaders or replica coverage differ from the requested conditions. Raft+GeoLM calibration verifies the same initial placement and allows native optimization once the workload start barrier is released. Retain the per-node geographic scores and transfer events with each run. Precompute common fault target schedules covering central/peripheral and small/large regions; five reps cannot cover all seven regions, disclose coverage. Exact region assignments and seeds frozen with manifest. WPaxos initial ownership independent of locality.
+EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared deterministic seeded schedule varying regions across reps (no deliberately bad or optimal baseline). Establish via valid election/adoption, not bypassing safety. Record requested and actual leader before workload, then retain sampled leader and term observations separately for warmup and measurement. Controlled baseline Raft calibration uses one requested leader throughout its rate search and stops comparison if sampled leaders or replica coverage differ from the requested conditions. Raft+GeoLM calibration verifies the same initial placement and allows native optimization once the workload start barrier is released. Retain the per-node geographic scores and transfer events with each run. Precompute common fault target schedules covering central/peripheral and small/large regions; five reps cannot cover all seven regions, disclose coverage. Exact region assignments and seeds frozen with manifest. WPaxos acquires unassigned keys on access with the same warm-up as the other entries.
 
 ## Timeline and faults
 
 FAULT-001 [F] No-fault primary runs: warmup [0,35), measurement [35,95), cooldown [95,105) seconds. Fault: warmup [0,10), pre-fault [10,40), inject t=40, fault [40,60), heal/restart initiated t=60, post-fault [60,120), cooldown [120,130). Reference baseline [20,40). Uniform 20-second fault window. Stop new arrivals during cooldown, drain existing up to deadline. Record actual timestamps and deviations; no pause of workload during fault/restart. Setup and correctness checking outside scheduled windows.
 
-The readiness descriptor records the approved performance warm-up explicitly. The 60-second primary performance measurement is provisional. Preserve startup and adaptation evidence separately. Calibration and diagnostic plans retain their own schedules.
+The readiness descriptor records the approved performance warm-up explicitly. The definitive performance measurement is 60 seconds. Preserve startup and adaptation evidence separately. Calibration uses the same warm-up with its exploratory and definitive durations in WORKLOAD_SPEC.
 
 | Scenario | Target and action |
 |---|---|

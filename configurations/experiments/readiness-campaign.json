@@ -4,6 +4,7 @@
   "baseConfig": "readiness-t1.json",
   "orderSeed": 57,
   "calibrationSeed": 21,
+  "calibrationConfirmationSeed": 118012026,
   "batchSize": 25,
   "maxInfrastructureAttempts": 3,
   "suiteOrder": [

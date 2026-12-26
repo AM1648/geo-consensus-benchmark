@@ -7,6 +7,7 @@
     "kind": "none"
   },
   "requireInitialLeader": true,
+  "wpaxosOwnershipPolicy": "lazy",
   "queuePackets": 100000,
   "ceilingMbit": 10000,
   "workload": {
@@ -15,7 +16,7 @@
     "readPercent": 50,
     "distribution": "ZIPF",
     "locality": "LOCAL_80",
-    "keys": 10000,
+    "keys": 1000,
     "zipfExponent": 0.7
   },
   "nodeResources": {

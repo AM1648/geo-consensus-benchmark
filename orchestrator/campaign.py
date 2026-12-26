@@ -117,6 +117,9 @@ def calibration_cells(path, spec, group):
         for protocol in group.get("protocols", PROTOCOLS):
             config = configured(base, workload_cell, protocol, seed)
             config["fault"] = {"kind": "none"}
+            confirm = group.get("calibrationConfirmationSeed", spec.get("calibrationConfirmationSeed"))
+            if confirm is not None:
+                config["calibrationConfirmationSeed"] = confirm
             yield Plan.from_config(config)
 
 
@@ -156,21 +159,35 @@ def capacity_records(path, spec, group, policy, results, environment):
                 f"Capacity identity or verdict is invalid: {artifact}")
         evidence = json.loads((artifact / "measurements.json").read_text())
         require(evidence, f"Missing calibration steps: {artifact}")
+        confirmations = []
         for row in evidence:
             attempt = Path(row["attempt"])
             effective = json.loads((attempt / "config.json").read_text())
             state = attempt_status(results, config_digest(effective)[:20], effective,
                                    policy["maxInfrastructureAttempts"])
             require(effective["config"]["calibration"]["identity"] == key
+                    and effective["config"]["calibration"]["phase"] == row["stage"]
                     and state["state"] == "COMPLETED" and state["completed"]["attempt"] == str(attempt),
                     f"Missing or incompatible retained calibration evidence: {attempt}")
             retained_trial(attempt, effective)
+            if row["stage"] == "open-loop-confirmation":
+                confirmations.append((row, effective))
         rate = capacity["sustainableOfferedRate"]
+        search = [row for row in evidence if row["stage"] == "open-loop-validation"]
         require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0 and
-                rate == max((row["offeredRate"] for row in evidence
+                rate == max((row["offeredRate"] for row in search
                              if row.get("validation", {}).get("classification") == SUSTAINABLE),
                             default=None), f"Invalid sustainable rate: {artifact}")
-        failed = min((row["offeredRate"] for row in evidence
+        require(len(confirmations) == 1, f"Missing independent rate confirmation: {artifact}")
+        confirmed, effective = confirmations[0]
+        trial = effective["config"]
+        require(confirmed["offeredRate"] == trial["workload"]["globalRate"] == rate
+                and trial["workload"]["seed"] == identity["confirmationWorkloadSeed"]
+                and trial["environmentSeed"] == plan.environment_seed
+                and (plan.wpaxos or effective["requestedInitialLeader"] == plan.preferred)
+                and confirmed.get("validation", {}).get("classification") == SUSTAINABLE,
+                f"Invalid independent rate confirmation: {artifact}")
+        failed = min((row["offeredRate"] for row in search
                       if row.get("validation", {}).get("classification") == UNSUSTAINABLE
                       and row["offeredRate"] > rate),
                      default=None)
