@@ -244,7 +244,7 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Run final-workload T1 WPaxos no-fault and owner-crash pilots.
 - [x] Pass 1,000-seed simulations, including WPaxos coverage of all production region outages.
 - [x] Qualify all four WAN profiles and pass all 20 production no-fault admission runs.
-- [ ] Complete production fault admission and close M7.
+- [x] Complete production fault admission and close M7.
 
 The 10,000-key measured-WAN pilot retained 15 runs under
 `results/readiness-pilot-20261225`. All passed Porcupine and reused the matching T1
@@ -285,9 +285,8 @@ timing. At the 725-run ceiling, estimate 33.3 serial hours with 10,000 keys or 3
 hours with 2,000. The estimates use T1 setup costs, before deduplication and
 excluding calibration.
 
-Raw follow-up attempts, timing and derived comparisons are retained under
-`results/readiness-investigation`. The primary plan, sustainable rates and
-mandatory acceptance gates remain open.
+Raw follow-up attempts, timing and derived comparisons from those earlier
+diagnostics are retained under `results/readiness-investigation`.
 
 The final 1,000-key lazy WPaxos T1 pilot at 24 ops/s started with no assigned keys.
 Replica startup took 6.0 seconds before network preflight. The 141-second no-fault
@@ -307,5 +306,26 @@ statistical and all-pair audits. The first T4 audit and one T1 preflight missed
 RTT tolerance. The retained fresh T4 audit and T1 retry both passed under the
 same policy. The 1,000-seed Raft, Paxos and WPaxos suites and the additional
 deterministic WPaxos production region-outage tests passed.
+
+All 23 production fault checks passed Porcupine. They cover all four fault
+types on T1 for every entry and representative common faults on T4. Five
+Paxos variants/cases showed startup effects in the pre-fault reference.
+Exact in-flight retries now share the pending proposal in both Paxos variants.
+All five matched retests completed every pre-fault request without retries
+and passed Porcupine. In the T4 Flexible Multi-Paxos partition, first-half
+p95 fell from 7.01 s to 650 ms and duplicate leader WAL accepts from 152 to
+33. The fault and recovery windows were preserved. One T1 WPaxos regional
+restart was still one decision short of its reference at the end of the run;
+the catch-up observation remains censored. The other four T1 learners and
+all seven T4 learners reached the captured frontiers.
+
+The admitted image is `geoconsensus:m7-paxos-retries` from `7df1ab7`. Retained
+no-fault and fault evidence predating that narrow retry fix is supplemented
+by the affected 1,000-seed Paxos regression and five production retests.
+The 43 original successful checks took 116.6 minutes and the five retests
+took 15.0 minutes. The primary campaign estimate is 30.9 serial hours at
+the 725-run ceiling, before deduplication and excluding calibration and
+infrastructure retries. Evidence and the timing estimate are under
+`results/m7-final/admission`. M8 begins with the 50-cell calibration.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

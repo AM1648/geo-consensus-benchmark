@@ -60,6 +60,8 @@ MET-002 [F] Every actual outbound serialized protobuf application message counte
 
 MET-003 [F/G] Recovery global and per-region uses rolling 10 s throughput and p95 against the [20,40) baseline. Require throughput ≥90% and p95 ≤110% of baseline, evaluated at 1 s boundaries with another 10 s of sustained qualifying windows. Record onset and confirmation separately. Measure from actual injection and healing initiation independently. For the post-heal metric, begin searching after the first unhealthy boundary observed after healing. Report zero only when injection recovery was already confirmed at healing and health persisted with at least 10 s of follow-up. Report separate right-censoring through measurement end for either endpoint. A region with no baseline successes has undefined recovery. Record restart and replica readiness separately.
 
+Inspect both ten-second halves of the pre-fault baseline for success, latency and outstanding work. Retain the run and disclose startup effects when interpreting recovery against an unstable reference.
+
 
 MET-004 [F/G] Replica catch-up reference fixed at restart, not moving cluster frontier. Raft committed prefix; Multi-Paxos decided slot set/frontier including gaps; WPaxos per-key committed slot sets. Capture known committed IDs/evidence from survivors using protocol-native observation without creating an agreement mechanism; record actual capture interval and coverage. Returning replica must safely execute all required reference commands and serve; report unresolved coordinator recovery separately, censor if unmet. Need exact protocol-specific reference capture and nonintrusive instrumentation audit before measurement; no fabricated global index for per-key protocols.
 

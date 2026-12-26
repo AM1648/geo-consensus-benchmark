@@ -46,12 +46,11 @@ Before workload, check every replica's qdiscs, HTB classes and peer filters agai
 
 ## Timers and orchestration
 
-TIME-001 [F/P] Topology-aware deterministic timer derivation, common policies for comparable mechanisms, seeded random election jitter, protocol-specific constraints from papers. Freeze values and formulas before primary runs; no tuning per measured winner. Candidate starting rule: D=max configured RTT plus conservative jitter margin, heartbeat at bounded fraction of D, election timeout multiple of D, recovery/retransmission timeout sufficient for required rounds and storage. Pilot must check stable no-fault elections and actual progress; no fixed 150–300 ms WAN timeout. Exact formulas, storage margin, transfer cooldown and retransmission backoff remain gates. Use monotonic time; same host clock origin for cross-process timestamps must be verified, not assumed from Java nanoTime semantics.
+TIME-001 [F] Use topology-aware timers and seeded election jitter. Derive comparable timers from the same measured WAN profile and apply protocol-specific transfer and recovery rules in PROTOCOL_SPEC. Use monotonic time and verify the host clock origin used for cross-process timestamps.
 
-The Raft runner derives candidate smoke and pilot timers from the maximum configured RTT plus four
+The runner derives the frozen topology-aware timers from the maximum configured RTT plus four
 RTT standard deviations, with a 60 ms floor. Heartbeat is half that budget, election jitter spans
-five to nine budgets, and peer RPC timeout is two budgets plus 100 ms. These values require pilot
-validation on the benchmark host. The Compose smoke runner brackets two JVM clocks against host
+five to nine budgets, and peer RPC timeout is two budgets plus 100 ms. The Compose runner brackets JVM clocks against host
 monotonic samples. It releases a shared start epoch after every client has initialized.
 The host and each scheduled client use the narrowest of five monotonic brackets around a wall
 clock sample and require a width of at most 1 ms. The artifacts retain the selected host bracket
