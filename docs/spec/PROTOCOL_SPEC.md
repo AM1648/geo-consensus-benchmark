@@ -135,11 +135,13 @@ For T4 Q1 excludes one region from total 15 local-majority votes; Q2 depends on 
 
 WP-003 [F] Adaptive stealing: current owner observes origin region counts of requests it handles, chooses the highest-demand remote region when preferred, and asks a deterministic node in that region to initiate Phase 1; occasional remote requests are forwarded. No direct reassignment without quorum. Failure-driven takeover cannot depend on owner cooperation. Proposed [P] bounded observation window, minimum count and transfer cooldown/hysteresis; exact thresholds frozen before primary runs. Count logical IDs, not retry attempts, for popularity. Record transfer attempts/completions, reasons, owner region and local ownership hits.
 
-WP-004 [F] Balanced initial key ownership independent of home region and request distribution. Derive a deterministic assignment by seed/key/node (e.g. hash permutation then round robin). Establish initial ballots through protocol-safe Phase 1 during setup, not by inserting unproven ownership flags; account setup separately. Persist promises, accepted values, per-key ballot/slot metadata and decisions; full learner catch-up. Validate ownership adaptation during warmup; do not silently extend only WPaxos warmup. If cold adaptation persists, report it or freeze a longer common warmup after pilot.
+WP-004 [F] Every key has a deterministic initial value and starts without assigned ownership. On a request without a usable owner hint, the receiving replica may acquire the key through native Phase 1. The absence of a hint supplies no evidence about earlier ballots or decisions. A failed forward can trigger the same acquisition path. Replay durable state before participation, and keep learner catch-up active after startup.
 
-Initial campaigns first solicit a legal Phase 1 quorum from the local and closest regions, with
-voters rotated across keys. A slow campaign then solicits remaining eligible peers and uses the
-same quorum check and durable promises. Learners scan bounded windows of peer decision
+A first campaign with no observed ballot solicits a legal preferred Phase 1 quorum, with voters
+rotated across keys. A slow campaign solicits the remaining eligible peers under the same quorum
+check. Report first-access acquisitions, adaptive transfers and recovery acquisitions separately.
+First-access telemetry indicates no prior command history seen at acquisition, rather than a
+globally unique ownership claim. Learners scan bounded windows of peer decision
 inventories, request only missing slots, and advance across positions backed by durable decisions.
 Fetched values retain their original Phase 2 certificate and use the same per-key apply path.
 Inventory replies have their own bounded admission so incoming probes cannot displace them.
@@ -168,7 +170,7 @@ may accept a higher-ballot proposal because completing Phase 1 is the owner's ob
 
 | Transition / source | Guard, recovery and durability |
 |---|---|
-| Campaign or bootstrap, §III-B and Algorithm 1 | Choose a fresh ballot per key above the recovered promise and observed ballots. Persist the local promise before soliciting votes. The deterministic genesis assignment nominates a candidate for each key. That candidate must obtain Q1 before serving the key. |
+| First access or later campaign, §III-B and §IV-A | Choose a fresh ballot per key above the recovered promise and observed ballots. Persist the local promise before soliciting votes. Fresh and returning replicas follow the same Q1 and recovery rules even when their routing cache is empty. |
 | Prepare and response, Algorithm 2 and §IV-B | Accept the ballot only from its nominated sender. Fence lower accepts by syncing the higher promise. Report the highest accepted value and ballot per slot, in cursor order, with an explicit end. Count a member toward Q1 only when its matching scan finishes. |
 | Activate and accept, Algorithms 3–4 | Count complete streams from local majorities in Z−1 regions. Preserve known decisions, adopt the highest accepted ballot per remaining slot, and fill provably empty gaps. One owner assigns one value per ballot and slot. The acceptor records the promise and value before acknowledging, or returns current evidence to a stale sender. |
 | Decide and learn, Algorithm 5 | Match replies to the active key, ballot and slot. Decide after distinct local-majority votes in two legal regions. Keep the deciding ballot and voters with each durable decision and replay them to learners. Apply contiguous decisions per key and reply only after shared KV execution. |

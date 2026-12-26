@@ -106,9 +106,10 @@ class Plan:
             raise ValueError("Legacy smokeKeys is only for WPaxos smoke without workload.keys")
         self.keys = workload.get("keys", 100_000 if smoke_keys is None else smoke_keys)
         self.zipf_exponent = workload.get("zipfExponent", .99)
-        if (type(self.keys) is not int or not len(self.regions) <= self.keys <= 100_000
-                or self.wpaxos and self.keys < len(self.members)):
-            raise ValueError("Keyspace must cover all workload regions and WPaxos owners")
+        if type(self.keys) is not int or not len(self.regions) <= self.keys <= 100_000:
+            raise ValueError("Keyspace must cover all workload regions")
+        if self.config.get("wpaxosOwnershipPolicy", "lazy") != "lazy":
+            raise ValueError("Unsupported WPaxos ownership policy")
         if (type(self.zipf_exponent) not in (int, float) or not math.isfinite(self.zipf_exponent)
                 or self.zipf_exponent <= 0):
             raise ValueError("zipfExponent must be finite and positive")
@@ -470,15 +471,23 @@ def wait_leader(compose, members, seconds=70, paxos=False):
 
 
 def wait_wpaxos(compose, plan):
-    deadline = time.monotonic() + (70 if plan.smoke else 600)
+    lazy_required = plan.config.get("wpaxosOwnershipPolicy") == "lazy"
+    deadline = time.monotonic() + (70 if plan.smoke or lazy_required else 600)
     while time.monotonic() < deadline:
         latest = {row["node"]: row for row in compose.progress(compose.logs(tail=4))}
-        if len(latest) == len(plan.members) and all(row.get("initialized") == 1 for row in latest.values()):
+        if set(latest) != {member["id"] for member in plan.members}:
+            time.sleep(.5)
+            continue
+        if all(row.get("ready") == 1 for row in latest.values()):
+            return latest
+        if all(row.get("initialized") == 1 for row in latest.values()):
+            if lazy_required:
+                raise AttemptFailure("CONTROL_MISMATCH", "Configured lazy WPaxos requires an updated image")
             if sum(row["keysOwned"] for row in latest.values()) != plan.wpaxos_config["keys"]:
                 raise AttemptFailure("CONTROL_MISMATCH", "WPaxos bootstrap ownership count differs from the keyspace")
             return latest
         time.sleep(.5)
-    raise RuntimeError("WPaxos did not finish balanced initial Phase 1")
+    raise RuntimeError("WPaxos replicas did not report readiness")
 
 
 def wpaxos_frontier(directory, members, target_ids):
@@ -942,8 +951,11 @@ def run(plan, results, expected=None, reuse=None):
                 compose("up", "-d", f"node-{plan.preferred}")
             compose("up", "-d")
             if plan.wpaxos:
-                advance("initialOwnership")
-                env["initialOwnership"] = wait_wpaxos(compose, plan)
+                ready = wait_wpaxos(compose, plan)
+                if all(row.get("ready") == 1 for row in ready.values()):
+                    env["wpaxosReady"] = ready
+                else:
+                    env["initialOwnership"] = ready
             else:
                 env["initialLeader"] = wait_leader(compose, plan.members, paxos=plan.paxos)
             ready_nodes.update(f"node-{m['id']}" for m in plan.members)

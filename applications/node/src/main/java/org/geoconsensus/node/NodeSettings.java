@@ -39,7 +39,7 @@ record NodeSettings(
     Map<NodeId, Double> geoScoresMs,
     PaxosQuorums paxosQuorums,
     WpaxosSettings wpaxos) {
-  record WpaxosSettings(WpaxosQuorums quorums, long seed, int keys) {}
+  record WpaxosSettings(WpaxosQuorums quorums, int keys) {}
 
   static NodeSettings load(Path path) throws IOException {
     var loader = new Load(LoadSettings.builder().build());
@@ -171,7 +171,7 @@ record NodeSettings(
           || 3 * window + 8 > grpc.inFlightCalls() - intake) {
         throw new IllegalArgumentException("Invalid WPaxos key or peer capacity");
       }
-      wpaxos = new WpaxosSettings(new WpaxosQuorums(cluster, nearby), number(wp, "seed"), keys);
+      wpaxos = new WpaxosSettings(new WpaxosQuorums(cluster, nearby), keys);
     }
     int keys =
         config.containsKey("keys")

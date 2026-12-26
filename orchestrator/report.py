@@ -129,16 +129,19 @@ def summarize(directory):
     if result["protocol"] == "wpaxos":
         counters = result["traffic"]["sampledNodeCounters"]
         total = counters.get("ownershipRequests", 0)
-        initial = json.loads((directory / "env.json").read_text()).get("initialOwnership", {})
+        environment = json.loads((directory / "env.json").read_text())
+        initial = environment.get("initialOwnership", {})
         starts = [row["initializationStartMono"] for row in initial.values() if row.get("initializationEndMono")]
         ends = [row["initializationEndMono"] for row in initial.values() if row.get("initializationEndMono")]
         path = directory / "wpaxos-ownership.json"
         events = json.loads(path.read_text()) if path.exists() else None
-        epoch = json.loads((directory / "env.json").read_text())["startMonoNs"]
+        epoch = environment["startMonoNs"]
         result["wpaxos"] = {
             "initialOwnershipElapsedNs": max(ends) - min(starts)
             if ends and len(ends) == len(effective.get("members", [])) else None,
             "initialOwnersByNode": {node: row["keysOwned"] for node, row in initial.items() if "keysOwned" in row},
+            "readyBeforeWorkload": {node: row["keysOwned"]
+                                    for node, row in environment.get("wpaxosReady", {}).items()},
             "sampledLocalOwnershipProposalFraction": counters.get("localOwnershipRequests", 0) / total if total else None,
             "sampledOwnerProposalAdmissions": total,
             "ownershipEvents": {

@@ -14,7 +14,7 @@ REF-001 [F] Implement independently from papers; use general-purpose libraries o
 
 - Raft+GeoLM-style: project heuristic weighted by other-region replica counts, not a claim of reproducing an entire published GeoLM framework.
 - Multi-Paxos: membership change removed; explicit stable ballot leader and per-slot ordered application. Flexible variant changes quorum predicates, not the agreement logic.
-- WPaxos: fixed membership, full-state learners, variable-sized zones using the cross-phase proof in PROTOCOL_SPEC; GET is ordered as a command. Adaptive migration uses observed origin counts, not workload-generator knowledge. Initial balanced ownership is an engineering policy, established by valid Phase 1.
+- WPaxos: fixed membership, full-state learners, variable-sized zones using the cross-phase proof in PROTOCOL_SPEC; GET is ordered as a command. Adaptive migration uses observed origin counts, not workload-generator knowledge. Use §IV-A first-access Phase 1 from an empty ownership assignment. Preserve Q1 history adoption when a cache miss occurs after restart or concurrent acquisition.
 - All: shared durable WAL, no network application batching, common client response policy, process restart, local snapshots without compaction. Crash-recovery adaptations of papers that model crash-stop must undergo a persistent-state audit. No claim that these adaptations are formally proven.
 
 ## Supporting references

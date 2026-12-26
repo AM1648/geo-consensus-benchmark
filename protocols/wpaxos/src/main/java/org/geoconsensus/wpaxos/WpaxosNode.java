@@ -69,7 +69,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   }
 
   public record Progress(
-      boolean initialized,
+      boolean ready,
       int keysOwned,
       int recentOwnedKeys,
       long moves,
@@ -77,8 +77,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       long adaptiveAcquired,
       long localRequests,
       long requests,
-      long initializationStart,
-      long initializationEnd,
       long phaseOneStarted,
       long phaseOneCompleted,
       long phaseOneNanos,
@@ -118,6 +116,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       KvCommand command,
       RegionId origin,
       boolean canAcquire,
+      boolean forwardFailed,
       long until,
       CompletableFuture<KvResult> reply)
       implements Input {}
@@ -188,7 +187,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     long nextMove;
     long replicationAt;
     boolean wantsOwner;
-    boolean initial;
     boolean moveIn;
     NodeId requestedBy;
     boolean recent;
@@ -228,15 +226,13 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       phaseOneNanos += clock.nanoTime() - campaignStart;
       keysOwned++;
       countedOwner = true;
-      if (!initial) {
-        ownershipEvent(
-            "acquired", moveIn ? "adaptive" : "on_demand", key, requestedBy, local, ballot);
-      }
-      if (initial) {
-        initial = false;
-        initialRemaining--;
-        bootstrapInFlight--;
-      }
+      String reason =
+          moveIn
+              ? "adaptive"
+              : object.hasPriorCommands() || queued.stream().anyMatch(Request::forwardFailed)
+                  ? "recovery"
+                  : "first_access";
+      ownershipEvent("acquired", reason, key, requestedBy, local, ballot);
       wantsOwner = false;
       if (moveIn) {
         adaptiveAcquisitions++;
@@ -256,7 +252,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         if (moveIn) {
           moveIn = false;
           requestedBy = null;
-          wantsOwner = initial || queued.stream().anyMatch(Request::canAcquire);
+          wantsOwner = queued.stream().anyMatch(Request::canAcquire);
         }
       }
       assigned
@@ -287,7 +283,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
   private final NodeId local;
   private final WpaxosQuorums quorum;
-  private final WpaxosGenesis genesis;
   private final Settings settings;
   private final TimerScheduler timers;
   private final MonotonicClock clock;
@@ -322,10 +317,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private Apply applying;
   private Capture capturing;
   private Save snapshot;
-  private boolean initialized;
-  private int initialRemaining;
-  private int bootstrapInFlight;
-  private int bootstrapCursor;
   private int historyPeer;
   private WpaxosHistory history;
   private volatile NodeId historySource;
@@ -335,8 +326,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private boolean scanningSuffix;
   private long historyPositions;
   private long historyFetches;
-  private long initializationStart;
-  private long initializationEnd;
   private long phaseOneStarted;
   private long phaseOneNanos;
   private int campaigns;
@@ -355,12 +344,12 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private Map<RequestId, OwnerRequest> ownerRequests;
   private OwnerActivity capturedOwnerActivity;
   private volatile Progress progress =
-      new Progress(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      new Progress(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
   public WpaxosNode(
       NodeId local,
       WpaxosQuorums quorum,
-      WpaxosGenesis genesis,
+      int keys,
       Settings settings,
       Executor eventLoop,
       Executor execution,
@@ -373,22 +362,16 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     this.local = local;
     this.quorum = quorum;
     quorum.region(local);
-    this.genesis = genesis;
     this.settings = settings;
     this.timers = timers;
     this.clock = clock;
     this.random = random;
     this.recovery = recovery;
-    if (recovery.prefixes.length != genesis.keys()) {
-      throw new IllegalArgumentException("WPaxos genesis and snapshot key counts differ");
+    if (keys < 1 || recovery.prefixes.length != keys) {
+      throw new IllegalArgumentException("WPaxos keyspace and snapshot key counts differ");
     }
-    objects = new ObjectSession[genesis.keys()];
+    objects = new ObjectSession[keys];
     prefixes = recovery.prefixes.clone();
-    for (int key = 0; key < genesis.keys(); key++) {
-      if (local.equals(genesis.candidate(key))) {
-        initialRemaining++;
-      }
-    }
     for (var member : quorum.members()) {
       if (!member.equals(local)) {
         histories.put(member, 0);
@@ -482,7 +465,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       request.result().complete(capturedOwnerActivity);
       return;
     }
-    if (!initialized || ownerRequests == null) {
+    if (!ready.isDone() || ownerRequests == null) {
       request
           .result()
           .completeExceptionally(
@@ -545,7 +528,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   public NodeId ownerHint(KvCommand command) {
     int key = keyIndex(command);
     var hint = hints.get(key);
-    return hint == null ? genesis.candidate(key) : hint.owner();
+    return hint == null ? null : hint.owner();
   }
 
   @Override
@@ -581,6 +564,15 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
   /** A proxy identifies the authenticated source of a forwarded command. */
   public CompletionStage<KvResult> propose(KvCommand command, NodeId origin, boolean canAcquire) {
+    return propose(command, origin, canAcquire, false);
+  }
+
+  public CompletionStage<KvResult> proposeAfterForwardFailure(KvCommand command) {
+    return propose(command, local, true, true);
+  }
+
+  private CompletionStage<KvResult> propose(
+      KvCommand command, NodeId origin, boolean canAcquire, boolean forwardFailed) {
     int key = keyIndex(command);
     RegionId region = quorum.region(origin);
     if (!callers.tryAcquire()) {
@@ -592,7 +584,13 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     reply.whenComplete((ignored, failure) -> callers.release());
     requireSubmitted(
         new Request(
-            key, command, region, canAcquire, clock.nanoTime() + 2 * settings.retryMax(), reply),
+            key,
+            command,
+            region,
+            canAcquire,
+            forwardFailed,
+            clock.nanoTime() + 2 * settings.retryMax(),
+            reply),
         reply);
     return reply.minimalCompletionStage();
   }
@@ -718,7 +716,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       applyNext();
       progress =
           new Progress(
-              initialized,
+              ready.isDone(),
               keysOwned,
               recent.size(),
               moves,
@@ -726,8 +724,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
               adaptiveAcquisitions,
               localRequests,
               requests,
-              initializationStart,
-              initializationEnd,
               phaseOneStarted,
               acquisitions,
               phaseOneNanos,
@@ -796,12 +792,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     switch (done.effect()) {
       case Replay ignored -> {
         replay(((Replayed) done.result()).records());
-        if (initialized) {
-          restartHistoryOffset = journal.size();
-          restartHistoryPeers = historyPeers.size();
-        } else {
-          initializationStart = clock.nanoTime();
-        }
+        restartHistoryOffset = journal.size();
+        restartHistoryPeers = historyPeers.size();
         waiting = null;
         ready.complete(null);
         scheduleTick();
@@ -918,28 +910,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   }
 
   private void drive() {
-    if (!initialized && initialRemaining == 0) {
-      fence(
-          new WpaxosStored.Initialized(),
-          () -> {
-            initialized = true;
-            initializationEnd = clock.nanoTime();
-          });
-      return;
-    }
-    if (!initialized && bootstrapInFlight < settings.window()) {
-      while (bootstrapCursor < genesis.keys()) {
-        int key = bootstrapCursor++;
-        if (genesis.candidate(key).equals(local)) {
-          var session = session(key);
-          session.initial = true;
-          session.wantsOwner = true;
-          bootstrapInFlight++;
-          work.add(key);
-          break;
-        }
-      }
-    }
     long now = clock.nanoTime();
     for (var iterator = work.iterator(); waiting == null && iterator.hasNext(); ) {
       var session = session(iterator.next());
@@ -956,7 +926,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         phaseOneStarted++;
         session.campaignStart = now;
         session.campaignUntil = now + settings.retryMax() * 4;
-        object.acquire(!initialized && session.initial);
+        object.acquire();
         continue;
       }
       if (object.needsRecovery()) {
@@ -996,8 +966,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         if (session.moveIn) {
           session.moveIn = false;
           session.requestedBy = null;
-          session.wantsOwner =
-              session.initial || session.queued.stream().anyMatch(Request::canAcquire);
+          session.wantsOwner = session.queued.stream().anyMatch(Request::canAcquire);
         }
       } else {
         boolean widen =
@@ -1017,7 +986,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
   private void historyTick() {
     long now = clock.nanoTime();
-    if (initialized) {
+    if (ready.isDone()) {
       if (history != null && history.stalled(now, settings.retryMax())) {
         finishHistory();
       }
@@ -1115,7 +1084,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
                   new OwnershipException("WPaxos decision timed out, outcome unknown", true));
           return true;
         });
-    if (session.queued.isEmpty() && !session.initial && !session.moveIn) {
+    if (session.queued.isEmpty() && !session.moveIn) {
       session.wantsOwner = false;
     }
   }
@@ -1206,10 +1175,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       throw new IllegalStateException("WPaxos snapshot extends beyond the WAL");
     }
     for (var record : records) {
-      if (record instanceof WpaxosStored.Initialized) {
-        initialized = true;
-      } else {
-        var entry = (WpaxosStored.Transition) record;
+      if (record instanceof WpaxosStored.Transition entry) {
         var session = session(entry.key());
         if (entry.record() instanceof Decision decision
             && session.object.decision(decision.value().slot()) == null) {

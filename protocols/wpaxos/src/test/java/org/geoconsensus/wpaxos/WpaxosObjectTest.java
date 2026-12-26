@@ -31,7 +31,7 @@ class WpaxosObjectTest {
     var fixture = new Fixture();
     fixture.partition(2, true);
     var owner = fixture.object(0, 0);
-    owner.acquire(true);
+    owner.acquire();
     fixture.advance(20);
     assertThat(owner.activeBallot()).isNull();
     owner.retransmit(true);
@@ -41,10 +41,10 @@ class WpaxosObjectTest {
   @Test
   void alternatePairCommitsAfterTheClosestZoneIsPartitioned() {
     var fixture = new Fixture();
-    fixture.partition(2, true);
     var leader = fixture.object(0, 0);
     leader.acquire();
     fixture.until(() -> leader.activeBallot() != null);
+    fixture.partition(2, true);
     var command = put(0, 1);
     leader.propose(1, command);
     fixture.advance(20);

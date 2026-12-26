@@ -118,16 +118,17 @@ final class WpaxosObject {
     return active != null && !needsRecovery() && pending.size() < window && !waiting ? nextSlot : 0;
   }
 
-  void acquire() {
-    acquire(false);
+  boolean hasPriorCommands() {
+    return committed > 0 || recoverThrough > 0;
   }
 
-  void acquire(boolean bootstrap) {
+  void acquire() {
     idle();
     if (active != null || campaignBallot != null) {
       return;
     }
-    long counter = observed == null ? 1 : Math.incrementExact(observed.counter());
+    boolean firstBallot = observed == null;
+    long counter = firstBallot ? 1 : Math.incrementExact(observed.counter());
     var ballot = new Ballot(counter, local);
     campaignBallot = ballot;
     observed = ballot;
@@ -142,7 +143,7 @@ final class WpaxosObject {
               phaseOne.cursors.put(peer, committed);
             }
           }
-          phaseOne.preferred = bootstrap ? quorum.bootstrapPhaseOneTargets(local, key) : null;
+          phaseOne.preferred = firstBallot ? quorum.preferredPhaseOneTargets(local, key) : null;
           requestPages(false);
           activate();
         });

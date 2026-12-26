@@ -54,7 +54,6 @@ import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcServer;
 import org.geoconsensus.transport.grpc.RegisterPeerTransport;
-import org.geoconsensus.wpaxos.WpaxosGenesis;
 import org.geoconsensus.wpaxos.WpaxosNode;
 import org.geoconsensus.wpaxos.WpaxosPacket;
 import org.geoconsensus.wpaxos.WpaxosPeerTransport;
@@ -342,7 +341,7 @@ public final class NodeMain {
               }
               if (progress instanceof WpaxosNode.Progress wpaxos) {
                 sample
-                    .addKeyValue("initialized", wpaxos.initialized() ? 1 : 0)
+                    .addKeyValue("ready", wpaxos.ready() ? 1 : 0)
                     .addKeyValue("keysOwned", wpaxos.keysOwned())
                     .addKeyValue("recentOwnedKeys", wpaxos.recentOwnedKeys())
                     .addKeyValue("ownershipMoves", wpaxos.moves())
@@ -350,8 +349,6 @@ public final class NodeMain {
                     .addKeyValue("adaptiveOwnershipAcquired", wpaxos.adaptiveAcquired())
                     .addKeyValue("localOwnershipRequests", wpaxos.localRequests())
                     .addKeyValue("ownershipRequests", wpaxos.requests())
-                    .addKeyValue("initializationStartMono", wpaxos.initializationStart())
-                    .addKeyValue("initializationEndMono", wpaxos.initializationEnd())
                     .addKeyValue("phaseOneStarted", wpaxos.phaseOneStarted())
                     .addKeyValue("phaseOneCount", wpaxos.phaseOneCompleted())
                     .addKeyValue("phaseOneNanos", wpaxos.phaseOneNanos())
@@ -464,7 +461,7 @@ public final class NodeMain {
             new WpaxosNode(
                 id,
                 wp.quorums(),
-                new WpaxosGenesis(members, wp.keys(), wp.seed()),
+                wp.keys(),
                 policy,
                 eventLoop,
                 execution,
@@ -618,7 +615,7 @@ public final class NodeMain {
   private static CompletionStage<KvResult> routeWpaxos(
       WpaxosNode node, RegisterPeerTransport<?> transport, NodeId local, KvCommand command) {
     NodeId owner = node.ownerHint(command);
-    if (local.equals(owner)) {
+    if (owner == null || local.equals(owner)) {
       return submitToLeader(node, command);
     }
     return transport
@@ -627,7 +624,7 @@ public final class NodeMain {
           var status = Status.fromThrowable(error).getCode();
           return switch (status) {
             case ABORTED, UNAVAILABLE, DEADLINE_EXCEEDED ->
-                submitToLeader(node, command)
+                replicaResult(node, node.proposeAfterForwardFailure(command))
                     .exceptionallyCompose(failure -> {
                       if (status != Status.Code.ABORTED
                           && Status.fromThrowable(failure).getCode() == Status.Code.ABORTED) {

@@ -27,13 +27,13 @@ class WpaxosQuorumsTest {
   }
 
   @Test
-  void bootstrapTargetsAreLegalAndRotateAcrossRemoteReplicas() {
+  void preferredPhaseOneTargetsAreLegalAndRotateAcrossRemoteReplicas() {
     var quorum = quorums(new int[] {5, 5, 5, 5, 5});
     for (NodeId owner : quorum.members()) {
-      var prior = quorum.bootstrapPhaseOneTargets(owner, 0);
+      var prior = quorum.preferredPhaseOneTargets(owner, 0);
       assertThat(prior).hasSize(12).contains(owner);
       assertThat(quorum.hasPhaseOne(prior)).isTrue();
-      var rotated = quorum.bootstrapPhaseOneTargets(owner, 5);
+      var rotated = quorum.preferredPhaseOneTargets(owner, 5);
       assertThat(rotated).hasSize(12).contains(owner).isNotEqualTo(prior);
       assertThat(quorum.hasPhaseOne(rotated)).isTrue();
     }
@@ -116,26 +116,6 @@ class WpaxosQuorumsTest {
     available.removeAll(quorum.nodes(local));
     assertThat(quorum.phaseTwoCertificate(owner, available)).isEmpty();
     assertThatIllegalArgumentException().isThrownBy(() -> quorums(new int[] {2, 3, 3}));
-  }
-
-  @Test
-  void genesisBalancesAllKeysIndependentlyOfInputMemberOrdering() {
-    var members = IntStream.range(0, 21).mapToObj(NodeId::new).toList();
-    var first = new WpaxosGenesis(members, 100_000, 61);
-    var reordered = new WpaxosGenesis(members.reversed(), first.keys(), 61);
-    var otherSeed = new WpaxosGenesis(members, first.keys(), 62);
-    var counts = new int[members.size()];
-    boolean seedMatters = false;
-    for (int key = 0; key < first.keys(); key++) {
-      NodeId candidate = first.candidate(key);
-      assertThat(reordered.candidate(key)).isEqualTo(candidate);
-      counts[candidate.value()]++;
-      seedMatters |= !candidate.equals(otherSeed.candidate(key));
-    }
-    assertThat(seedMatters).isTrue();
-    var low = first.keys() / members.size();
-    assertThat(java.util.Arrays.stream(counts).boxed().toList())
-        .allMatch(count -> count == low || count == low + 1);
   }
 
   static List<RegionId> regions(int count) {

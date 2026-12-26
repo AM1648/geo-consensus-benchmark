@@ -239,6 +239,7 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Diagnose the Raft throughput cliff and validate exact pending-retry coalescing.
 - [x] Compare 2,000 and 10,000 WPaxos keys in matched 180-second T1 diagnostics.
 - [x] Apply the approved 35-second warm-up to new no-fault primary runs.
+- [x] Acquire WPaxos ownership on first access through durable Phase 1.
 - [ ] Approve the keyspace, freeze calibration policy, and complete admission gates.
 
 The 10,000-key measured-WAN pilot retained 15 runs under
