@@ -42,7 +42,7 @@ def json_write(path, data):
     temporary.replace(path)
 
 
-CALIBRATION_WARMUP = 35
+PERFORMANCE_WARMUP = 35
 CALIBRATION_SWEEP_SECONDS = 30
 CALIBRATION_MEASUREMENT_SECONDS = 60
 
@@ -211,7 +211,7 @@ class Plan:
                 raise ValueError(f"Invalid calibration stage: {phase}")
             duration = (CALIBRATION_SWEEP_SECONDS if phase == "closed-loop-sweep"
                         else CALIBRATION_MEASUREMENT_SECONDS)
-            self.timeline = {"warmup": CALIBRATION_WARMUP, "measureEnd": CALIBRATION_WARMUP + duration}
+            self.timeline = {"warmup": PERFORMANCE_WARMUP, "measureEnd": PERFORMANCE_WARMUP + duration}
         if not 0 <= self.timeline["warmup"] < self.timeline["measureEnd"]:
             raise ValueError("Invalid warmup or measurement end")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]

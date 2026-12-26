@@ -110,7 +110,9 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(calibration.timeline, {"warmup": 10, "measureEnd": 70})
         self.spec.pop("performanceWarmupSeconds")
         for effective in self.generate()["runs"].values():
-            self.assertEqual(effective["timelineSeconds"]["warmup"], 10)
+            self.assertEqual(effective["timelineSeconds"]["warmup"],
+                             35 if effective["config"]["fault"]["kind"] == "none" else 10)
+        self.assertEqual(Plan(PRODUCTION).timeline, {"warmup": 10, "measureEnd": 70})
 
     def test_resumes_batches_only_and_stops_before_new_attempt(self):
         plan = self.generate()

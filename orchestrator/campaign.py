@@ -8,7 +8,8 @@ import random
 import re
 from tempfile import NamedTemporaryFile
 
-from orchestrator.bench import NETWORK, PROTOCOLS, Plan, attempt_status, config_digest, image_identity, run_saved
+from orchestrator.bench import (NETWORK, PERFORMANCE_WARMUP, PROTOCOLS, Plan, attempt_status, config_digest,
+                               image_identity, run_saved)
 from orchestrator.calibration import (METHODOLOGY_NOTE, SUSTAINABLE, UNSUSTAINABLE, calibrate, calibration_host,
                                       calibration_identity, retained_trial)
 
@@ -265,8 +266,8 @@ def experiment(base, cell, group, protocol, rep, index, spec):
     if fault["kind"] == "targeted":
         fault = {"kind": "leader-owner-crash"}
     config["fault"] = fault
-    if fault["kind"] == "none" and "performanceWarmupSeconds" in spec:
-        config["performanceWarmupSeconds"] = spec["performanceWarmupSeconds"]
+    if fault["kind"] == "none" and spec["purpose"] == "primary":
+        config["performanceWarmupSeconds"] = spec.get("performanceWarmupSeconds", PERFORMANCE_WARMUP)
     if protocol == "wpaxos":
         return Plan.from_config(config)
     # Pair centralized protocols across both cells and repetitions. Rotate regions first.
