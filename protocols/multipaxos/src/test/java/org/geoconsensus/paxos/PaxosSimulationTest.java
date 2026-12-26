@@ -41,6 +41,30 @@ class PaxosSimulationTest {
   private static final String KEY = BenchmarkData.key(0);
 
   @Test
+  void exactRetriesReuseThePendingSlotWithoutCancellingItsOperation() {
+    var blocked = new AtomicBoolean(true);
+    var cluster =
+        new Cluster(
+            PaxosQuorums.majority(3),
+            0,
+            (from, to, message) ->
+                blocked.get() && message instanceof PaxosMessage.Accept ? List.of() : List.of(1L));
+    cluster.startAll();
+    cluster.until(() -> id(0).equals(cluster.node(0).leaderHint()), 180);
+    var original = cluster.propose(0, put(1));
+    cluster.until(() -> cluster.durable(0).stream().anyMatch(Acceptance.class::isInstance), 220);
+    assertThat(original.cancel(false)).isTrue();
+    var retry = cluster.propose(0, put(1));
+    var duplicate = cluster.propose(0, put(1));
+    assertThat(retry).isNotDone();
+    blocked.set(false);
+    cluster.until(() -> retry.isDone() && duplicate.isDone(), 350);
+    assertThat(retry).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(duplicate).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(cluster.node(0).progress().lastIndex()).isOne();
+  }
+
+  @Test
   void laterDecisionsDoNotFreeTheWindowWhileItsFirstSlotIsUndecided() {
     var gap = new AtomicBoolean(true);
     var cluster =

@@ -163,6 +163,8 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
   private final Semaphore clientSlots;
   private final Semaphore snapshotSlot = new Semaphore(1);
   private final Set<CompletableFuture<?>> waiters = ConcurrentHashMap.newKeySet();
+  private final Map<KvCommand, CompletableFuture<KvResult>> pendingCommands =
+      new ConcurrentHashMap<>();
   private final CompletableFuture<Void> ready = new CompletableFuture<>();
 
   private final ArrayDeque<Input> deferred = new ArrayDeque<>();
@@ -316,13 +318,30 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
 
   public CompletionStage<KvResult> propose(KvCommand command) {
     Objects.requireNonNull(command);
+    // An exact retry can use the original proposal's durable result without taking another slot.
+    var pending = pendingCommands.get(command);
+    if (pending != null) {
+      return pending.minimalCompletionStage();
+    }
     if (!clientSlots.tryAcquire()) {
+      pending = pendingCommands.get(command);
+      if (pending != null) {
+        return pending.minimalCompletionStage();
+      }
       return CompletableFuture.failedStage(
           new RejectedExecutionException("Paxos client capacity is full"));
     }
     var reply = new CompletableFuture<KvResult>();
+    pending = pendingCommands.putIfAbsent(command, reply);
+    if (pending != null) {
+      clientSlots.release();
+      return pending.minimalCompletionStage();
+    }
     track(reply);
-    reply.whenComplete((ignored, failure) -> clientSlots.release());
+    reply.whenComplete((ignored, failure) -> {
+      pendingCommands.remove(command, reply);
+      clientSlots.release();
+    });
     if (submit(new Proposal(command, reply)) != Submission.ACCEPTED) {
       reply.completeExceptionally(new RejectedExecutionException("Paxos intake unavailable"));
     }
