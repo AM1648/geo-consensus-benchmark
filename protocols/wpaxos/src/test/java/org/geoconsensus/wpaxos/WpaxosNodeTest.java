@@ -198,6 +198,39 @@ class WpaxosNodeTest {
   }
 
   @Test
+  void lazyOwnershipRecoversThroughEverySingleRegionOutageInProductionGeometries() {
+    for (int[] shape :
+        List.of(
+            new int[] {5, 5, 5, 5, 5},
+            new int[] {3, 3, 3, 3, 3, 3, 3},
+            new int[] {7, 7, 7},
+            new int[] {3, 3, 5, 7, 7})) {
+      int first = 0;
+      for (int regionSize : shape) {
+        var cluster = new Cluster((a, b, message) -> List.of(1L), 2, shape);
+        cluster.startAll();
+        var write =
+            new KvCommand.Put(
+                new RequestId(new ClientId("test"), 101),
+                BenchmarkData.key(0),
+                BenchmarkData.writeValue(101));
+        var owner = cluster.nodes.get(first);
+        var written = owner.propose(write).toCompletableFuture();
+        cluster.await(written);
+        assertThat(written).isCompletedWithValue(KvResult.Put.OK);
+        for (int replica = first; replica < first + regionSize; replica++) {
+          cluster.crash(replica);
+        }
+        var replacement = cluster.nodes.get(first == 0 ? regionSize : 0);
+        var read = replacement.proposeAfterForwardFailure(get(0, 102)).toCompletableFuture();
+        cluster.await(read);
+        assertThat(read).isCompletedWithValue(new KvResult.Get(write.value()));
+        first += regionSize;
+      }
+    }
+  }
+
+  @Test
   void servesDurableHistoryAndObservesAppliedStateWhileAnotherPromiseIsSyncing() {
     var replies = new ArrayList<WpaxosPacket>();
     var cluster =
@@ -325,7 +358,7 @@ class WpaxosNodeTest {
 
   private static final class Cluster {
     boolean trackOwnerRequests;
-    final WpaxosQuorums quorum = WpaxosQuorumsTest.quorums(new int[] {1, 1, 1});
+    final WpaxosQuorums quorum;
     final DeterministicScheduler time = new DeterministicScheduler(1, 20000);
     final SimulatedNetwork<WpaxosPacket> network;
     final List<WpaxosNode> nodes = new ArrayList<>();
@@ -341,8 +374,13 @@ class WpaxosNodeTest {
     }
 
     Cluster(SimulatedNetwork.DeliveryPlan<WpaxosPacket> delivery, long syncDelay) {
+      this(delivery, syncDelay, new int[] {1, 1, 1});
+    }
+
+    Cluster(SimulatedNetwork.DeliveryPlan<WpaxosPacket> delivery, long syncDelay, int[] shape) {
+      quorum = WpaxosQuorumsTest.quorums(shape);
       network = new SimulatedNetwork<>(time, quorum.members(), delivery);
-      for (int index = 0; index < 3; index++) {
+      for (int index = 0; index < quorum.members().size(); index++) {
         nodes.add(null);
         endpoints.add(null);
         disks.add(new SimulatedDisk<>(time, 32, 1, syncDelay));
@@ -350,7 +388,7 @@ class WpaxosNodeTest {
     }
 
     void startAll() {
-      for (int index = 0; index < 3; index++) {
+      for (int index = 0; index < quorum.members().size(); index++) {
         start(
             index, new WpaxosSnapshot.Restored(new int[3], 0, KvStateMachine.withGenesisPrefix(3)));
       }
