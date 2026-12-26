@@ -242,7 +242,9 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Acquire WPaxos ownership on first access through durable Phase 1.
 - [x] Apply the 1,000-key primary workload and independent-seed calibration policy.
 - [x] Run final-workload T1 WPaxos no-fault and owner-crash pilots.
-- [ ] Complete remaining production and simulator admission gates.
+- [x] Pass 1,000-seed simulations, including WPaxos coverage of all production region outages.
+- [x] Qualify all four WAN profiles and pass all 20 production no-fault admission runs.
+- [ ] Complete production fault admission and close M7.
 
 The 10,000-key measured-WAN pilot retained 15 runs under
 `results/readiness-pilot-20261225`. All passed Porcupine and reused the matching T1
@@ -296,5 +298,14 @@ ten-second half of its baseline and 477 of 477 arrivals completed. The selected
 owner covered 23 keys and caught up 26.1 seconds after restart. Aggregate recovery
 was confirmed after healing and affected-key recovery remained censored.
 Both raw attempts are retained under `results/m7-final`.
+
+The measured candidate passed all 20 no-fault admission runs at 12 ops/s,
+with every scheduled request completed, all Porcupine verdicts passing, and
+the worst regional scheduler p99 at 1.48 ms. Mean wall time was 140–147 seconds
+across the four topologies. T1 reused its qualification, and T2–T4 passed their
+statistical and all-pair audits. The first T4 audit and one T1 preflight missed
+RTT tolerance. The retained fresh T4 audit and T1 retry both passed under the
+same policy. The 1,000-seed Raft, Paxos and WPaxos suites and the additional
+deterministic WPaxos production region-outage tests passed.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
