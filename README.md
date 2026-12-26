@@ -239,16 +239,16 @@ in seconds without changing the warm-up or fault schedule. Reuse an existing
 matching WAN audit by making its `network-audits` directory available under the
 chosen results root.
 
-After the pilot review and admission gates, supply the approved calibration policy
-and use the same persistent results directory for calibration, plan generation and
-execution. Calibrate selected groups incrementally. Capacity-based plan generation
-requires matching retained capacities with a passing independent-seed confirmation.
+After admission, use the measured `geoconsensus:m7-final` image and the checked-in
+calibration policy. Use the same persistent results directory for calibration, plan
+generation and execution. Capacity-based plan generation requires matching
+retained capacities with a passing independent-seed confirmation.
 
 ```sh
 bench() { python3 -m orchestrator.bench "$@"; }
 S=configurations/experiments/readiness-campaign.json
 R=results/primary
-POLICY=path/to/approved-calibration-policy.json
+POLICY=configurations/experiments/pilot-calibration-policy.json
 
 bench calibrate "$S" --group performance --policy "$POLICY" --results "$R" --stop-file "$R/STOP"
 bench calibrate "$S" --group topology --group locality --group read-write --group popularity --group failures \

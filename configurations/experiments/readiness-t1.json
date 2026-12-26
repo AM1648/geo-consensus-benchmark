@@ -1,5 +1,5 @@
 {
-  "image": "geoconsensus:local",
+  "image": "geoconsensus:m7-final",
   "topology": "T1",
   "subnet": "10.76.0.0/24",
   "minimumFreeDiskBytes": 10737418240,
@@ -10,6 +10,7 @@
   "wpaxosOwnershipPolicy": "lazy",
   "queuePackets": 100000,
   "ceilingMbit": 10000,
+  "walMode": "GROUP_COMMIT",
   "workload": {
     "seed": 21,
     "globalRate": 50,
