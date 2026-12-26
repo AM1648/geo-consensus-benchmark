@@ -241,6 +241,7 @@ The full admission suite, final experimental plan and calibration-methodology fr
 - [x] Apply the approved 35-second warm-up to new no-fault primary runs.
 - [x] Acquire WPaxos ownership on first access through durable Phase 1.
 - [x] Apply the 1,000-key primary workload and independent-seed calibration policy.
+- [x] Run final-workload T1 WPaxos no-fault and owner-crash pilots.
 - [ ] Complete remaining production and simulator admission gates.
 
 The 10,000-key measured-WAN pilot retained 15 runs under
@@ -285,5 +286,15 @@ excluding calibration.
 Raw follow-up attempts, timing and derived comparisons are retained under
 `results/readiness-investigation`. The primary plan, sustainable rates and
 mandatory acceptance gates remain open.
+
+The final 1,000-key lazy WPaxos T1 pilot at 24 ops/s started with no assigned keys.
+Replica startup took 6.0 seconds before network preflight. The 141-second no-fault
+run issued and completed 1,517 of 1,517 scheduled measurement requests, with a
+390 ms p95, 75.0% sampled local-owner share and two adaptive acquisitions. The
+168-second owner-crash run passed Porcupine with a 410 ms pre-fault p95 in each
+ten-second half of its baseline and 477 of 477 arrivals completed. The selected
+owner covered 23 keys and caught up 26.1 seconds after restart. Aggregate recovery
+was confirmed after healing and affected-key recovery remained censored.
+Both raw attempts are retained under `results/m7-final`.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

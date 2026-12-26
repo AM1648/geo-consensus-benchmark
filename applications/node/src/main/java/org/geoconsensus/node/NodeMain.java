@@ -624,7 +624,7 @@ public final class NodeMain {
           var status = Status.fromThrowable(error).getCode();
           return switch (status) {
             case ABORTED, UNAVAILABLE, DEADLINE_EXCEEDED ->
-                replicaResult(node, node.proposeAfterForwardFailure(command))
+                replicaResult(node, node.proposeAfterForwardFailure(command, owner))
                     .exceptionallyCompose(failure -> {
                       if (status != Status.Code.ABORTED
                           && Status.fromThrowable(failure).getCode() == Status.Code.ABORTED) {

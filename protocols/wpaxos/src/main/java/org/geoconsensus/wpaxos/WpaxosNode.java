@@ -116,7 +116,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       KvCommand command,
       RegionId origin,
       boolean canAcquire,
-      boolean forwardFailed,
+      NodeId failedOwner,
       long until,
       CompletableFuture<KvResult> reply)
       implements Input {}
@@ -226,13 +226,19 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       phaseOneNanos += clock.nanoTime() - campaignStart;
       keysOwned++;
       countedOwner = true;
+      NodeId failedOwner =
+          queued.stream()
+              .map(Request::failedOwner)
+              .filter(Objects::nonNull)
+              .findFirst()
+              .orElse(null);
       String reason =
           moveIn
               ? "adaptive"
-              : object.hasPriorCommands() || queued.stream().anyMatch(Request::forwardFailed)
-                  ? "recovery"
-                  : "first_access";
-      ownershipEvent("acquired", reason, key, requestedBy, local, ballot);
+              : failedOwner != null
+                  ? "failover"
+                  : object.hasPriorCommands() ? "history_recovery" : "first_access";
+      ownershipEvent("acquired", reason, key, moveIn ? requestedBy : failedOwner, local, ballot);
       wantsOwner = false;
       if (moveIn) {
         adaptiveAcquisitions++;
@@ -564,15 +570,15 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
   /** A proxy identifies the authenticated source of a forwarded command. */
   public CompletionStage<KvResult> propose(KvCommand command, NodeId origin, boolean canAcquire) {
-    return propose(command, origin, canAcquire, false);
+    return propose(command, origin, canAcquire, null);
   }
 
-  public CompletionStage<KvResult> proposeAfterForwardFailure(KvCommand command) {
-    return propose(command, local, true, true);
+  public CompletionStage<KvResult> proposeAfterForwardFailure(KvCommand command, NodeId owner) {
+    return propose(command, local, true, Objects.requireNonNull(owner));
   }
 
   private CompletionStage<KvResult> propose(
-      KvCommand command, NodeId origin, boolean canAcquire, boolean forwardFailed) {
+      KvCommand command, NodeId origin, boolean canAcquire, NodeId failedOwner) {
     int key = keyIndex(command);
     RegionId region = quorum.region(origin);
     if (!callers.tryAcquire()) {
@@ -588,7 +594,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
             command,
             region,
             canAcquire,
-            forwardFailed,
+            failedOwner,
             clock.nanoTime() + 2 * settings.retryMax(),
             reply),
         reply);

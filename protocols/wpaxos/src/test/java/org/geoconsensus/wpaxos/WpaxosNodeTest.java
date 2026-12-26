@@ -222,7 +222,10 @@ class WpaxosNodeTest {
           cluster.crash(replica);
         }
         var replacement = cluster.nodes.get(first == 0 ? regionSize : 0);
-        var read = replacement.proposeAfterForwardFailure(get(0, 102)).toCompletableFuture();
+        var read =
+            replacement
+                .proposeAfterForwardFailure(get(0, 102), new NodeId(first))
+                .toCompletableFuture();
         cluster.await(read);
         assertThat(read).isCompletedWithValue(new KvResult.Get(write.value()));
         first += regionSize;

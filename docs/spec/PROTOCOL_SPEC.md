@@ -139,7 +139,7 @@ WP-004 [F] Every key has a deterministic initial value and starts without assign
 
 A first campaign with no observed ballot solicits a legal preferred Phase 1 quorum, with voters
 rotated across keys. A slow campaign solicits the remaining eligible peers under the same quorum
-check. Report first-access acquisitions, adaptive transfers and recovery acquisitions separately.
+check. Report first-access acquisitions, adaptive transfers, failed-forward failovers and history recovery separately.
 First-access telemetry indicates no prior command history seen at acquisition, rather than a
 globally unique ownership claim. Learners scan bounded windows of peer decision
 inventories, request only missing slots, and advance across positions backed by durable decisions.
