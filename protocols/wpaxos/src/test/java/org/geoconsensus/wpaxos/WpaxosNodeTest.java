@@ -285,6 +285,7 @@ class WpaxosNodeTest {
     var recovering = new AtomicBoolean();
     var holdOldLearn = new AtomicBoolean(true);
     var scans = new ArrayList<Integer>();
+    var firstProbeByPeer = new java.util.LinkedHashMap<NodeId, Integer>();
     var learner = new NodeId(2);
     int older = 0;
     int later = 1;
@@ -294,6 +295,7 @@ class WpaxosNodeTest {
               && from.equals(learner)
               && packet instanceof WpaxosPacket.ReadHistory read) {
             scans.add(read.after());
+            firstProbeByPeer.putIfAbsent(to, read.after());
           }
           if (to.equals(learner)
               && packet instanceof WpaxosPacket.ObjectMessage object
@@ -319,6 +321,7 @@ class WpaxosNodeTest {
     cluster.until(() -> cluster.nodes.get(2).progress().applied() == laterReads + 1);
     assertThat(scans).isNotEmpty().first().isEqualTo(laterReads);
     assertThat(scans).contains(0);
+    assertThat(firstProbeByPeer.values()).containsExactly(laterReads, 0);
   }
 
   @Test

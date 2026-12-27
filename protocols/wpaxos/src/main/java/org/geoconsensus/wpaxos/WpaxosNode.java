@@ -328,7 +328,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private volatile NodeId historySource;
   private boolean serveHistoryLearn = true;
   private int restartHistoryOffset;
-  private int restartHistoryPeers;
   private boolean scanningSuffix;
   private long historyPositions;
   private long historyFetches;
@@ -799,7 +798,6 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       case Replay ignored -> {
         replay(((Replayed) done.result()).records());
         restartHistoryOffset = journal.size();
-        restartHistoryPeers = historyPeers.size();
         waiting = null;
         ready.complete(null);
         scheduleTick();
@@ -1000,11 +998,9 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         NodeId peer = historyPeers.get(historyPeer);
         historyPeer = (historyPeer + 1) % historyPeers.size();
         int cursor = histories.get(peer);
-        // Replay size is only a head start. The next sweep still verifies the older prefix.
-        scanningSuffix = restartHistoryPeers > 0 && restartHistoryOffset > cursor;
-        if (restartHistoryPeers > 0) {
-          restartHistoryPeers--;
-        }
+        // Check one suffix for recent decisions, then resume prefix verification immediately.
+        // A replay count can include later decisions while an older peer position is missing.
+        scanningSuffix = restartHistoryOffset > cursor;
         historySource = peer;
         history =
             new WpaxosHistory(
@@ -1013,6 +1009,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
                 settings.window(),
                 now,
                 2 * settings.heartbeat());
+        restartHistoryOffset = 0;
       } else {
         history.retry(now, 2 * settings.heartbeat());
       }
