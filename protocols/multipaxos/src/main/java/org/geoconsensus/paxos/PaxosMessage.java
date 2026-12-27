@@ -7,6 +7,11 @@ import org.geoconsensus.paxos.PaxosRecord.Value;
 
 /** Consensus messages independent of the delivery protocol. */
 public sealed interface PaxosMessage {
+  /** Volatile election traffic. Neither message is a promise or a vote. */
+  record CampaignProbe(long nonce) implements PaxosMessage {}
+
+  record CampaignSupport(long nonce) implements PaxosMessage {}
+
   record Prepare(Ballot ballot, int after) implements PaxosMessage {
     public Prepare {
       Objects.requireNonNull(ballot);

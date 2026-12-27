@@ -202,6 +202,10 @@ final class WpaxosObject {
     idle();
     quorum.region(from);
     switch (message) {
+      case PaxosMessage.CampaignProbe ignored ->
+          throw new IllegalArgumentException("Election probes are outside WPaxos");
+      case PaxosMessage.CampaignSupport ignored ->
+          throw new IllegalArgumentException("Election support is outside WPaxos");
       case Prepare prepare -> prepare(from, prepare);
       case Page page -> page(from, page);
       case Preempted preempted -> observe(preempted.promised());

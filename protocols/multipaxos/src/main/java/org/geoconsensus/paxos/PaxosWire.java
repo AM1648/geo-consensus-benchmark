@@ -85,6 +85,8 @@ public final class PaxosWire {
       case PaxosMessage.Heartbeat heartbeat ->
           packet.setHeartbeat(position(heartbeat.ballot(), heartbeat.committed()));
       case PaxosMessage.Fetch fetch -> packet.setFetch(fetch.slot());
+      case PaxosMessage.CampaignProbe probe -> packet.setCampaignProbe(probe.nonce());
+      case PaxosMessage.CampaignSupport support -> packet.setCampaignSupport(support.nonce());
     }
     return packet.build();
   }
@@ -111,6 +113,8 @@ public final class PaxosWire {
           new PaxosMessage.Heartbeat(
               decode(packet.getHeartbeat().getBallot()), packet.getHeartbeat().getSlot());
       case FETCH -> new PaxosMessage.Fetch(packet.getFetch());
+      case CAMPAIGN_PROBE -> new PaxosMessage.CampaignProbe(packet.getCampaignProbe());
+      case CAMPAIGN_SUPPORT -> new PaxosMessage.CampaignSupport(packet.getCampaignSupport());
       case BODY_NOT_SET -> throw new IllegalArgumentException("Missing Paxos peer message");
     };
   }

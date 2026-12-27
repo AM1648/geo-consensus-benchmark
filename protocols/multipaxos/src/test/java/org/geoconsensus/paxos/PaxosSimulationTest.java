@@ -253,6 +253,40 @@ class PaxosSimulationTest {
   }
 
   @Test
+  void partitionWithoutPhaseOneQuorumCannotDisplaceTheWorkingLeaderOnHeal() {
+    var cluster = new Cluster(new PaxosQuorums(5, 4, 2));
+    cluster.startAll();
+    cluster.until(
+        () ->
+            cluster.members.stream()
+                .allMatch(n -> id(0).equals(cluster.node(n.value()).leaderHint())),
+        180);
+    for (int a : List.of(0, 1)) {
+      for (int b : List.of(2, 3, 4)) {
+        cluster.network.setLinkBlocked(id(a), id(b), true);
+      }
+    }
+    for (int request = 1; request <= 24; request++) {
+      var write = cluster.propose(0, put(request));
+      cluster.advance(25);
+      assertThat(write).isCompletedWithValue(KvResult.Put.OK);
+    }
+    for (int b : List.of(2, 3, 4)) {
+      assertThat(cluster.durable(b)).containsOnly(new Promise(new Ballot(1, id(0))));
+      for (int a : List.of(0, 1)) {
+        cluster.network.setLinkBlocked(id(a), id(b), false);
+      }
+    }
+    cluster.advance(300);
+    var write = cluster.propose(0, put(25));
+    cluster.advance(60);
+    assertThat(write).isCompletedWithValue(KvResult.Put.OK);
+    assertThat(cluster.members).allMatch(n -> id(0).equals(cluster.node(n.value()).leaderHint()));
+    assertThat(cluster.members).allMatch(n -> cluster.node(n.value()).progress().applied() == 25);
+    cluster.assertAgreed();
+  }
+
+  @Test
   void flexibleCanReplicateWithoutPhaseOneQuorumButCannotElectUntilHealing() {
     var cluster = new Cluster(new PaxosQuorums(5, 4, 2));
     cluster.startAll();

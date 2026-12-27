@@ -50,6 +50,8 @@ message Packet {
     Decision learn = 6;
     Position heartbeat = 7;
     uint32 fetch = 8;
+    sint64 campaign_probe = 9;
+    sint64 campaign_support = 10;
   }
 }
 

@@ -180,6 +180,8 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
   private Ballot leadership;
   private int prepareCursor;
   private Campaign campaign;
+  private PaxosMessage.CampaignProbe electionProbe;
+  private final Set<NodeId> electionSupport = new HashSet<>();
   private TreeMap<Integer, Value> adopted = new TreeMap<>();
   private Effect waiting;
   private Apply applying;
@@ -578,6 +580,20 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
 
   private void handlePeer(Peer peer, Consumer<Effect> emit) {
     switch (peer.message()) {
+      case PaxosMessage.CampaignProbe probe -> {
+        if (role != Role.LEADER && (leaderHint == null || clock.nanoTime() - nextCampaign >= 0)) {
+          send(peer.from(), new PaxosMessage.CampaignSupport(probe.nonce()), emit);
+        }
+      }
+      case PaxosMessage.CampaignSupport support -> {
+        if (electionProbe != null
+            && electionProbe.nonce() == support.nonce()
+            && clock.nanoTime() - nextCampaign < 0
+            && electionSupport.add(peer.from())
+            && electionSupport.size() >= quorums.phaseOne()) {
+          startCampaign(emit);
+        }
+      }
       case Prepare request -> prepare(peer.from(), request, emit);
       case Page reply -> page(peer.from(), reply, emit);
       case Preempted reply -> {
@@ -825,6 +841,8 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
     if (compare(heartbeat.ballot(), highestSeen) >= 0) {
       observe(heartbeat.ballot());
       leaderHint = from;
+      electionProbe = null;
+      electionSupport.clear();
       deferCampaign();
       int through = (int) Math.min(heartbeat.committed(), (long) applied + window);
       for (int slot = committed + 1; slot <= through; slot++) {
@@ -848,6 +866,8 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
     leadership = null;
     leaderHint = null;
     campaign = null;
+    electionProbe = null;
+    electionSupport.clear();
     adopted.clear();
     active.clear();
     prepared.clear();
@@ -869,9 +889,21 @@ public final class PaxosNode implements ConsensusReplica<PaxosMessage> {
         }
       }
     } else if (clock.nanoTime() - nextCampaign >= 0 && campaignEnabled.getAsBoolean()) {
-      startCampaign(emit);
+      // Check whether a Phase 1 quorum is willing to hear a campaign before raising a ballot.
+      // Isolated replicas cannot churn promises and preempt a healthy leader on reconnection.
+      retire();
+      deferCampaign();
+      electionProbe = new PaxosMessage.CampaignProbe(clock.nanoTime());
+      electionSupport.add(id);
+      if (quorums.phaseOne() == 1) {
+        startCampaign(emit);
+      } else {
+        peers.forEach(peer -> send(peer, electionProbe, emit));
+      }
     } else if (role == Role.CAMPAIGNING) {
       requestPages(emit);
+    } else if (electionProbe != null) {
+      peers.forEach(peer -> send(peer, electionProbe, emit));
     }
     scheduleTick(timing.heartbeat());
   }
