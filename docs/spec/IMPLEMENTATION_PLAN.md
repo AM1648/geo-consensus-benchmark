@@ -328,4 +328,42 @@ the 725-run ceiling, before deduplication and excluding calibration and
 infrastructure retries. Evidence and the timing estimate are under
 `results/m7-final/admission`. M8 begins with the 50-cell calibration.
 
+### M7 corrective recovery validation
+
+- [x] Apply the approved fault timeline and verify the two recovery cases.
+- [x] Verify WPaxos restart scan ordering in simulation.
+
+In both old T4 Flexible Multi-Paxos partitions the seven isolated replicas
+raised ballots without a Phase 1 quorum. Their higher ballots preempted the
+leader after healing, and no new Phase 1 completed. Lagging proposers needed
+sequential history pages while other campaigns could interrupt their scans.
+Advisory support checks now prevent a partition without quorum support from
+starting those ballots. The 12 ops/s retest kept leader 3 at ballot 1, passed
+all 20 restoration probes and completed 1,117 of 1,139 post-heal arrivals
+and all 620 final-50-second arrivals. Previously the corresponding retest
+completed 18 of 758 post-heal arrivals and had zero final-50-second successes.
+All seven returning learners reached their reference 15.7–16.7 seconds after
+healing began.
+
+The old T1 Raft learner answered probes while its leader backed up one index
+at a time through the absent suffix. With the short-log hint, node 0 reached
+its reference 12.8 seconds after restart began and finished at applied index
+2,157 against a cluster maximum commit of 2,158. All 16 restoration probes
+passed. The new run retained the original leader while the older run elected
+another, so the physical timing difference includes the election trajectory.
+Both retests used the revised timeline and passed Porcupine. They took 249.8
+and 238.9 seconds. Both completed all 326 pre-fault arrivals without retries.
+
+The old WPaxos learner missed key 309, slot 2 at peer journal position 474.
+It started its restart scans at offset 475 and deferred older positions while
+cycling through each peer. It now probes one suffix before returning to prefix
+scans. The regression and 1,000-seed WPaxos suite passed. The old observation
+remains censored.
+
+Use the candidate `geoconsensus:m7-corrective` from `556391f`, recorded in
+`results/m7-corrective`. The updated ceiling estimate is about 34.0 serial hours
+before deduplication, excluding calibration and infrastructure retries. The
+evidence supports beginning the five T1 baseline calibration cells after owner
+review.
+
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

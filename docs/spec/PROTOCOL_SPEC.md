@@ -28,6 +28,10 @@ Figure 2 and §5 govern the fixed-membership transitions. Use the prefix proven 
 | Append reply and transport completion, Fig. 2 / §§5.3–5.4 | Correlate replies with the follower’s pending request ID and term. After a successful prefix probe, send up to the configured window of one-entry requests concurrently. A success proves the matching prefix and retires covered requests. A pending rejection clears speculation and resumes probing from the last proven match, or backs up a rejected initial probe. Stale and duplicate replies leave progress unchanged. Count a majority for direct commit only at a current-term entry. | Success replies certify the follower's durable prefix. Transport completion frees its send slot and can schedule unsent entries. Heartbeats retry the oldest pending request. | `pipelinesEntriesWithinTheWindowBeforeReceivingDurableReplies`, `doesNotCommitEarlierTermByCountingReplicas`, `discardsRejectionForAnEarlierTermWithTheSameRequestId`, `repairsConflictingSuffixAfterPartition` |
 | Store/execution completions, Fig. 2 / §5.3 and §8 | One ordered durability fence at a time. Consecutive eligible log appends may share that fence. Later inputs wait within the intake bound. Apply the committed prefix in order with one outstanding execution and advance the applied index on completion. | Sync failure stops dependent work. Only a completed KV application can resolve a proposal successfully. Replicated dedup returns the original result. | `failedSyncCannotAcknowledgeAProposal`, `boundsIntakeWhileWaitingForStorage`, `restartsFromDurableLogAndRebuildsCachedReadResult` |
 
+A follower with a short log returns its next index as a rejection hint. The leader
+may skip absent positions while probing, and verifies the suggested prefix through
+ordinary AppendEntries before counting it toward a commit.
+
 Raft Figure 2 and §5.3 allow an ordered durable prefix to advance together. The leader groups
 only adjacent deferred proposals in its current term. A follower groups adjacent deferred appends
 from its current leader only when each previous index and term matches the entry immediately
@@ -118,6 +122,12 @@ In controlled benchmark setup, nonpreferred replicas answer Prepare and Accept n
 and wait for the workload barrier before initiating a campaign. The preferred replica
 must obtain Phase 1 normally. After barrier release all replicas use their ordinary timers.
 
+Before raising a ballot on timeout, a replica checks advisory support from a Phase 1
+quorum. Nodes with current leader contact withhold support. Probe replies are volatile
+and scoped to the current probe. The successful proposer still syncs its own promise
+and completes the entire durable Phase 1 scan under a fresh ballot. The advisory
+check leaves quorum sizes and accepted-value adoption unchanged.
+
 ## WPaxos
 
 WP-001 [F] Each key has a separate Paxos instance stream and ownership ballot, not a separate JVM. All replicas store KV data and learn decisions. No static shard placement or workload locality hints. Use R6 §III–IV and §V-A, fixed membership. An owner can pipeline operations under its ballot; acquisition by a new leader requires valid Phase 1, adoption of previously accepted values, and gap recovery before ordered execution. An ownership hint is not authority to write.
@@ -147,8 +157,9 @@ Fetched values retain their original Phase 2 certificate and use the same per-ke
 Inventory replies have their own bounded admission so incoming probes cannot displace them.
 History inventory and durable reads can run while a WAL write is outstanding, and decisions
 from the current history peer share WAL turns with ordinary work.
-After replay, the first sweep starts near the local journal length and checks for recent
-decisions. Later sweeps still verify the older prefix because journal order can differ by peer.
+After replay, one peer scan starts near the local journal length to check recent
+decisions. The following scan resumes prefix verification because the replay count
+can include later decisions while earlier peer positions remain missing.
 
 
 ### WPaxos transition and durability audit (M6-001)
