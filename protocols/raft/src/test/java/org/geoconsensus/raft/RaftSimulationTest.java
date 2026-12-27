@@ -529,6 +529,38 @@ class RaftSimulationTest {
   }
 
   @Test
+  void skipsMissingSuffixWhenAReplicaReturnsWithAShortLog() {
+    var cluster = new Cluster(3);
+    var records =
+        java.util.stream.IntStream.rangeClosed(1, 45)
+            .mapToObj(index -> new RaftRecord(1, id(1), index, new Entry(1, put(index))))
+            .toArray(RaftRecord[]::new);
+    cluster.seed(1, records);
+    cluster.seed(2, records);
+    cluster.seed(3, records[0], records[1]);
+    cluster.startAll();
+    cluster.until(
+        () ->
+            cluster.sent.stream()
+                .anyMatch(packet ->
+                    packet.to() == 3
+                        && packet.message() instanceof Append append
+                        && append.previousIndex() == 2
+                        && append.entry() != null),
+        cluster.time.nanoTime() + 180);
+    assertThat(cluster.sent)
+        .anyMatch(packet ->
+            packet.from() == 3
+                && packet.message() instanceof Appended reply
+                && reply.nextIndexHint() == 3
+                && !reply.success());
+    cluster.until(
+        () -> cluster.node(3).progress().applied() >= records.length,
+        cluster.time.nanoTime() + 600);
+    assertThat(cluster.machine(3).appliedRequestCount()).isEqualTo(records.length);
+  }
+
+  @Test
   void heartbeatCannotCommitAnUnmatchedSuffix() {
     var cluster = new Cluster(3);
     cluster.seed(

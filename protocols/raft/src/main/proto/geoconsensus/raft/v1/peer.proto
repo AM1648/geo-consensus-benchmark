@@ -53,6 +53,7 @@ message Appended {
   uint64 request_term = 1;
   uint64 request_id = 2;
   bool success = 3;
+  uint32 next_index_hint = 4;
 }
 
 message TimeoutNow {

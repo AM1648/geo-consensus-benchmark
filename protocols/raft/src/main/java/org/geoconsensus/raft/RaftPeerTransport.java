@@ -125,7 +125,8 @@ public final class RaftPeerTransport implements RegisterPeerTransport<RaftMessag
               Appended.newBuilder()
                   .setRequestTerm(reply.requestTerm())
                   .setRequestId(reply.requestId())
-                  .setSuccess(reply.success()));
+                  .setSuccess(reply.success())
+                  .setNextIndexHint(reply.nextIndexHint()));
       case RaftMessage.TimeoutNow trigger ->
           packet.setTimeoutNow(
               org.geoconsensus.raft.proto.v1.TimeoutNow.newBuilder()
@@ -155,7 +156,11 @@ public final class RaftPeerTransport implements RegisterPeerTransport<RaftMessag
       case APPENDED -> {
         var reply = packet.getAppended();
         yield new RaftMessage.Appended(
-            term, reply.getRequestTerm(), reply.getRequestId(), reply.getSuccess());
+            term,
+            reply.getRequestTerm(),
+            reply.getRequestId(),
+            reply.getSuccess(),
+            reply.getNextIndexHint());
       }
       case TIMEOUT_NOW ->
           new RaftMessage.TimeoutNow(

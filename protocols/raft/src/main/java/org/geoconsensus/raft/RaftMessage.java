@@ -46,13 +46,18 @@ public sealed interface RaftMessage {
     }
   }
 
-  record Appended(long term, long requestTerm, long requestId, boolean success)
+  record Appended(long term, long requestTerm, long requestId, boolean success, int nextIndexHint)
       implements RaftMessage {
+    public Appended(long term, long requestTerm, long requestId, boolean success) {
+      this(term, requestTerm, requestId, success, 0);
+    }
+
     public Appended {
       if (requestTerm <= 0
           || term < requestTerm
           || requestId <= 0
-          || (success && term != requestTerm)) {
+          || nextIndexHint < 0
+          || (success && (term != requestTerm || nextIndexHint != 0))) {
         throw new IllegalArgumentException("Invalid AppendEntries reply");
       }
     }

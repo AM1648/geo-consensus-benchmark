@@ -907,8 +907,12 @@ public final class RaftNode implements ConsensusReplica<RaftMessage> {
     }
     leaderHint = from;
     resetTimer();
-    if (append.previousIndex() > log.size()
-        || termAt(append.previousIndex()) != append.previousTerm()) {
+    if (append.previousIndex() > log.size()) {
+      send(
+          from, new Appended(term, append.term(), append.requestId(), false, log.size() + 1), emit);
+      return;
+    }
+    if (termAt(append.previousIndex()) != append.previousTerm()) {
       send(from, new Appended(term, append.term(), append.requestId(), false), emit);
       return;
     }
@@ -977,9 +981,14 @@ public final class RaftNode implements ConsensusReplica<RaftMessage> {
       advanceCommit(emit);
     } else {
       progress.pending.clear();
+      // Short-log hints skip absent entries. The next probe still has to verify its prefix.
+      int backtrack =
+          reply.nextIndexHint() == 0
+              ? request.previousIndex()
+              : Math.min(request.previousIndex(), reply.nextIndexHint());
       progress.next =
           progress.probing
-              ? Math.max(progress.match + 1, request.previousIndex())
+              ? Math.max(progress.match + 1, backtrack)
               : Math.incrementExact(progress.match);
       progress.probing = true;
     }
