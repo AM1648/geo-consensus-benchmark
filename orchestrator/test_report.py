@@ -40,6 +40,24 @@ class RecoveryTests(unittest.TestCase):
     def test_empty_reference_is_undefined(self):
         self.assertEqual(self.measure(range(20, 40)), {"status": "UNDEFINED_BASELINE"})
 
+    def test_new_reference_uses_both_halves_and_excludes_cooldown(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "env.json").write_text(json.dumps({"startMonoNs": 0}))
+            (directory / "fault.json").write_text(json.dumps(
+                {"injectMonoNs": 65 * SECOND, "healMonoNs": 85 * SECOND}))
+            # First reference half has 2 responses/s, second has 4. After the fault,
+            # 3/s meets the full-reference threshold but would fail a 15-second reference.
+            counts = {s: 2 if s < 50 else 4 for s in range(35, 65)}
+            counts.update({s: 3 for s in range(155, 185)})
+            values = [(s * SECOND, 1000) for s, count in counts.items() for _ in range(count)]
+            result = recovery({"referenceStart": 35, "inject": 65, "measureEnd": 175},
+                              {("all", "all"): values}, directory)["regions"]["all"]
+            self.assertEqual(result["postHeal"]["confirmedSeconds"], 174)
+            result = recovery({"referenceStart": 35, "inject": 65, "measureEnd": 173},
+                              {("all", "all"): values}, directory)["regions"]["all"]
+            self.assertEqual(result["postHeal"], {"status": "CENSORED", "throughSeconds": 173})
+
     def test_affected_key_service_and_replica_catch_up_use_separate_observations(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

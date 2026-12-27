@@ -305,7 +305,9 @@ def recovery(timeline, completions, directory):
     if not path.exists():
         return None
     fault = json.loads(path.read_text())
-    if timeline.get("inject") != 40:
+    inject_second = timeline.get("inject")
+    reference_start = timeline.get("referenceStart", 20 if inject_second == 40 else None)
+    if reference_start is None:
         return {"status": "NOT_APPLICABLE", "reason": "smoke timeline",
                 "catchUpMonoNs": fault.get("catchUp")}
     epoch = json.loads((directory / "env.json").read_text())["startMonoNs"]
@@ -313,15 +315,15 @@ def recovery(timeline, completions, directory):
     for (region, kind), values in completions.items():
         if kind != "all":
             continue
-        reference = [ns for t, ns in values if 20 * SECOND <= t < 40 * SECOND]
+        reference = [ns for t, ns in values if reference_start * SECOND <= t < inject_second * SECOND]
         if not reference:
             rows[region] = {"status": "UNDEFINED_BASELINE"}
             continue
-        minimum = .90 * len(reference) / 20
+        minimum = .90 * len(reference) / (inject_second - reference_start)
         maximum = 1.10 * percentile(reference, .95)
         end_second = int(timeline["measureEnd"])
         healthy = {}
-        for second in range(40, end_second + 1):
+        for second in range(inject_second, end_second + 1):
             sample = [ns for t, ns in values if (second - 10) * SECOND <= t < second * SECOND]
             healthy[second] = bool(sample) and len(sample) / 10 >= minimum and percentile(sample, .95) <= maximum
 
@@ -337,7 +339,7 @@ def recovery(timeline, completions, directory):
             return {"status": "CENSORED", "throughSeconds": through}
 
         inject, heal = fault.get("injectedMonoNs", fault["injectMonoNs"]), fault["healMonoNs"]
-        first_second = max(40, -((epoch - inject) // SECOND))
+        first_second = max(inject_second, -((epoch - inject) // SECOND))
         heal_second = max(first_second, -((epoch - heal) // SECOND))
         injection = confirmed(first_second)
         last_before_heal = min(end_second, (heal - epoch - 1) // SECOND)

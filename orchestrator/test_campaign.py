@@ -93,6 +93,7 @@ class CampaignTests(unittest.TestCase):
             read_plan(target)
 
     def test_primary_performance_warmup_preserves_measurement_duration_and_fault_schedule(self):
+        from orchestrator.bench import LEGACY_FAULT_TIMELINE
         from orchestrator.campaign import calibration_cells
 
         self.spec.update(baseConfig=str(PRODUCTION), purpose="primary", performanceWarmupSeconds=35,
@@ -103,15 +104,19 @@ class CampaignTests(unittest.TestCase):
         for effective in plan["runs"].values():
             config = effective["config"]
             expected = ({"warmup": 35, "measureEnd": 95} if config["fault"]["kind"] == "none" else
-                        {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120})
+                        {"warmup": 35, "referenceStart": 35, "inject": 65, "heal": 85,
+                         "measureEnd": 175, "cooldownEnd": 185})
             self.assertEqual(effective["timelineSeconds"], expected)
             self.assertEqual(Plan.from_config(config).timeline, expected)
+            if config["fault"]["kind"] != "none":
+                legacy = dict(effective, timelineSeconds=LEGACY_FAULT_TIMELINE)
+                self.assertEqual(Plan.from_effective(legacy).effective(effective["image"]), legacy)
+                self.assertNotEqual(config_digest(legacy), config_digest(effective))
         for calibration in calibration_cells(self.spec_path, self.spec, self.spec["groups"][0]):
             self.assertEqual(calibration.timeline, {"warmup": 10, "measureEnd": 70})
         self.spec.pop("performanceWarmupSeconds")
         for effective in self.generate()["runs"].values():
-            self.assertEqual(effective["timelineSeconds"]["warmup"],
-                             35 if effective["config"]["fault"]["kind"] == "none" else 10)
+            self.assertEqual(effective["timelineSeconds"]["warmup"], 35)
         self.assertEqual(Plan(PRODUCTION).timeline, {"warmup": 10, "measureEnd": 70})
 
     def test_resumes_batches_only_and_stops_before_new_attempt(self):

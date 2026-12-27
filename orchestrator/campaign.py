@@ -403,7 +403,7 @@ def freeze(path, inspect=image_identity):
     require("sha256" not in plan, "Plan is already frozen")
     images = {}
     for effective in plan["runs"].values():
-        run_plan = Plan.from_config(effective["config"])
+        run_plan = Plan.from_effective(effective)
         if run_plan.image not in images:
             images[run_plan.image] = inspect(run_plan.image)
         require(config_digest(effective) == config_digest(run_plan.effective(images[run_plan.image])),
@@ -477,7 +477,7 @@ def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
             print(f"{run_id} {existing['state']}: {existing['reason']}", flush=True)
             continue
         print(f"{run_id} {existing['state']} {effective.get('protocol', 'raft')}", flush=True)
-        attempt = run_saved(Plan.from_config(effective["config"]), results, plan["maxInfrastructureAttempts"],
+        attempt = run_saved(Plan.from_effective(effective), results, plan["maxInfrastructureAttempts"],
                             effective, require_pass, stop_file)
         if attempt is None:
             print(f"Stopped between attempts: {stop_file}", flush=True)

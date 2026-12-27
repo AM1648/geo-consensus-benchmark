@@ -45,6 +45,9 @@ def json_write(path, data):
 PERFORMANCE_WARMUP = 35
 CALIBRATION_SWEEP_SECONDS = 30
 CALIBRATION_MEASUREMENT_SECONDS = 60
+FAULT_TIMELINE = {"warmup": PERFORMANCE_WARMUP, "referenceStart": PERFORMANCE_WARMUP,
+                  "inject": 65, "heal": 85, "measureEnd": 175, "cooldownEnd": 185}
+LEGACY_FAULT_TIMELINE = {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120}
 
 
 def sha(path):
@@ -70,6 +73,13 @@ class Plan:
     def from_config(cls, config, directory=ROOT):
         plan = cls.__new__(cls)
         plan._configure(dict(config), directory)
+        return plan
+
+    @classmethod
+    def from_effective(cls, effective):
+        plan = cls.from_config(effective["config"])
+        if not plan.smoke and effective["timelineSeconds"] == LEGACY_FAULT_TIMELINE and plan.kind != "none":
+            plan.timeline = dict(LEGACY_FAULT_TIMELINE)
         return plan
 
     def _configure(self, config, directory):
@@ -183,7 +193,7 @@ class Plan:
             self.timeline = self.config["timelineSeconds"]
         else:
             self.timeline = ({"warmup": 10, "measureEnd": 70} if self.kind == "none"
-                             else {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120})
+                             else dict(FAULT_TIMELINE))
         if "performanceWarmupSeconds" in self.config:
             warmup = self.config["performanceWarmupSeconds"]
             if (self.smoke or self.kind != "none" or "calibration" in self.config
@@ -1034,6 +1044,8 @@ def run(plan, results, expected=None, reuse=None):
                 exits = command("docker", "wait", *containers,
                                 timeout=max(20, epoch_s + plan.timeline["measureEnd"] + 20 - time.monotonic()))
                 clients_finished = True
+                if "cooldownEnd" in plan.timeline:
+                    sleep_until(epoch_s + plan.timeline["cooldownEnd"])
                 env["workloadHostSamples"]["end"] = host_activity_sample()
                 checkpoint("afterWorkload")
                 if exits.stdout.split() != ["0"] * len(clients):
@@ -1069,18 +1081,20 @@ def run(plan, results, expected=None, reuse=None):
             if plan.wpaxos:
                 json_write(directory / "wpaxos-ownership.json", wpaxos_ownership_events(logs))
             if restored:
+                # The cooldown preserves client drain, but does not extend the catch-up observation.
+                cutoff = epoch_ns + round(plan.timeline["measureEnd"] * 1e9)
                 if plan.wpaxos:
                     fault["catchUp"] = {}
                     for node in ids:
                         evidence = directory / f"node-{node}" / "data/wpaxos-catchup"
                         observed = int(evidence.read_text()) if evidence.exists() else None
-                        fault["catchUp"][str(node)] = observed
+                        fault["catchUp"][str(node)] = observed if observed is not None and observed <= cutoff else None
                 else:
                     frontier = fault["referenceCommit"]
                     if fault.get("referenceDecidedTail"):
                         frontier = max(frontier, max(fault["referenceDecidedTail"]))
                     fault["catchUp"] = {str(node): next(
-                        (r["mono"] for r in progress if r["node"] == node and r["mono"] >= fault["healMonoNs"]
+                        (r["mono"] for r in progress if r["node"] == node and fault["healMonoNs"] <= r["mono"] <= cutoff
                          and frontier is not None and r["applied"] >= frontier), None) for node in ids}
                 json_write(directory / "fault.json", fault)
             json_write(directory / "env.json", env)
