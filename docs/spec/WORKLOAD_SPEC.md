@@ -41,6 +41,17 @@ CAL-002 [F] Open-loop validation of estimated capacity for 60 s: at least 99% su
 
 Report nominal rate, actual scheduled and issued counts, successes, timeouts, rejections, generator delay and unresolved outcomes independently. Classify open-loop trials as sustainable, unsustainable, inconclusive from generator scheduling, inconclusive from missing cohort evidence, or invalid from infrastructure failure. An outstanding-request rejection with healthy scheduling can indicate downstream overload. Only valid unsustainable trials establish an upper bound. An inconclusive scheduling trial permits at most one lower diagnostic probe when no passing rate exists. Exhausted infrastructure retries block the calibration and preserve previously observed rates. An untested ceiling or highest passing trial without an observed failing bound is a lower bound. Record both open-loop seeds, confirmation outcome and timings with the capacity identity.
 
+Calibration reuse defaults to exact identity. The owner may explicitly approve an
+original and current identity pair for one protocol cell and select a validated
+capacity or specific completed trials. Record the approval reason, scope and
+original attempt references. Approvals distinguish execution provenance, search,
+measurement semantics and acceptance changes. Equivalent trial execution
+settings are required. Reprocess the retained journals for measurement or
+acceptance changes, then check the current criteria. A reused capacity must
+retain its passing rate, independent confirmation and failing bound, if observed.
+Missing required evidence blocks reuse. Preserve original run identities, effective
+configurations, verdicts and raw evidence.
+
 ## Correctness histories
 
 CHECK-001 [F] Mandatory dedicated linearizability checks and protocol invariants before benchmark admission. During benchmarks lightweight invariants mandatory; compact history collection/checking configurable, default enabled and offline after measurement. Online checking supported as separate mode, record overhead. Use a Go adapter with the pinned `github.com/anishathalye/porcupine` dependency as the sole linearizability search engine. Record PASS/FAIL/UNKNOWN/NOT_CHECKED, never conflate. Mandatory correctness gates require PASS; primary analysis must distinguish unchecked/unknown runs, no claim of verified linearizability from them. Invalid histories quarantine affected implementation. Keep complete compressed collected histories, not just counterexamples.

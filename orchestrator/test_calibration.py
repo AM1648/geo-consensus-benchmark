@@ -128,6 +128,97 @@ class CalibrationTests(unittest.TestCase):
 
 
 class CalibrationResumeTests(unittest.TestCase):
+    def test_explicit_capacity_and_trial_reuse_keep_original_evidence(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from orchestrator.bench import Plan, json_write
+        from orchestrator.calibration import (calibrate, calibration_identity, check_reused_trial,
+                                              load_reuse, measure_trial, trial_plan)
+        from orchestrator.campaign import calibration_capacity
+
+        image = {"id": "sha256:example", "digests": [], "commit": "test"}
+        policy = {"minimumRate": 10, "maximumRate": 40, "maxOpenTrials": 1, "growthFactor": 1.1,
+                  "maxBacklogGrowthPerSecond": 0, "maxInfrastructureAttempts": 2}
+        base = Plan(Path("configurations/experiments/raft-t1-pilot.json"))
+        base = Plan.from_config(dict(base.config, networkManifest=str(base.network_path)))
+        with TemporaryDirectory() as temporary, patch("orchestrator.bench.image_identity", return_value=image), \
+                patch("orchestrator.bench.run") as run:
+            results = Path(temporary)
+            old = calibration_identity(base, policy, {"tooling": "old"})
+            current = calibration_identity(base, policy, {"tooling": "current"})
+            old_key, current_key = map(config_digest, (old, current))
+            source = results / "calibration" / old_key
+            source.mkdir(parents=True)
+            json_write(source / "identity.json", old)
+            leader = base.preferred
+            phase = {"leaders": [leader], "selfReportedLeaders": [leader],
+                     "observedNodes": [m["id"] for m in base.members]}
+            summary = {"leadership": {"verifiedBeforeWorkload": leader, "warmup": phase, "measurement": phase},
+                       "cohorts": [{"operation": "all", "region": "all", "offered": 100, "successes": 100,
+                                    "completionThroughputPerSecond": 40, "arrivalGoodputPerSecond": 40,
+                                    "outcomes": {}, "schedulerP99LagNs": 100}]}
+            rows = []
+            for index, (stage, concurrency, rate) in enumerate((
+                    ("closed-loop-confirmation", 8, None), ("open-loop-validation", None, 40),
+                    ("open-loop-confirmation", None, 40))):
+                effective = trial_plan(base, old, index, stage, concurrency, rate).effective(image)
+                attempt = results / "runs" / config_digest(effective)[:20] / "attempt-001"
+                attempt.mkdir(parents=True)
+                json_write(attempt / "status.json", {"status": "COMPLETED"})
+                json_write(attempt / "config.json", effective)
+                json_write(attempt / "env.json", {})
+                json_write(attempt / "summary.json", summary)
+                for index, region in enumerate(base.regions):
+                    raw = attempt / f"client-{index}/results/region-{index}-client-0/operations.csv"
+                    raw.parent.mkdir(parents=True)
+                    json_write(raw.with_name("config.yaml"), {"region": region})
+                    raw.write_text("first_send_ns,terminal_ns\n")
+                rows.append(dict(measure_trial(attempt, effective, policy), stage=stage, offeredRate=rate,
+                                 concurrencyPerRegion=concurrency, attempt=str(attempt)))
+            json_write(source / "measurements.json", rows)
+            json_write(source / "capacity.json", {"status": "VALIDATED", "sustainableOfferedRate": 40,
+                                                  "calibrationIdentity": old_key, "failedUpperBound": None})
+            saved = (attempt / "config.json").read_bytes()
+            with self.assertRaisesRegex(ValueError, "No validated capacity"):
+                calibration_capacity(base, results, current)
+            approval = {"currentIdentity": current_key, "originalIdentity": old_key, "mode": "capacity",
+                        "changes": ["search"], "reason": "Owner reviewed the search-loop change."}
+            approval_path = results / "approvals.json"
+            json_write(approval_path, [approval])
+            artifact = calibrate(base, policy, results, environment=current["environment"],
+                                 reuse=load_reuse(approval_path))
+            self.assertFalse((artifact / "capacity.json").exists())
+            provenance = json.loads((artifact / "reuse.json").read_text())
+            self.assertEqual(provenance["evidenceAttempts"], [row["attempt"] for row in rows])
+            self.assertEqual(provenance["scope"]["protocol"], "raft")
+
+            revised = calibration_identity(base, dict(policy, maxOpenTrials=2), {"tooling": "revised"})
+            selections = [str(Path(row["attempt"]).relative_to(results / "runs")) for row in rows]
+            replay = dict(approval, currentIdentity=config_digest(revised), mode="trials", attempts=selections)
+            with patch("orchestrator.calibration.sweep", return_value=(8, True, [])):
+                artifact = calibrate(base, revised["policy"], results, environment=revised["environment"],
+                                     reuse={replay["currentIdentity"]: replay})
+            replayed = json.loads((artifact / "measurements.json").read_text())
+            self.assertEqual([row["attempt"] for row in replayed], [row["attempt"] for row in rows])
+            self.assertEqual(calibration_capacity(base, results, revised, replay)["passing"], 40)
+            with self.assertRaisesRegex(ValueError, "explicit trial reuse approval"):
+                calibration_capacity(base, results, revised)
+
+            expected = trial_plan(base, current, 9, "open-loop-confirmation", None, 40).effective(image)
+            selection = f"{attempt.parent.name}/{attempt.name}"
+            trial_approval = dict(approval, mode="trials", changes=["measurement"], attempts=[selection])
+            with patch("orchestrator.report.summarize", return_value=(summary, [])) as summarize:
+                result = check_reused_trial(results, attempt, trial_approval, current, old, expected)
+                summarize.assert_called_once_with(attempt)
+            self.assertEqual(result["validation"]["classification"], SUSTAINABLE)
+            self.assertEqual((attempt / "config.json").read_bytes(), saved)
+            raw.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing or incompatible retained calibration evidence|Missing raw"):
+                check_reused_trial(results, attempt, trial_approval, current, old, expected)
+            run.assert_not_called()
+
     def test_resuming_exhausted_infrastructure_trial_does_not_repeat_it(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

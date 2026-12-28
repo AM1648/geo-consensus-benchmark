@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import statistics
 
 from orchestrator.bench import (CALIBRATION_MEASUREMENT_SECONDS, CALIBRATION_SWEEP_SECONDS, PERFORMANCE_WARMUP,
@@ -232,7 +233,140 @@ def retained_trial(attempt, expected):
     return json.loads((attempt / "summary.json").read_text())
 
 
-def calibrate(base, policy, results, stop_file=None, environment=None):
+def load_reuse(path):
+    if path is None:
+        return {}
+    decisions = json.loads(path.read_text())
+    if not isinstance(decisions, list):
+        raise ValueError("Reuse approvals must be a JSON list")
+    result = {}
+    for decision in decisions:
+        if not isinstance(decision, dict):
+            raise ValueError("Each calibration reuse approval must be a JSON object")
+        current = decision.get("currentIdentity")
+        original = decision.get("originalIdentity")
+        mode = decision.get("mode")
+        changes = decision.get("changes")
+        attempts = decision.get("attempts", [])
+        reason = decision.get("reason")
+        if (not all(isinstance(key, str) and re.fullmatch(r"[a-f0-9]{64}", key)
+                    for key in (current, original)) or current == original or current in result
+                or mode not in ("capacity", "trials") or not isinstance(reason, str) or not reason.strip()
+                or not isinstance(changes, list) or not changes
+                or not all(isinstance(change, str) for change in changes)
+                or not set(changes) <= {"execution", "measurement", "acceptance", "search"}
+                or not isinstance(attempts, list) or (mode == "trials") != bool(attempts)
+                or any(not isinstance(name, str) or not re.fullmatch(r"[a-f0-9]{20}/attempt-[0-9]+", name)
+                       for name in attempts) or len(set(attempts)) != len(attempts)):
+            raise ValueError(f"Invalid or duplicate calibration reuse approval: {current}")
+        result[current] = decision
+    return result
+
+
+def trial_conditions(effective):
+    config = {k: v for k, v in effective["config"].items() if k not in ("image", "networkManifest")}
+    if "calibration" in config:
+        config["calibration"] = {k: v for k, v in config["calibration"].items()
+                                 if k not in ("identity", "stepIndex")}
+    return dict({k: v for k, v in effective.items() if k != "image"}, config=config)
+
+
+def approved_source(results, identity, approval):
+    source = results.resolve() / "calibration" / approval["originalIdentity"]
+    original = json.loads((source / "identity.json").read_text())
+    if (config_digest(original) != approval["originalIdentity"]
+            or config_digest(identity) != approval["currentIdentity"]):
+        raise ValueError("Calibration reuse identity digest does not match")
+    if any(original.get(k) != identity.get(k)
+           for k in ("schemaVersion", "timing", "confirmationWorkloadSeed")):
+        raise ValueError("Calibration reuse requires matching timing and confirmation seed")
+    if trial_conditions(original["base"]) != trial_conditions(identity["base"]):
+        raise ValueError("Calibration reuse requires matching workload, protocol and execution settings")
+    changes = set(approval["changes"])
+    old_host, new_host = original["environment"], identity["environment"]
+    fixed = {"resources", "cpuHardware", "cpuAffinity", "cpuGovernors"}
+    if any(old_host.get(k) != new_host.get(k) for k in fixed):
+        raise ValueError("Calibration reuse requires matching host resources")
+    if (original["base"]["image"] != identity["base"]["image"]
+            or any(old_host.get(k) != new_host.get(k) for k in old_host.keys() | new_host.keys()
+                   if k != "tooling")) and "execution" not in changes:
+        raise ValueError("Image or host changes require explicit execution approval")
+    for field in original["policy"].keys() | identity["policy"].keys():
+        category = "acceptance" if field == "maxBacklogGrowthPerSecond" else "search"
+        if original["policy"].get(field) != identity["policy"].get(field) and category not in changes:
+            raise ValueError(f"Policy change requires explicit {category} approval: {field}")
+    return source, original
+
+
+def retained_step(results, attempt, key, policy, stage):
+    effective = json.loads((attempt / "config.json").read_text())
+    run_id = config_digest(effective)[:20]
+    state = attempt_status(results, run_id, effective, policy["maxInfrastructureAttempts"])
+    step = effective["config"].get("calibration", {})
+    if (step.get("identity") != key or step.get("phase") != stage
+            or state["state"] != "COMPLETED" or Path(state["completed"]["attempt"]) != attempt):
+        raise ValueError(f"Missing or incompatible retained calibration evidence: {attempt}")
+    return effective
+
+
+def measure_trial(attempt, effective, policy, reprocess=False):
+    summary = retained_trial(attempt, effective)
+    if reprocess:
+        from orchestrator.report import summarize
+        try:
+            summary, _ = summarize(attempt)
+        except (OSError, ValueError, KeyError) as failure:
+            raise ValueError(f"Cannot reprocess retained calibration evidence: {attempt}") from failure
+    stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
+    stage = effective["config"]["calibration"]["phase"]
+    rate = effective["config"]["workload"]["globalRate"] if stage.startswith("open-loop-") else None
+    evidence = summary.get("leadership", {})
+    return {"measurement": stats, "resources": summary.get("resources"), "leadership": evidence,
+            "comparable": calibration_leadership(evidence, effective.get("protocol", "raft"),
+                                                effective["requestedInitialLeader"],
+                                                {m["id"] for m in effective["members"]}),
+            "validation": criteria(summary, rate, backlog_growth(attempt, effective["timelineSeconds"]) if rate else 0,
+                                   policy["maxBacklogGrowthPerSecond"])}
+
+
+def check_reused_trial(results, attempt, approval, identity, original, expected):
+    effective = retained_step(results, attempt, approval["originalIdentity"], original["policy"],
+                              expected["config"]["calibration"]["phase"])
+    if (trial_conditions(effective) != trial_conditions(expected)
+            or effective["image"] != original["base"]["image"] or not (attempt / "env.json").is_file()):
+        raise ValueError(f"Approved trial differs in execution settings or is missing environment evidence: {attempt}")
+    expected_regions = {member["region"] for member in effective["members"]}
+    observed_regions = set()
+    for journal in attempt.glob("client-*/results/region-*-client-*/operations.csv"):
+        config = journal.with_name("config.yaml")
+        with journal.open(newline="") as stream:
+            header = csv.DictReader(stream).fieldnames or []
+        if config.is_file() and {"first_send_ns", "terminal_ns"} <= set(header):
+            observed_regions.add(json.loads(config.read_text())["region"])
+    if observed_regions != expected_regions:
+        raise ValueError(f"Missing raw operation journals for approved trial: {attempt}")
+    result = measure_trial(attempt, effective, identity["policy"],
+                           bool({"measurement", "acceptance"} & set(approval["changes"])))
+    if not result["comparable"]:
+        raise ValueError(f"Approved trial lacks comparable leadership evidence: {attempt}")
+    return result
+
+
+def trial_plan(base, identity, index, stage, concurrency, rate):
+    config = dict(base.config, checkHistory=False, initialLeader=base.preferred,
+                  requireInitialLeader=base.protocol != "wpaxos",
+                  calibration={"phase": stage, "stepIndex": index, "identity": config_digest(identity)})
+    if concurrency:
+        config["calibration"]["concurrency"] = concurrency
+    if rate:
+        config["workload"] = dict(config["workload"], globalRate=rate)
+    if stage == "open-loop-confirmation":
+        config["workload"]["seed"] = identity["confirmationWorkloadSeed"]
+        config["environmentSeed"] = base.environment_seed
+    return Plan.from_config(config)
+
+
+def calibrate(base, policy, results, stop_file=None, environment=None, reuse=None):
     if base.kind != "none" or base.smoke:
         raise ValueError("Calibration requires a qualified production topology without an injected fault")
     if base.config["clientLimits"]["outstanding"] < CONCURRENCY[-1]:
@@ -249,36 +383,56 @@ def calibrate(base, policy, results, stop_file=None, environment=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as failure:
             raise RuntimeError(f"Calibration is already running: {artifact}") from failure
-        return run_calibration(base, results, policy, identity, key, artifact, stop_file)
+        approval = (reuse or {}).get(key)
+        if approval and approval["mode"] == "capacity" and not (artifact / "capacity.json").exists():
+            from orchestrator.campaign import calibration_capacity
+            record = calibration_capacity(base, results, identity, approval)
+            json_write(artifact / "identity.json", identity)
+            json_write(artifact / "policy.json", policy)
+            json_write(artifact / "reuse.json", record["reuse"])
+            return artifact
+        return run_calibration(base, results, policy, identity, key, artifact, stop_file,
+                               approval if approval and approval["mode"] == "trials" else None)
 
 
-def run_calibration(base, results, policy, identity, key, artifact, stop_file):
+def run_calibration(base, results, policy, identity, key, artifact, stop_file, approval=None):
     json_write(artifact / "identity.json", identity)
     json_write(artifact / "policy.json", policy)
     rows = []
+
+    candidates = {}
+    if approval:
+        _, original = approved_source(results, identity, approval)
+        for name in approval["attempts"]:
+            attempt = results.resolve() / "runs" / name
+            config = json.loads((attempt / "config.json").read_text())
+            stage = config["config"]["calibration"]["phase"]
+            retained_step(results, attempt, approval["originalIdentity"], original["policy"], stage)
+            selector = config_digest(trial_conditions(config))
+            if selector in candidates:
+                raise ValueError("More than one approved attempt matches the same trial")
+            candidates[selector] = attempt
 
     class Stopped(Exception):
         pass
 
     def step(stage, concurrency=None, rate=None):
-        config = dict(base.config, checkHistory=False, initialLeader=base.preferred,
-                      requireInitialLeader=base.protocol != "wpaxos")
-        config["calibration"] = {"phase": stage, "stepIndex": len(rows), "identity": key}
-        if concurrency:
-            config["calibration"]["concurrency"] = concurrency
-        if rate:
-            config["workload"] = dict(config["workload"], globalRate=rate)
-        if stage == "open-loop-confirmation":
-            config["workload"]["seed"] = identity["confirmationWorkloadSeed"]
-            config["environmentSeed"] = base.environment_seed
-        path = artifact / f"step-{len(rows):02d}.json"
-        json_write(path, config)
-        plan = Plan(path)
-        # Bind every trial to the image inspected for the calibration identity.
+        plan = trial_plan(base, identity, len(rows), stage, concurrency, rate)
+        json_write(artifact / f"step-{len(rows):02d}.json", plan.config)
         expected = plan.effective(identity["base"]["image"])
         entry = {"stage": stage, "concurrencyPerRegion": concurrency, "offeredRate": rate,
                  "workloadSeed": plan.seed, "environmentSeed": plan.environment_seed}
+        attempt = candidates.get(config_digest(trial_conditions(expected))) if candidates else None
         try:
+            # Honor existing exact evidence, including failed attempts, before considering reuse.
+            if attempt is not None and not (results.resolve() / "runs" / config_digest(expected)[:20]).exists():
+                if stop_file and stop_file.exists():
+                    raise Stopped()
+                entry.update(check_reused_trial(results, attempt, approval, identity, original, expected))
+                entry.update(attempt=str(attempt), reuse=approval)
+                rows.append(entry)
+                json_write(artifact / "measurements.json", rows)
+                return entry
             attempt = run_saved(plan, results, policy["maxInfrastructureAttempts"], expected, stop_file=stop_file)
         except InfrastructureFailure as failure:
             run_id = config_digest(expected)[:20]
@@ -292,15 +446,8 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file):
             return entry
         if attempt is None:
             raise Stopped()
-        summary = retained_trial(attempt, expected)
-        stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
-        entry.update(attempt=str(attempt), measurement=stats, resources=summary.get("resources"))
-        entry["leadership"] = summary.get("leadership", {})
-        entry["comparable"] = calibration_leadership(entry["leadership"], base.protocol, base.preferred,
-                                                     {m["id"] for m in base.members})
+        entry.update(attempt=str(attempt), **measure_trial(attempt, expected, policy))
         rows.append(entry)
-        entry["validation"] = criteria(summary, rate, backlog_growth(attempt, plan.timeline) if rate else 0,
-                                       policy["maxBacklogGrowthPerSecond"])
         json_write(artifact / "measurements.json", rows)
         if not entry["comparable"]:
             raise RuntimeError(f"Leadership observations prevent controlled comparison: {attempt}")

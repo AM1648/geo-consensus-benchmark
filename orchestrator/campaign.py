@@ -10,8 +10,10 @@ from tempfile import NamedTemporaryFile
 
 from orchestrator.bench import (NETWORK, PERFORMANCE_WARMUP, PROTOCOLS, Plan, attempt_status, config_digest,
                                image_identity, run_saved)
-from orchestrator.calibration import (METHODOLOGY_NOTE, SUSTAINABLE, UNSUSTAINABLE, calibrate, calibration_host,
-                                      calibration_identity, retained_trial)
+from orchestrator.calibration import (INCONCLUSIVE_EVIDENCE, INCONCLUSIVE_GENERATOR, METHODOLOGY_NOTE,
+                                     SUSTAINABLE, UNSUSTAINABLE, approved_source, calibrate,
+                                     calibration_host, calibration_identity, check_reused_trial,
+                                     retained_step, retained_trial, trial_plan)
 
 
 WORKLOAD = {"readPercent", "distribution", "locality", "globalRate", "keys", "zipfExponent"}
@@ -124,7 +126,7 @@ def calibration_cells(path, spec, group):
             yield Plan.from_config(config)
 
 
-def calibrate_groups(path, names, policy, results, stop_file):
+def calibrate_groups(path, names, policy, results, stop_file, reuse=None, *, print_identities=False):
     spec = read_spec(path)
     groups = {group["id"]: group for group in spec["groups"]}
     require(set(names) <= groups.keys(), "Unknown calibration comparison group")
@@ -140,61 +142,102 @@ def calibrate_groups(path, names, policy, results, stop_file):
             visited.add(key)
             if environment is None:
                 environment = calibration_host(plan, results)
+            if print_identities:
+                identity = calibration_identity(plan, policy, environment)
+                print(json.dumps({"identity": config_digest(identity), "definition": identity}))
+                continue
             print(f"{name}: {plan.protocol} {plan.config['topology']} {plan.config['workload']}", flush=True)
-            print(calibrate(plan, policy, results, stop_file, environment), flush=True)
+            print(calibrate(plan, policy, results, stop_file, environment, reuse), flush=True)
 
 
-def capacity_records(path, spec, group, policy, results, environment):
+def calibration_capacity(plan, results, identity, approval=None):
+    key = config_digest(identity)
+    policy = identity["policy"]
+    artifact = results.resolve() / "calibration" / key
+    direct = approval and approval["mode"] == "capacity" and not (artifact / "capacity.json").is_file()
+    if approval and (direct or approval["mode"] == "trials"):
+        source, original = approved_source(results, identity, approval)
+    if direct:
+        artifact = source
+    source_key = artifact.name
+    require((artifact / "capacity.json").is_file(),
+            f"No validated capacity for {plan.protocol} {plan.config['workload']}: {artifact}")
+    capacity = json.loads((artifact / "capacity.json").read_text())
+    require(capacity.get("status") == "VALIDATED" and capacity.get("calibrationIdentity") == source_key
+            and config_digest(json.loads((artifact / "identity.json").read_text())) == source_key,
+            f"Capacity identity or verdict is invalid: {artifact}")
+    evidence = json.loads((artifact / "measurements.json").read_text())
+    require(evidence, f"Missing calibration steps: {artifact}")
+    confirmations = []
+    reused = []
+    for index, row in enumerate(evidence):
+        attempt = Path(row["attempt"])
+        stage = row["stage"]
+        if row.get("reuse"):
+            require(approval and approval["mode"] == "trials" and row["reuse"] == approval
+                    and f"{attempt.parent.name}/{attempt.name}" in approval["attempts"],
+                    f"Supply the original explicit trial reuse approval: {attempt}")
+            expected = trial_plan(plan, identity, index, stage, row["concurrencyPerRegion"],
+                                  row["offeredRate"]).effective(identity["base"]["image"])
+            refreshed = check_reused_trial(results, attempt, approval, identity, original, expected)
+            require(refreshed["validation"] == row["validation"], f"Reused trial verdict changed: {attempt}")
+            effective = expected
+            reused.append(str(attempt))
+        else:
+            effective = retained_step(results, attempt, source_key, original["policy"] if direct else policy, stage)
+            retained_trial(attempt, effective)
+            if direct:
+                expected = trial_plan(plan, identity, index, stage, row.get("concurrencyPerRegion"),
+                                      row["offeredRate"]).effective(identity["base"]["image"])
+                observed = check_reused_trial(results, attempt, approval, identity, original, expected)
+                # Revalidate under current measurement and acceptance rules. Preserve the capacity claim
+                # only if its passing rate, bounds and independent confirmation still hold.
+                if stage.startswith("open-loop-"):
+                    row = dict(row, validation=observed["validation"])
+                else:
+                    require(observed["validation"]["classification"] not in
+                            (INCONCLUSIVE_EVIDENCE, INCONCLUSIVE_GENERATOR),
+                            f"Closed-loop evidence is inconclusive under current criteria: {attempt}")
+                reused.append(str(attempt))
+        if stage == "open-loop-confirmation":
+            confirmations.append((row, effective))
+        evidence[index] = row
+    rate = capacity["sustainableOfferedRate"]
+    search = [row for row in evidence if row["stage"] == "open-loop-validation"]
+    require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0
+            and (not direct or policy["minimumRate"] <= rate <= policy["maximumRate"])
+            and rate == max((row["offeredRate"] for row in search
+                             if row.get("validation", {}).get("classification") == SUSTAINABLE),
+                            default=None), f"Invalid sustainable rate: {artifact}")
+    require(len(confirmations) == 1, f"Missing independent rate confirmation: {artifact}")
+    confirmed, effective = confirmations[0]
+    trial = effective["config"]
+    require(confirmed["offeredRate"] == trial["workload"]["globalRate"] == rate
+            and trial["workload"]["seed"] == identity["confirmationWorkloadSeed"]
+            and trial["environmentSeed"] == plan.environment_seed
+            and (plan.wpaxos or effective["requestedInitialLeader"] == plan.preferred)
+            and confirmed.get("validation", {}).get("classification") == SUSTAINABLE,
+            f"Invalid independent rate confirmation: {artifact}")
+    bound = min((row for row in search if row.get("validation", {}).get("classification") == UNSUSTAINABLE
+                 and row["offeredRate"] > rate), key=lambda row: row["offeredRate"], default=None)
+    failed = bound["offeredRate"] if bound else None
+    require(failed == capacity.get("failedUpperBound"), f"Invalid failing upper bound: {artifact}")
+    record = {"protocol": plan.protocol, "passing": rate, "failedUpperBound": failed,
+              "failedUpperBoundReason": bound["validation"].get("failureMode") if bound else None}
+    if reused:
+        record["reuse"] = dict(approval, sourceCalibration=str(source), evidenceAttempts=reused,
+                               scope={"protocol": plan.protocol, "topology": plan.config["topology"],
+                                      "workload": plan.config["workload"]})
+    return record
+
+
+def capacity_records(path, spec, group, policy, results, environment, reuse=None):
     records = {}
     for plan in calibration_cells(path, spec, group):
         identity = calibration_identity(plan, policy, environment)
         key = config_digest(identity)
-        artifact = results.resolve() / "calibration" / key
-        if key in records:
-            continue
-        if not (artifact / "capacity.json").is_file():
-            raise ValueError(f"No validated capacity for {plan.protocol} {plan.config['workload']}: {artifact}")
-        capacity = json.loads((artifact / "capacity.json").read_text())
-        require(capacity.get("status") == "VALIDATED" and capacity.get("calibrationIdentity") == key
-                and config_digest(json.loads((artifact / "identity.json").read_text())) == key,
-                f"Capacity identity or verdict is invalid: {artifact}")
-        evidence = json.loads((artifact / "measurements.json").read_text())
-        require(evidence, f"Missing calibration steps: {artifact}")
-        confirmations = []
-        for row in evidence:
-            attempt = Path(row["attempt"])
-            effective = json.loads((attempt / "config.json").read_text())
-            state = attempt_status(results, config_digest(effective)[:20], effective,
-                                   policy["maxInfrastructureAttempts"])
-            require(effective["config"]["calibration"]["identity"] == key
-                    and effective["config"]["calibration"]["phase"] == row["stage"]
-                    and state["state"] == "COMPLETED" and state["completed"]["attempt"] == str(attempt),
-                    f"Missing or incompatible retained calibration evidence: {attempt}")
-            retained_trial(attempt, effective)
-            if row["stage"] == "open-loop-confirmation":
-                confirmations.append((row, effective))
-        rate = capacity["sustainableOfferedRate"]
-        search = [row for row in evidence if row["stage"] == "open-loop-validation"]
-        require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0 and
-                rate == max((row["offeredRate"] for row in search
-                             if row.get("validation", {}).get("classification") == SUSTAINABLE),
-                            default=None), f"Invalid sustainable rate: {artifact}")
-        require(len(confirmations) == 1, f"Missing independent rate confirmation: {artifact}")
-        confirmed, effective = confirmations[0]
-        trial = effective["config"]
-        require(confirmed["offeredRate"] == trial["workload"]["globalRate"] == rate
-                and trial["workload"]["seed"] == identity["confirmationWorkloadSeed"]
-                and trial["environmentSeed"] == plan.environment_seed
-                and (plan.wpaxos or effective["requestedInitialLeader"] == plan.preferred)
-                and confirmed.get("validation", {}).get("classification") == SUSTAINABLE,
-                f"Invalid independent rate confirmation: {artifact}")
-        failed = min((row["offeredRate"] for row in search
-                      if row.get("validation", {}).get("classification") == UNSUSTAINABLE
-                      and row["offeredRate"] > rate),
-                     default=None)
-        require(failed == capacity.get("failedUpperBound"), f"Invalid failing upper bound: {artifact}")
-        records[key] = {"protocol": plan.protocol, "passing": rate, "failedUpperBound": failed,
-                        "failedUpperBoundReason": capacity.get("failedUpperBoundReason")}
+        if key not in records:
+            records[key] = calibration_capacity(plan, results, identity, (reuse or {}).get(key))
     return records
 
 
@@ -284,7 +327,7 @@ def experiment(base, cell, group, protocol, rep, index, spec):
     return Plan.from_config(config)
 
 
-def generate(path, results, policy=None, inspect=image_identity):
+def generate(path, results, policy=None, inspect=image_identity, reuse=None):
     spec = read_spec(path)
     images = {}
     unique = {}
@@ -304,7 +347,10 @@ def generate(path, results, policy=None, inspect=image_identity):
             require(policy is not None, "Capacity-based rates require the calibration --policy")
             if environment is None:
                 environment = calibration_host(next(calibration_cells(path, spec, source)), results)
-            records = capacity_records(path, spec, source, policy, results, environment)
+            records = capacity_records(path, spec, source, policy, results, environment, reuse)
+            approvals = [record["reuse"] for record in records.values() if "reuse" in record]
+            if approvals:
+                group["calibrationReuse"] = approvals
             if source.get("capacityGrid"):
                 grid = shared_grid(records)
                 group["rateSelection"] = grid

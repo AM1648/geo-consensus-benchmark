@@ -36,6 +36,9 @@ FAULT-001 [F] No-fault primary runs: warmup [0,35), measurement [35,95), cooldow
 
 The readiness descriptor records the approved performance warm-up explicitly. The definitive performance measurement is 60 seconds. Preserve startup and adaptation evidence separately. Calibration uses the same warm-up with its exploratory and definitive durations in WORKLOAD_SPEC.
 
+An extended fault diagnostic derives its cooldown deadline from the effective
+measurement end plus ten seconds. The injection and healing schedule is unchanged.
+
 | Scenario | Target and action |
 |---|---|
 | single-node crash | Predetermined replica SIGKILL, preserved storage, restart same ID at heal |

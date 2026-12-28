@@ -235,7 +235,8 @@ The original per-attempt `check` and `report` commands also work independently.
 primary warm-up before the 60-second measurement. Use `readiness-t1.json` as the base
 for a diagnostic configuration in a separate results directory. Set an explicitly
 chosen pilot rate and protocol. A longer diagnostic can set `diagnosticMeasureEnd`
-in seconds without changing the warm-up or fault schedule. Reuse an existing
+in seconds without changing the warm-up or fault schedule. The fault cooldown
+ends ten seconds after the effective measurement end. Reuse an existing
 matching WAN audit by making its `network-audits` directory available under the
 chosen results root.
 
@@ -268,6 +269,51 @@ Keep an approved extension in a separate descriptor and frozen file, and set
 `extensionOf` to its parent plan's frozen SHA-256. Reports show successful latency with
 success rates and separate scheduler delays, the client outstanding limit, and sampled
 host pressure. These observations help diagnose overload during the pilot.
+
+### Reuse calibration evidence with owner approval
+
+Exact identities are the default. Inspect current identities without running trials
+using `--print-identities`. Original identities are the directory names under
+`$R/calibration`. Keep the original calibrations and attempts under the same results root.
+
+```sh
+bench calibrate "$S" --group performance --policy "$POLICY" --results "$R" --print-identities
+```
+
+Save a JSON list of approvals, one object per current calibration identity. For example,
+replace the two digests below with the current and original 64-character identities:
+
+```json
+[
+  {
+    "currentIdentity": "CURRENT_IDENTITY",
+    "originalIdentity": "ORIGINAL_IDENTITY",
+    "mode": "capacity",
+    "changes": ["execution"],
+    "reason": "Owner reviewed the image change and confirmed that this protocol cell's execution and measurement are compatible."
+  }
+]
+```
+
+Use `"mode": "trials"` with an `"attempts": ["RUN_ID/attempt-001"]` list to reuse only
+the selected completed trials when a search requests equivalent conditions.
+Use `execution` for explicitly reviewed execution provenance changes, `search`
+for search policy changes, and `measurement` or `acceptance` when the retained
+raw evidence must be reprocessed. List every applicable category. Workload,
+resource limits, network settings, timing, trial rate or concurrency, seed,
+and requested leader still have to match. Capacity reuse also requires the
+same passing rate, independent confirmation and observed upper bound under
+the current criteria. A missing artifact or incompatible trial blocks reuse.
+Other cells use their exact evidence or follow the normal calibration search.
+Keep the approval file with the plan. Outputs reference the original evidence
+and preserve its run IDs and verdicts.
+
+```sh
+bench calibrate "$S" --group performance --policy "$POLICY" --results "$R" \
+  --reuse "$R/reuse-approvals.json" --stop-file "$R/STOP"
+bench generate-plan "$S" "$R/draft.json" --policy "$POLICY" --results "$R" \
+  --reuse "$R/reuse-approvals.json"
+```
 
 ## Development
 

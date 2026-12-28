@@ -205,6 +205,8 @@ class Plan:
             if self.smoke or "calibration" in self.config or type(end) is not int or end < self.timeline["measureEnd"]:
                 raise ValueError("diagnosticMeasureEnd must extend a production workload outside calibration")
             self.timeline["measureEnd"] = end
+            if "cooldownEnd" in self.timeline:
+                self.timeline["cooldownEnd"] = end + 10
         self.closed_loop = self.config.get("closedLoopConcurrency", 0) if self.smoke else 0
         if not 0 <= self.closed_loop <= self.config["clientLimits"]["outstanding"]:
             raise ValueError("Invalid closed-loop smoke concurrency")
@@ -1307,6 +1309,8 @@ def main():
         if name == "calibrate":
             sub.add_argument("--policy", type=Path, required=True)
             sub.add_argument("--group", action="append", default=[])
+            sub.add_argument("--reuse", type=Path, help="Explicit calibration reuse approvals")
+            sub.add_argument("--print-identities", action="store_true", help="Inspect identities without running trials")
     for name in ("generate-plan", "freeze-plan", "list-batches", "status"):
         sub = commands.add_parser(name)
         sub.add_argument("config", type=Path)
@@ -1316,6 +1320,7 @@ def main():
             sub.add_argument("--results", type=Path, default=ROOT / "results")
         if name == "generate-plan":
             sub.add_argument("--policy", type=Path)
+            sub.add_argument("--reuse", type=Path, help="Explicit calibration reuse approvals")
         if name in ("list-batches", "status"):
             sub.add_argument("--suite")
         if name == "status":
@@ -1376,18 +1381,28 @@ def main():
                 parser.error("--batch, --suite and --skip-blocked require a generated plan")
             run_suite(args.config, args.results, args.action == "resume", args.stop_file)
     elif args.action == "calibrate":
-        from orchestrator.calibration import METHODOLOGY_NOTE, calibrate, load_policy
-        print(METHODOLOGY_NOTE)
+        from orchestrator.calibration import (METHODOLOGY_NOTE, calibrate, calibration_host,
+                                              calibration_identity, load_policy, load_reuse)
         policy = load_policy(args.policy)
+        reuse = load_reuse(args.reuse)
+        if not args.print_identities:
+            print(METHODOLOGY_NOTE)
         if args.group:
             from orchestrator.campaign import calibrate_groups
-            calibrate_groups(args.config, args.group, policy, args.results, args.stop_file)
+            calibrate_groups(args.config, args.group, policy, args.results, args.stop_file, reuse,
+                             print_identities=args.print_identities)
+        elif args.print_identities:
+            base = Plan(args.config)
+            base = Plan.from_config(dict(base.config, networkManifest=str(base.network_path)))
+            identity = calibration_identity(base, policy, calibration_host(base, args.results))
+            print(json.dumps({"identity": config_digest(identity), "definition": identity}))
         else:
-            print(calibrate(Plan(args.config), policy, args.results, args.stop_file))
+            print(calibrate(Plan(args.config), policy, args.results, args.stop_file, reuse=reuse))
     elif args.action == "generate-plan":
-        from orchestrator.calibration import load_policy
+        from orchestrator.calibration import load_policy, load_reuse
         from orchestrator.campaign import generate, write_new
-        plan = generate(args.config, args.results, load_policy(args.policy) if args.policy else None)
+        plan = generate(args.config, args.results, load_policy(args.policy) if args.policy else None,
+                        reuse=load_reuse(args.reuse))
         write_new(args.output, plan)
         print(f"{args.output}: {len(plan['runs'])} unique runs across {len(plan['batches'])} batches")
     elif args.action == "freeze-plan":

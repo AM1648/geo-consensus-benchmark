@@ -15,6 +15,15 @@ PRODUCTION = Path("configurations/experiments/raft-t1-pilot.json").resolve()
 
 
 class CampaignTests(unittest.TestCase):
+    def test_diagnostic_fault_extension_preserves_ten_seconds_of_cooldown(self):
+        config = json.loads(PRODUCTION.read_text())
+        config["fault"] = {"kind": "node-crash", "node": 0}
+        normal = Plan.from_config(config).timeline
+        extended = Plan.from_config(dict(config, diagnosticMeasureEnd=200)).timeline
+        self.assertEqual(normal, {"warmup": 35, "referenceStart": 35, "inject": 65, "heal": 85,
+                                  "measureEnd": 175, "cooldownEnd": 185})
+        self.assertEqual(extended, dict(normal, measureEnd=200, cooldownEnd=210))
+
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
