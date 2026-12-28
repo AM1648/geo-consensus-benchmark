@@ -244,6 +244,11 @@ After admission, use the measured `geoconsensus:m7-corrective` image and the che
 calibration policy. Use the same persistent results directory for calibration, plan
 generation and execution. Capacity-based plan generation requires matching
 retained capacities with a passing independent-seed confirmation.
+The calibration starts from half the healthy closed-loop estimate, then expands
+or descends before refining a bracket. It can reject a service-unsustainable
+confirmation and confirm a lower candidate using the same independent seed,
+up to three confirmations total. Live output shows the trial, phase countdown,
+evidence reuse, and service and generator limits.
 
 ```sh
 bench() { python3 -m orchestrator.bench "$@"; }
@@ -269,6 +274,12 @@ Keep an approved extension in a separate descriptor and frozen file, and set
 `extensionOf` to its parent plan's frozen SHA-256. Reports show successful latency with
 success rates and separate scheduler delays, the client outstanding limit, and sampled
 host pressure. These observations help diagnose overload during the pilot.
+
+If a run reports `QUALIFICATION_REQUIRED`, make the matching passing audit
+available under `$R/network-audits` and resume with the same command. If the
+profile no longer has valid evidence, use `orchestrator.network_audit` with that
+profile, the approved WAN policy and the same results root. The prerequisite
+stop preserves the attempt and consumes no infrastructure retries.
 
 ### Reuse calibration evidence with owner approval
 

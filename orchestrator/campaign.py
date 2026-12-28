@@ -8,7 +8,7 @@ import random
 import re
 from tempfile import NamedTemporaryFile
 
-from orchestrator.bench import (NETWORK, PERFORMANCE_WARMUP, PROTOCOLS, Plan, attempt_status, config_digest,
+from orchestrator.bench import (NETWORK, PERFORMANCE_WARMUP, PROTOCOLS, Plan, announce, attempt_status, config_digest,
                                image_identity, run_saved)
 from orchestrator.calibration import (INCONCLUSIVE_EVIDENCE, INCONCLUSIVE_GENERATOR, METHODOLOGY_NOTE,
                                      SUSTAINABLE, UNSUSTAINABLE, approved_source, calibrate,
@@ -130,24 +130,23 @@ def calibrate_groups(path, names, policy, results, stop_file, reuse=None, *, pri
     spec = read_spec(path)
     groups = {group["id"]: group for group in spec["groups"]}
     require(set(names) <= groups.keys(), "Unknown calibration comparison group")
-    visited = set()
-    environment = None
+    selected = {}
     for name in dict.fromkeys(names):
         for plan in calibration_cells(path, spec, groups[name]):
-            if stop_file is not None and stop_file.exists():
-                return
-            key = config_digest(plan.config)
-            if key in visited:
-                continue
-            visited.add(key)
-            if environment is None:
-                environment = calibration_host(plan, results)
-            if print_identities:
-                identity = calibration_identity(plan, policy, environment)
-                print(json.dumps({"identity": config_digest(identity), "definition": identity}))
-                continue
-            print(f"{name}: {plan.protocol} {plan.config['topology']} {plan.config['workload']}", flush=True)
-            print(calibrate(plan, policy, results, stop_file, environment, reuse), flush=True)
+            selected.setdefault(config_digest(plan.config), (name, plan))
+    environment = None
+    for index, (name, plan) in enumerate(selected.values(), 1):
+        if stop_file is not None and stop_file.exists():
+            return
+        if environment is None:
+            environment = calibration_host(plan, results)
+        if print_identities:
+            identity = calibration_identity(plan, policy, environment)
+            print(json.dumps({"identity": config_digest(identity), "definition": identity}))
+            continue
+        announce(f"Cell {index}/{len(selected)} | {name} | {plan.protocol} {plan.config['topology']} "
+                 f"| {plan.config['workload']}")
+        announce(str(calibrate(plan, policy, results, stop_file, environment, reuse)))
 
 
 def calibration_capacity(plan, results, identity, approval=None):
@@ -204,21 +203,29 @@ def calibration_capacity(plan, results, identity, approval=None):
         evidence[index] = row
     rate = capacity["sustainableOfferedRate"]
     search = [row for row in evidence if row["stage"] == "open-loop-validation"]
+    rejected = [row for row, _ in confirmations[:-1]]
+    rejected_rates = [row["offeredRate"] for row in rejected]
+    classification = lambda row: row.get("validation", {}).get("classification")
+    passing = {row["offeredRate"] for row in search if classification(row) == SUSTAINABLE}
     require(type(rate) in (int, float) and math.isfinite(rate) and rate > 0
             and (not direct or policy["minimumRate"] <= rate <= policy["maximumRate"])
-            and rate == max((row["offeredRate"] for row in search
-                             if row.get("validation", {}).get("classification") == SUSTAINABLE),
-                            default=None), f"Invalid sustainable rate: {artifact}")
-    require(len(confirmations) == 1, f"Missing independent rate confirmation: {artifact}")
-    confirmed, effective = confirmations[0]
-    trial = effective["config"]
-    require(confirmed["offeredRate"] == trial["workload"]["globalRate"] == rate
-            and trial["workload"]["seed"] == identity["confirmationWorkloadSeed"]
-            and trial["environmentSeed"] == plan.environment_seed
-            and (plan.wpaxos or effective["requestedInitialLeader"] == plan.preferred)
-            and confirmed.get("validation", {}).get("classification") == SUSTAINABLE,
-            f"Invalid independent rate confirmation: {artifact}")
-    bound = min((row for row in search if row.get("validation", {}).get("classification") == UNSUSTAINABLE
+            and rate == max(passing.difference(rejected_rates), default=None),
+            f"Invalid sustainable rate: {artifact}")
+    require(1 <= len(confirmations) <= 3, f"Missing or excessive independent rate confirmations: {artifact}")
+    require(rejected_rates == sorted(set(rejected_rates), reverse=True)
+            and all(row["offeredRate"] > rate and row["offeredRate"] in passing
+                    and classification(row) == UNSUSTAINABLE for row in rejected),
+            f"Invalid rejected confirmation sequence: {artifact}")
+    for index, (confirmed, effective) in enumerate(confirmations):
+        trial = effective["config"]
+        require(confirmed["offeredRate"] == trial["workload"]["globalRate"]
+                and trial["workload"]["seed"] == identity["confirmationWorkloadSeed"]
+                and trial["environmentSeed"] == plan.environment_seed
+                and (plan.wpaxos or effective["requestedInitialLeader"] == plan.preferred)
+                and (index < len(rejected) or confirmed["offeredRate"] == rate
+                     and classification(confirmed) == SUSTAINABLE),
+                f"Invalid independent rate confirmation: {artifact}")
+    bound = min((row for row in search + rejected if classification(row) == UNSUSTAINABLE
                  and row["offeredRate"] > rate), key=lambda row: row["offeredRate"], default=None)
     failed = bound["offeredRate"] if bound else None
     require(failed == capacity.get("failedUpperBound"), f"Invalid failing upper bound: {artifact}")
@@ -512,20 +519,31 @@ def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
     if first is not None and any(plan["batchSuites"][name] != first for name in names):
         pending = [row for row in status(plan, results, suite=first) if row["state"] != "COMPLETED"]
         require(not pending, f"Complete {first} before running later suites ({len(pending)} outstanding)")
-    for run_id in (run_id for name in names for run_id in plan["batches"][name]):
-        if stop_file is not None and stop_file.exists():
-            print(f"Stopped between runs: {stop_file}", flush=True)
-            return
-        effective = plan["runs"][run_id]
-        require_pass = plan["purpose"] == "primary"
-        existing = attempt_status(results, run_id, effective, plan["maxInfrastructureAttempts"], require_pass)
-        if skip_blocked and existing["state"] in ("FAILED", "BLOCKED"):
-            print(f"{run_id} {existing['state']}: {existing['reason']}", flush=True)
-            continue
-        print(f"{run_id} {existing['state']} {effective.get('protocol', 'raft')}", flush=True)
-        attempt = run_saved(Plan.from_effective(effective), results, plan["maxInfrastructureAttempts"],
-                            effective, require_pass, stop_file)
-        if attempt is None:
-            print(f"Stopped between attempts: {stop_file}", flush=True)
-            return
-        print(attempt, flush=True)
+    total = sum(len(plan["batches"][name]) for name in names)
+    completed = 0
+    for batch_name in names:
+        batch_runs = plan["batches"][batch_name]
+        label = plan.get("batchSuites", {}).get(batch_name, "pilot")
+        for index, run_id in enumerate(batch_runs, 1):
+            if stop_file is not None and stop_file.exists():
+                announce(f"Stopped between runs: {stop_file}")
+                return
+            completed += 1
+            effective = plan["runs"][run_id]
+            config = effective["config"]
+            require_pass = plan["purpose"] == "primary"
+            existing = attempt_status(results, run_id, effective, plan["maxInfrastructureAttempts"], require_pass)
+            announce(f"{label} | {batch_name} {index}/{len(batch_runs)} | run {completed}/{total} | "
+                     f"{config.get('protocol', 'raft')} {config['topology']} | {config['workload']} | {run_id}")
+            if skip_blocked and existing["state"] in ("FAILED", "BLOCKED"):
+                announce(f"  skipped {existing['state']}: {existing['reason']}")
+                continue
+            if existing["state"] == "COMPLETED":
+                announce(f"  reused completed attempt: {existing['completed']['attempt']}")
+                continue
+            attempt = run_saved(Plan.from_effective(effective), results, plan["maxInfrastructureAttempts"],
+                                effective, require_pass, stop_file)
+            if attempt is None:
+                announce(f"Stopped between attempts: {stop_file}")
+                return
+            announce(f"  completed: {attempt}")

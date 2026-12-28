@@ -32,14 +32,30 @@ fails the client process.
 
 CAL-001 [F] For each required (protocol, topology, configured keyspace, mix, popularity including Zipf exponent, locality) run closed-loop per-region concurrency sweep 8,16,32,64,128,256,512,1024; common 35 s warm-up and 30 s exploratory measurement per step, plateau when two successive increases improve throughput by less than 5%; 60 s confirmation. Reaching cap without plateau gives lower bound, not proven saturation. Use identical resource profile; fresh state for each independent run. Capture achieved throughput and saturation limitations.
 
+Select the largest healthy, sustainable measured throughput. If confirmation
+fails, try the next best healthy measurement at a lower concurrency. Probe
+unused lower levels from 1, 2 and 4 if needed. A passing closed-loop
+confirmation supplies the starting throughput estimate.
+
 Consecutive zero-throughput steps count as a lack of improvement. If eight per region already
 shows overload or the first two increases reveal a plateau, also test one, two and four per region.
 Confirm for 60 seconds at the concurrency with the highest measured completion throughput. Break ties in favor
 of lower concurrency.
 
-CAL-002 [F] Open-loop validation of estimated capacity for 60 s: at least 99% successes among actual scheduled logical arrivals, zero client-capacity rejections, scheduler p99 delay <=5 ms, no sustained backlog growth. Use 10% search steps and a backlog slope limit of 0.05 outstanding requests/s. Independently confirm the highest passing offered rate for 60 s with a separate workload seed and the same requested initial leader, replica and shaping seeds, topology and resources. A failed or inconclusive confirmation leaves capacity unresolved. Record highest validated sustainable offered rate S, failed bounds, raw results and capacity limits. No universal p99 SLO. No claim of exact theoretical capacity; rates are measured estimates/lower bounds. If no valid positive rate, block affected suite instead of fabricating capacity. Rate selection in EXPERIMENT_SPEC.
+CAL-002 [F] Open-loop validation of estimated capacity for 60 s: at least 99% successes among actual scheduled logical arrivals, zero client-capacity rejections, scheduler p99 delay <=5 ms, no sustained backlog growth. The backlog slope limit is 0.05 outstanding requests/s. Start at half the healthy closed-loop estimate. Multiply the last passing rate by 1.5 until a limiting trial, or halve before the first pass after unsustainable or generator-limited outcomes. Once bracketed, bisect until the gap is within 10% of the passing rate or there is no distinct integer rate. Honor the configured rate limits and one search budget across all refinements, with no duplicate offered rates in the search.
 
-Report nominal rate, actual scheduled and issued counts, successes, timeouts, rejections, generator delay and unresolved outcomes independently. Classify open-loop trials as sustainable, unsustainable, inconclusive from generator scheduling, inconclusive from missing cohort evidence, or invalid from infrastructure failure. An outstanding-request rejection with healthy scheduling can indicate downstream overload. Only valid unsustainable trials establish an upper bound. An inconclusive scheduling trial permits at most one lower diagnostic probe when no passing rate exists. Exhausted infrastructure retries block the calibration and preserve previously observed rates. An untested ceiling or highest passing trial without an observed failing bound is a lower bound. Record both open-loop seeds, confirmation outcome and timings with the capacity identity.
+Independently confirm the best passing candidate for 60 s with a separate fixed
+workload seed and the same requested initial leader, replica and shaping seeds,
+topology and resources. A service failure rejects that candidate and permits
+refinement below it. Use at most three confirmations. An inconclusive or
+infrastructure-invalid confirmation blocks validation. Record the sustainable
+offered rate, original search passes, all rejected confirmations, observed failing
+bounds and raw results. No universal p99 SLO. Rates are measured estimates. A
+positive independently confirmed result without an observed failing upper bound
+is a lower bound. If no valid positive rate, block the affected suite. See
+EXPERIMENT_SPEC for primary rate selection.
+
+Report nominal rate, actual scheduled and issued counts, successes, timeouts, rejections, generator delay and unresolved outcomes independently. Classify open-loop trials as sustainable, unsustainable, inconclusive from generator scheduling, inconclusive from missing cohort evidence, or invalid from infrastructure failure. An outstanding-request rejection with healthy scheduling can indicate downstream overload. Only valid unsustainable trials establish a service upper bound. Generator scheduling limitations constrain further probes but do not establish a service bound. Exhausted infrastructure retries block the calibration and preserve previously observed rates. Record both open-loop seeds, confirmation outcomes and timings with the capacity identity.
 
 Calibration reuse defaults to exact identity. The owner may explicitly approve an
 original and current identity pair for one protocol cell and select a validated

@@ -14,6 +14,58 @@ def state(code=0, running=False, oom=False):
 
 
 class ProcessFailureTests(unittest.TestCase):
+    def test_missing_qualification_stops_before_replica_startup(self):
+        from contextlib import nullcontext
+        from orchestrator.bench import Plan, QualificationRequired, attempt_status, identify, run
+
+        plan = Plan(Path("configurations/experiments/raft-t1-pilot.json"))
+        with TemporaryDirectory() as tmp, patch("orchestrator.bench.image_identity",
+                return_value={"id": "test"}), patch("orchestrator.bench.host_lock", side_effect=nullcontext), \
+                patch("orchestrator.bench.host_evidence", return_value={"physicalQualificationBlockers": []}), \
+                patch("orchestrator.bench.network_qualification_key", return_value={"bootId": "test"}), \
+                patch("orchestrator.bench.render") as render:
+            results = Path(tmp)
+            run_id, effective = identify(plan)
+            with self.assertRaisesRegex(QualificationRequired, "Use the same --results"):
+                run(plan, results)
+            render.assert_not_called()
+            status = attempt_status(results, run_id, effective, 1)
+            self.assertEqual(status["attempts"][0]["status"], "QUALIFICATION_REQUIRED")
+            self.assertEqual(status["remainingInfrastructureAttempts"], 1)
+
+    def test_qualification_prerequisite_can_resume_without_consuming_retries(self):
+        from orchestrator.bench import (QUALIFICATION_ERROR, QualificationRequired, attempt_status,
+                                        config_digest, json_write, run_saved)
+
+        with TemporaryDirectory() as tmp:
+            results = Path(tmp)
+            effective = {"image": {"id": "test"}, "members": [{"id": 0}]}
+            run_id = config_digest(effective)[:20]
+            old = results / "runs" / run_id / "attempt-001"
+            old.mkdir(parents=True)
+            status = {"status": "AMBIGUOUS", "schemaVersion": 2, "correctness": "NOT_CHECKED",
+                      "endedEpochNs": 10, "error": f"RuntimeError: {QUALIFICATION_ERROR}"}
+            json_write(old / "status.json", status)
+            env = {"qdiscsBefore": {}, "processChecks": {"beforeCleanup": {"node-0": state(running=True)}}}
+            json_write(old / "env.json", dict(env, startMonoNs=20))
+            self.assertEqual(attempt_status(results, run_id, effective, 1)["state"], "BLOCKED")
+            json_write(old / "env.json", env)
+            saved_status = (old / "status.json").read_bytes()
+            self.assertEqual(attempt_status(results, run_id, effective, 1)["state"], "PENDING")
+            new = old.with_name("attempt-002")
+            new.mkdir()
+            json_write(new / "status.json", {"status": "QUALIFICATION_REQUIRED", "schemaVersion": 2})
+            state_after = attempt_status(results, run_id, effective, 1)
+            self.assertEqual((state_after["state"], state_after["remainingInfrastructureAttempts"]), ("PENDING", 1))
+            with patch("orchestrator.bench.run", side_effect=QualificationRequired(QUALIFICATION_ERROR)) as launch:
+                with self.assertRaises(QualificationRequired):
+                    run_saved(None, results, 1, effective)
+                launch.assert_called_once()
+            with patch("orchestrator.bench.run", return_value=new) as launch:
+                self.assertEqual(run_saved(None, results, 1, effective), new)
+                launch.assert_called_once()
+            self.assertEqual((old / "status.json").read_bytes(), saved_status)
+
     def test_wpaxos_capture_samples_before_restart_and_releases_catchup_afterward(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

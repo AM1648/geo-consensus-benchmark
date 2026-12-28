@@ -55,7 +55,7 @@ class QualificationReuseTests(unittest.TestCase):
         import json
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from orchestrator.bench import find_qualification, sha
+        from orchestrator.bench import QualificationRequired, find_qualification, sha
 
         evidence = {"0": {"classes": ["htb rate 10Gbit"], "filters": [], "seedSupported": False,
                           "qdiscs": [{"handle": "1:", "kind": "htb", "options": {"direct_packets_stat": 1}}]}}
@@ -72,6 +72,7 @@ class QualificationReuseTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 find_qualification(root, key, evidence)
             passing = save("aaa-20261223T010000", "PASS")
+            self.assertEqual(find_qualification(root, dict(key, containerTc=None))["path"], str(passing))
             runtime = json.loads(json.dumps(evidence))
             runtime["0"]["qdiscs"][0]["options"]["direct_packets_stat"] = 20
             self.assertEqual(find_qualification(root, key, runtime), {"path": str(passing), "sha256": sha(passing)})
@@ -82,5 +83,7 @@ class QualificationReuseTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 find_qualification(root, key, runtime)
             save("000-20261223T020000", "FAIL")
+            with self.assertRaises(QualificationRequired):
+                find_qualification(root, dict(key, containerTc=None))
             with self.assertRaises(RuntimeError):
                 find_qualification(root, key, evidence)

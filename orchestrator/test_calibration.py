@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from orchestrator.bench import InfrastructureFailure, config_digest, run_saved, run_with_attempt_budget
 from orchestrator.calibration import (CONCURRENCY, INCONCLUSIVE_GENERATOR, INVALID_INFRASTRUCTURE,
-                                      SUSTAINABLE, UNSUSTAINABLE, criteria, sweep, validate_rates)
+                                      SUSTAINABLE, UNSUSTAINABLE, adaptive_search, closed_estimate, criteria, sweep)
 
 
 class CalibrationTests(unittest.TestCase):
@@ -22,63 +22,68 @@ class CalibrationTests(unittest.TestCase):
 
     def test_sweep_requires_two_consecutive_small_improvements(self):
         measurements = iter([100, 125, 128, 129])
-        limit, plateau, samples = sweep(lambda c: {"completionThroughputPerSecond": next(measurements)})
-        self.assertEqual(limit, 64)
+        plateau, samples = sweep(lambda c: {"completionThroughputPerSecond": next(measurements)})
         self.assertTrue(plateau)
         self.assertEqual(len(samples), 4)
 
-    def test_incomplete_saturation_produces_a_lower_bound(self):
-        limit, plateau, samples = sweep(lambda concurrency: {"completionThroughputPerSecond": concurrency})
-        self.assertEqual(limit, CONCURRENCY[-1])
-        self.assertFalse(plateau)
-        self.assertEqual(len(samples), len(CONCURRENCY))
+    def test_closed_estimate_excludes_unsustainable_sweep_and_confirms_lower_concurrency(self):
+        attempts = []
 
-    def test_sweep_stops_after_consecutive_zero_rates_and_confirms_the_peak(self):
-        measurements = iter([40.0, 0.0, 0.0, 25.0, 41.0, 41.0])
-        concurrency, plateau, samples = sweep(lambda concurrency: {"completionThroughputPerSecond": next(measurements)})
-        self.assertEqual(concurrency, 2)
-        self.assertTrue(plateau)
-        self.assertEqual([row["concurrencyPerRegion"] for row in samples], [8, 16, 32, 1, 2, 4])
+        def measure(stage, concurrency):
+            attempts.append((stage, concurrency))
+            throughput = {8: 59, 4: 45, 2: 40, 1: 20}[concurrency]
+            fails = concurrency == 8 or (stage == "closed-loop-confirmation" and concurrency == 4)
+            return {"completionThroughputPerSecond": throughput, "classification": UNSUSTAINABLE if fails else SUSTAINABLE}
 
-    def test_saturated_start_probes_lower_concurrency_immediately(self):
-        def measure(concurrency):
-            return {"completionThroughputPerSecond": 30 - abs(4 - concurrency),
-                    "classification": UNSUSTAINABLE if concurrency == 8 else SUSTAINABLE}
-
-        best, plateau, samples = sweep(measure)
-        self.assertEqual(best, 4)
+        rate, plateau, samples = closed_estimate(measure, lambda _: None)
+        self.assertEqual(rate, 40)
         self.assertFalse(plateau)
         self.assertEqual([row["concurrencyPerRegion"] for row in samples], [8, 1, 2, 4])
+        self.assertEqual(attempts[-2:], [("closed-loop-confirmation", 4), ("closed-loop-confirmation", 2)])
 
-    def test_open_loop_records_failure_and_validated_lower_bound(self):
-        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
-        best, upper, observations = validate_rates(
-            100, policy, lambda rate: {"classification": SUSTAINABLE if rate <= 92 else UNSUSTAINABLE})
-        self.assertEqual((best, upper), (90, 100))
-        self.assertEqual([x["offeredRate"] for x in observations], [100, 90])
+    def test_open_loop_halves_expands_and_refines_without_duplicate_probes(self):
+        policy = {"minimumRate": 1, "maximumRate": 200, "growthFactor": 1.5, "maxOpenTrials": 12}
+        best, upper, highest, search, confirmations, blocked = adaptive_search(
+            200, policy, lambda r: {"classification": SUSTAINABLE if r <= 65 else UNSUSTAINABLE},
+            lambda _: {"classification": SUSTAINABLE})
+        self.assertEqual((best, upper, highest, blocked), (62, 68, 62, None))
+        self.assertEqual([x["offeredRate"] for x in search], [100, 50, 75, 62, 68])
+        self.assertEqual([x["offeredRate"] for x in confirmations], [62])
 
-    def test_generator_limits_get_at_most_one_lower_probe_without_becoming_a_bound(self):
-        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
-        best, upper, observations = validate_rates(
-            100, policy, lambda rate: {"classification": INCONCLUSIVE_GENERATOR})
-        self.assertEqual((best, upper), (None, None))
-        self.assertEqual([x["offeredRate"] for x in observations], [100, 90])
+    def test_generator_failures_allow_descent_without_becoming_a_service_bound(self):
+        policy = {"minimumRate": 1, "maximumRate": 120, "growthFactor": 1.5, "maxOpenTrials": 8}
+        best, upper, _, search, _, blocked = adaptive_search(
+            160, policy, lambda r: {"classification": INCONCLUSIVE_GENERATOR if r > 20 else SUSTAINABLE},
+            lambda _: {"classification": SUSTAINABLE})
+        self.assertEqual((best, upper, blocked), (20, None, None))
+        self.assertEqual([x["offeredRate"] for x in search][:3], [80, 40, 20])
 
-    def test_infrastructure_and_generator_stop_search_above_existing_passing_rate(self):
-        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
-        for outcome in (INVALID_INFRASTRUCTURE, INCONCLUSIVE_GENERATOR):
-            with self.subTest(outcome=outcome):
-                trials = iter([SUSTAINABLE, outcome])
-                best, upper, observations = validate_rates(100, policy, lambda _: {"classification": next(trials)})
-                self.assertEqual((best, upper), (100, None))
-                self.assertEqual([x["classification"] for x in observations], [SUSTAINABLE, outcome])
+    def test_infrastructure_failure_blocks_even_with_a_passing_observation(self):
+        policy = {"minimumRate": 1, "maximumRate": 120, "growthFactor": 1.5, "maxOpenTrials": 8}
+        trials = iter([SUSTAINABLE, INVALID_INFRASTRUCTURE])
+        best, upper, highest, _, confirmations, blocked = adaptive_search(
+            100, policy, lambda _: {"classification": next(trials)},
+            lambda _: self.fail("Invalid infrastructure must block confirmation"))
+        self.assertEqual((best, upper, highest, confirmations), (None, None, 50, []))
+        self.assertIn(INVALID_INFRASTRUCTURE, blocked)
 
-    def test_passing_fallback_does_not_reapproach_a_generator_limited_rate(self):
-        policy = {"minimumRate": 10, "maximumRate": 120, "growthFactor": 1.1, "maxOpenTrials": 8}
-        trials = iter([INCONCLUSIVE_GENERATOR, SUSTAINABLE])
-        best, upper, observations = validate_rates(100, policy, lambda _: {"classification": next(trials)})
-        self.assertEqual((best, upper), (90, None))
-        self.assertEqual([x["offeredRate"] for x in observations], [100, 90])
+    def test_rejected_confirmation_refines_lower_and_preserves_service_bound(self):
+        policy = {"minimumRate": 1, "maximumRate": 60, "growthFactor": 1.5, "maxOpenTrials": 20}
+        best, upper, highest, search, confirm, blocked = adaptive_search(
+            60, policy, lambda _: {"classification": SUSTAINABLE},
+            lambda r: {"classification": SUSTAINABLE if r < 60 else UNSUSTAINABLE})
+        self.assertEqual((best, upper, highest, blocked), (56, 60, 60, None))
+        self.assertEqual([x["offeredRate"] for x in confirm], [60, 56])
+        self.assertEqual(len({x["offeredRate"] for x in search}), len(search))
+
+    def test_confirms_at_most_three_rates_with_one_search_budget(self):
+        policy = {"minimumRate": 1, "maximumRate": 60, "growthFactor": 1.5, "maxOpenTrials": 20}
+        best, _, _, search, confirm, blocked = adaptive_search(
+            60, policy, lambda _: {"classification": SUSTAINABLE}, lambda _: {"classification": UNSUSTAINABLE})
+        self.assertIsNone(best)
+        self.assertEqual(len(confirm), 3)
+        self.assertLessEqual(len(search), policy["maxOpenTrials"])
+        self.assertIn("Three", blocked)
 
     def test_client_capacity_rejection_can_reflect_downstream_overload(self):
         summary = {"cohorts": [{"operation": "all", "region": "all", "offered": 1000, "successes": 999,
@@ -157,7 +162,7 @@ class CalibrationResumeTests(unittest.TestCase):
                      "observedNodes": [m["id"] for m in base.members]}
             summary = {"leadership": {"verifiedBeforeWorkload": leader, "warmup": phase, "measurement": phase},
                        "cohorts": [{"operation": "all", "region": "all", "offered": 100, "successes": 100,
-                                    "completionThroughputPerSecond": 40, "arrivalGoodputPerSecond": 40,
+                                    "completionThroughputPerSecond": 80, "arrivalGoodputPerSecond": 40,
                                     "outcomes": {}, "schedulerP99LagNs": 100}]}
             rows = []
             for index, (stage, concurrency, rate) in enumerate((
@@ -197,7 +202,8 @@ class CalibrationResumeTests(unittest.TestCase):
             revised = calibration_identity(base, dict(policy, maxOpenTrials=2), {"tooling": "revised"})
             selections = [str(Path(row["attempt"]).relative_to(results / "runs")) for row in rows]
             replay = dict(approval, currentIdentity=config_digest(revised), mode="trials", attempts=selections)
-            with patch("orchestrator.calibration.sweep", return_value=(8, True, [])):
+            with patch("orchestrator.calibration.sweep", return_value=(True, [{"concurrencyPerRegion": 8,
+                    "classification": SUSTAINABLE, "completionThroughputPerSecond": 80}])):
                 artifact = calibrate(base, revised["policy"], results, environment=revised["environment"],
                                      reuse={replay["currentIdentity"]: replay})
             replayed = json.loads((artifact / "measurements.json").read_text())
@@ -287,7 +293,7 @@ class CalibrationResumeTests(unittest.TestCase):
             (artifact / "measurements.json").unlink()
             self.assertEqual(calibrate(base, policy, results, environment={"bootId": "first"}), artifact)
             capacity = json.loads((artifact / "capacity.json").read_text())
-            self.assertEqual(capacity["sustainableOfferedRate"], 40)
+            self.assertEqual(capacity["sustainableOfferedRate"], 20)
             self.assertEqual(calls, ["closed-loop-sweep"] * 7 +
                              ["closed-loop-confirmation", "open-loop-validation", "open-loop-confirmation"])
             calibrate(base, policy, results, environment={"bootId": "first"})
@@ -304,6 +310,6 @@ class CalibrationResumeTests(unittest.TestCase):
             capacity = json.loads((failed / "capacity.json").read_text())
             self.assertEqual(capacity["status"], "BLOCKED")
             self.assertIsNone(capacity["sustainableOfferedRate"])
-            self.assertIsNone(capacity["failedUpperBound"])
-            self.assertEqual(capacity["highestPassingSearchRate"], 40)
+            self.assertEqual(capacity["failedUpperBound"], 20)
+            self.assertEqual(capacity["highestPassingSearchRate"], 20)
             self.assertEqual(capacity["openConfirmation"]["classification"], UNSUSTAINABLE)

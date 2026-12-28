@@ -14,6 +14,7 @@ import selectors
 import shlex
 import statistics
 import subprocess
+from threading import Event, Thread
 import time
 
 from orchestrator.network import Matrix, PING_REPLY, PING_TOTAL, clear_partition, drop_filter, representative_pairs
@@ -639,23 +640,73 @@ def qdisc_configuration(evidence):
             for node, value in evidence.items()}
 
 
-def find_qualification(results, key, qdiscs_before):
-    expected = qdisc_configuration(qdiscs_before)
+QUALIFICATION_ERROR = "No matching passing network qualification. Run orchestrator.network_audit for this profile."
+
+
+class QualificationRequired(RuntimeError):
+    """A missing or incompatible qualification must be fixed before running."""
+
+
+def find_qualification(results, key, qdiscs_before=None):
+    expected = qdisc_configuration(qdiscs_before) if qdiscs_before is not None else None
+    checked_tools = set()
     paths = results.resolve().glob("network-audits/*/audit.json")
     # Audit directory suffix is its UTC start time, independent of the run/config hash.
     for path in sorted(paths, key=lambda p: p.parent.name.rsplit("-", 1)[-1], reverse=True):
-        report = json.loads(path.read_text())
-        if report.get("qualificationKey") != key:
+        try:
+            report = json.loads(path.read_text())
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise QualificationRequired(f"{QUALIFICATION_ERROR} Cannot read {path}: {error}") from error
+        if not isinstance(report, dict) or not isinstance(report.get("qualificationKey"), dict):
             continue
-        if (report.get("status") == "PASS" and "qdiscsBefore" in report
-                and qdisc_configuration(report["qdiscsBefore"]) == expected):
-            return {"path": str(path), "sha256": sha(path)}
-        break
-    raise RuntimeError("No matching passing network qualification. Run orchestrator.network_audit for this profile.")
+        observed = report.get("qualificationKey") or {}
+        if expected is None:
+            if {k: v for k, v in observed.items() if k != "containerTc"} != {
+                    k: v for k, v in key.items() if k != "containerTc"}:
+                continue
+            tools = observed.get("containerTc")
+            if tools in checked_tools:
+                continue
+            checked_tools.add(tools)
+        elif observed != key:
+            continue
+        if report.get("status") == "PASS" and isinstance(report.get("qdiscsBefore"), dict):
+            try:
+                if expected is None or qdisc_configuration(report["qdiscsBefore"]) == expected:
+                    return {"path": str(path), "sha256": sha(path)}
+            except (TypeError, KeyError) as error:
+                raise QualificationRequired(f"{QUALIFICATION_ERROR} Invalid qdisc evidence in {path}.") from error
+        if expected is not None:
+            break
+    raise QualificationRequired(QUALIFICATION_ERROR)
 
 
 def sleep_until(deadline):
     time.sleep(max(0, deadline - time.monotonic()))
+
+
+def announce(message):
+    print(message, flush=True)
+
+
+def workload_progress(epoch, timeline, done):
+    phases = [(0, "warm-up"), (timeline["warmup"], "measurement")]
+    if "inject" in timeline:
+        phases.extend(((timeline["inject"], "fault window"), (timeline["heal"], "recovery measurement")))
+    end = timeline["measureEnd"]
+    phases.append((end, "cooldown/drain"))
+    for (begin, label), finish in zip(phases, [start for start, _ in phases[1:]]
+                                     + [timeline.get("cooldownEnd", end + 20)]):
+        if done.wait(max(0, epoch + begin - time.monotonic())):
+            return
+        while not done.is_set():
+            now = time.monotonic()
+            remaining = epoch + finish - now
+            if remaining <= 0:
+                break
+            announce(f"  {label} | workload {now - epoch:.0f}s elapsed, {math.ceil(remaining)}s to phase end")
+            if done.wait(min(30, remaining)):
+                return
 
 
 def partition_batches(compose, members, target_ids, *, heal):
@@ -754,6 +805,7 @@ def target_observations(directory, members, cutoff):
 
 def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     sleep_until(epoch_s + plan.timeline["inject"])
+    announce(f"  injecting {plan.kind} at workload +{time.monotonic() - epoch_s:.1f}s")
     checkpoint("beforeFault")
     progress = compose.progress()
     latest = {row["node"]: row for row in progress}
@@ -813,6 +865,7 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     event["injectedMonoNs"] = time.monotonic_ns()
     json_write(compose.directory / "fault.json", event)
     sleep_until(epoch_s + plan.timeline["heal"])
+    announce(f"  initiating recovery at workload +{time.monotonic() - epoch_s:.1f}s")
     checkpoint("beforeHeal")
     target_ids = {m["id"] for m in target}
     frontier_samples = {row["node"]: row for row in compose.progress() if row["node"] not in target_ids}
@@ -936,7 +989,12 @@ def run(plan, results, expected=None, reuse=None):
             phase, phase_start = next_phase, now
             json_write(directory / "timings.json", timings)
             running_status(next_phase)
+            if next_phase not in ("finished", "workloadExecution"):
+                announce(f"  {next_phase} | attempt {(now - started['startedMonoNs']) / 1e9:.0f}s elapsed")
         running_status(phase)
+        announce(f"  {run_id}/{directory.name} startup")
+        workload_done = Event()
+        ticker = None
         active = False
         failure = None
         failure_status = "AMBIGUOUS"
@@ -963,6 +1021,8 @@ def run(plan, results, expected=None, reuse=None):
             env.update(host_evidence(plan, base))
             if not plan.smoke and env["physicalQualificationBlockers"]:
                 raise InfrastructureFailure("; ".join(env["physicalQualificationBlockers"]))
+            if not plan.debug:
+                find_qualification(results, network_qualification_key(plan, env, None))
             if not plan.debug:
                 (directory / "network.json").write_bytes(plan.network_path.read_bytes())
             render(plan, directory, image=image)
@@ -1028,6 +1088,8 @@ def run(plan, results, expected=None, reuse=None):
             temporary.replace(directory / "sync" / "start-epoch-ms")
             advance("workloadExecution")
             env["workloadHostSamples"] = {"start": host_activity_sample()}
+            ticker = Thread(target=workload_progress, args=(epoch_s, plan.timeline, workload_done), daemon=True)
+            ticker.start()
             restored = None
             if plan.kind != "none":
                 try:
@@ -1049,6 +1111,7 @@ def run(plan, results, expected=None, reuse=None):
                 if "cooldownEnd" in plan.timeline:
                     sleep_until(epoch_s + plan.timeline["cooldownEnd"])
                 env["workloadHostSamples"]["end"] = host_activity_sample()
+                workload_done.set()
                 checkpoint("afterWorkload")
                 if exits.stdout.split() != ["0"] * len(clients):
                     raise AttemptFailure("AMBIGUOUS", "Unexpected client wait results")
@@ -1114,18 +1177,24 @@ def run(plan, results, expected=None, reuse=None):
             failure_status, failure = error.status, str(error)
         except InfrastructureFailure as error:
             failure_status, failure = "INFRA_FAILED", str(error)
+        except QualificationRequired as error:
+            failure_status, failure = "QUALIFICATION_REQUIRED", str(error)
         except Exception as error:
             failure = f"{type(error).__name__}: {error}"
             if isinstance(error, subprocess.CalledProcessError):
                 failure += "\n" + (error.stderr or error.stdout or "")
         finally:
+            workload_done.set()
+            if ticker is not None:
+                ticker.join()
             advance("cleanup")
             if active:
                 try:
                     checkpoint("beforeCleanup")
                 except AttemptFailure as error:
                     if failure_status != "INTERRUPTED" and (failure is None or
-                            failure_status == "INFRA_FAILED" or error.status == "PROTOCOL_FAILED"):
+                            failure_status in ("INFRA_FAILED", "QUALIFICATION_REQUIRED")
+                            or error.status == "PROTOCOL_FAILED"):
                         failure_status = error.status
                         failure = f"{failure}; {error}" if failure else str(error)
                 except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError) as error:
@@ -1148,6 +1217,8 @@ def run(plan, results, expected=None, reuse=None):
             json_write(directory / "status.json", {"schemaVersion": 2, "status": status, "error": failure,
                         "correctness": correctness, **started, "endedEpochNs": time.time_ns(),
                         **({"cleanupError": env["cleanupError"]} if env.get("cleanupError") else {})})
+            announce(f"  {directory.name} {status} | {(time.monotonic_ns() - started['startedMonoNs']) / 1e9:.0f}s"
+                     + (f" | {failure}" if failure else f" | correctness {correctness}"))
         if correctness == "FAIL":
             raise RuntimeError(f"{directory}: {plan.protocol} failed linearizability checking")
         if env.get("cleanupError"):
@@ -1155,6 +1226,8 @@ def run(plan, results, expected=None, reuse=None):
         if failure:
             if failure_status == "INFRA_FAILED":
                 raise InfrastructureFailure(f"{directory}: {failure}")
+            if failure_status == "QUALIFICATION_REQUIRED":
+                raise QualificationRequired(f"{directory}: {failure} Use the same --results {results.resolve()}.")
             raise AttemptFailure(failure_status, f"{directory}: {failure}")
         return directory
 
@@ -1177,6 +1250,21 @@ def process_token(pid):
         return None if tail[0] == "Z" else f"{boot}:{tail[19]}"
     except (OSError, IndexError):
         return None
+
+
+def legacy_qualification_stop(row, effective):
+    if (row["status"] != "AMBIGUOUS" or row.get("schemaVersion") != 2
+            or row.get("error") != f"RuntimeError: {QUALIFICATION_ERROR}"
+            or row.get("correctness") != "NOT_CHECKED" or not row.get("endedEpochNs")):
+        return False
+    directory = Path(row["attempt"])
+    env = json.loads((directory / "env.json").read_text()) if (directory / "env.json").is_file() else {}
+    states = env.get("processChecks", {}).get("beforeCleanup", {})
+    expected_nodes = {f"node-{m['id']}" for m in effective.get("members", [])}
+    return (bool(expected_nodes) and states.keys() == expected_nodes
+            and all(state.get("Running") and state.get("Status") == "running" for state in states.values())
+            and "qdiscsBefore" in env and "startMonoNs" not in env and not env.get("cleanupError")
+            and not (directory / "sync/start-epoch-ms").exists())
 
 
 def attempt_status(results, run_id, effective, maximum, require_pass=False):
@@ -1209,7 +1297,8 @@ def attempt_status(results, run_id, effective, maximum, require_pass=False):
             if not config.is_file() or config_digest(json.loads(config.read_text())) != config_digest(effective):
                 return dict(result, state="BLOCKED", reason="Retained attempt configuration does not match")
             completed.append(row)
-        elif status not in ("INTERRUPTED", "INFRA_FAILED"):
+        elif status not in ("INTERRUPTED", "INFRA_FAILED", "QUALIFICATION_REQUIRED") and not (
+                legacy_qualification_stop(row, effective)):
             return dict(result, state="BLOCKED", reason=row.get("error") or status)
     if active:
         elapsed = (time.monotonic_ns() - active["startedMonoNs"] if "startedMonoNs" in active
@@ -1255,7 +1344,8 @@ def run_saved(plan, results, maximum, expected, require_pass=False, stop_file=No
             return None
         try:
             attempt = run(plan, results, expected, reuse=(maximum, require_pass))
-        except InfrastructureFailure:
+        except InfrastructureFailure as failure:
+            announce(f"  Infrastructure retry for {run_id}: {failure}")
             continue
         if not require_pass:
             return attempt
@@ -1407,7 +1497,9 @@ def main():
             identity = calibration_identity(base, policy, calibration_host(base, args.results))
             print(json.dumps({"identity": config_digest(identity), "definition": identity}))
         else:
-            print(calibrate(Plan(args.config), policy, args.results, args.stop_file, reuse=reuse))
+            base = Plan(args.config)
+            announce(f"Cell 1/1 | {base.protocol} {base.config['topology']} | {base.config['workload']}")
+            print(calibrate(base, policy, args.results, args.stop_file, reuse=reuse))
     elif args.action == "generate-plan":
         from orchestrator.calibration import load_policy, load_reuse
         from orchestrator.campaign import generate, write_new

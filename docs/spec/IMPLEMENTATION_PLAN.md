@@ -369,4 +369,16 @@ review.
 - [x] Correct extended diagnostic fault cooldown and add explicit, scoped calibration evidence reuse.
 - [x] Add read-only evidence export for full results trees or selected runs and calibrations.
 
+## M8 — Experiments and analysis
+
+- [x] Inspect the five initial T1 calibrations, implement bounded adaptive search,
+  add live progress, and make qualification prerequisites resumable.
+- [ ] Review the scoped reuse approvals and complete the four unresolved T1 cells.
+
+The first five cells took 118.2 minutes over 53 completed attempts. Multi-Paxos
+validated 27 ops/s. The high-load Raft, GeoLM and WPaxos attempts were
+generator-inconclusive. Flexible Multi-Paxos recovered steady progress after
+second 50 in its failed 29 ops/s confirmation, while the full measurement had
+97.75% success. Reassess startup at the revised rates before changing the workload schedule.
+
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

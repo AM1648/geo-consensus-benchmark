@@ -186,7 +186,7 @@ class CampaignTests(unittest.TestCase):
 
     def test_fraction_uses_only_matching_validated_capacity_with_retained_evidence(self):
         from orchestrator.calibration import calibration_identity
-        from orchestrator.campaign import calibration_cells, read_spec
+        from orchestrator.campaign import calibration_capacity, calibration_cells, read_spec
 
         self.spec["baseConfig"] = str(PRODUCTION)
         self.spec["calibrationSeed"] = 25
@@ -204,14 +204,20 @@ class CampaignTests(unittest.TestCase):
                 artifact = self.root / "calibration" / key
                 artifact.mkdir(parents=True)
                 json_write(artifact / "identity.json", identity)
-                json_write(artifact / "capacity.json", {"status": "VALIDATED", "sustainableOfferedRate": rate,
-                                                         "calibrationIdentity": key})
+                record = {"status": "VALIDATED", "sustainableOfferedRate": rate, "calibrationIdentity": key}
                 rows = []
-                for stage in ("open-loop-validation", "open-loop-confirmation"):
+                trials = [("open-loop-validation", rate, "SUSTAINABLE"),
+                          ("open-loop-confirmation", rate, "SUSTAINABLE")]
+                if not base.wpaxos:
+                    record["failedUpperBound"] = rate + 5
+                    trials = [("open-loop-validation", rate + 5, "SUSTAINABLE"),
+                              ("open-loop-confirmation", rate + 5, "UNSUSTAINABLE")] + trials
+                json_write(artifact / "capacity.json", record)
+                for stage, offered, verdict in trials:
                     config = dict(base.config, calibration={"phase": stage, "identity": key},
                                   initialLeader=base.preferred, environmentSeed=base.seed)
                     seed = base.seed if stage == "open-loop-validation" else identity["confirmationWorkloadSeed"]
-                    config["workload"] = dict(config["workload"], globalRate=rate, seed=seed)
+                    config["workload"] = dict(config["workload"], globalRate=offered, seed=seed)
                     effective = Plan.from_config(config).effective(IMAGE)
                     attempt = self.root / "runs" / config_digest(effective)[:20] / "attempt-001"
                     for index in range(len(base.regions)):
@@ -221,9 +227,11 @@ class CampaignTests(unittest.TestCase):
                     json_write(attempt / "config.json", effective)
                     json_write(attempt / "status.json", {"status": "COMPLETED"})
                     json_write(attempt / "summary.json", {})
-                    rows.append({"stage": stage, "attempt": str(attempt), "offeredRate": rate,
-                                 "validation": {"classification": "SUSTAINABLE"}})
+                    rows.append({"stage": stage, "attempt": str(attempt), "offeredRate": offered,
+                                 "validation": {"classification": verdict}})
                 json_write(artifact / "measurements.json", rows)
+                self.assertEqual(calibration_capacity(base, self.root, identity)["failedUpperBound"],
+                                 record.get("failedUpperBound"))
             plan = generate(self.spec_path, self.root, policy, inspect=lambda image: IMAGE)
             self.assertEqual({e["config"]["workload"]["globalRate"] for e in plan["runs"].values()}, {15})
             self.assertEqual(len(plan["groups"][0]["rateSelection"]["capacities"]), 2)
