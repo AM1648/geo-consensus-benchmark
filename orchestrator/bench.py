@@ -1335,8 +1335,18 @@ def main():
         else:
             sub.add_argument("--seconds", type=int, default=DEFAULT_SECONDS)
             sub.add_argument("--max-operations-per-key", type=int, default=DEFAULT_MAX_OPERATIONS)
+    sub = commands.add_parser("export-evidence", help="Archive retained evidence without running experiments")
+    sub.add_argument("--results", type=Path, required=True)
+    sub.add_argument("--output", type=Path, required=True)
+    sub.add_argument("--run", action="append", default=[], metavar="RUN_ID")
+    sub.add_argument("--calibration", action="append", default=[], metavar="CALIBRATION_ID")
+    sub.add_argument("--full-logs", action="store_true")
     args = parser.parse_args()
-    if args.action == "check":
+    if args.action == "export-evidence":
+        from orchestrator.evidence import export
+        count = export(args.results, args.output, args.run, args.calibration, args.full_logs)
+        print(f"{args.output}: {count} attempts, {args.output.stat().st_size:,} bytes")
+    elif args.action == "check":
         attempt = args.attempt.resolve()
         if not attempt.is_dir():
             parser.error("check requires an existing attempt directory")

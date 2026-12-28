@@ -367,5 +367,6 @@ evidence supports beginning the five T1 baseline calibration cells after owner
 review.
 
 - [x] Correct extended diagnostic fault cooldown and add explicit, scoped calibration evidence reuse.
+- [x] Add read-only evidence export for full results trees or selected runs and calibrations.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

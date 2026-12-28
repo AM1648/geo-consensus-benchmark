@@ -315,6 +315,24 @@ bench generate-plan "$S" "$R/draft.json" --policy "$POLICY" --results "$R" \
   --reuse "$R/reuse-approvals.json"
 ```
 
+### Export retained evidence
+
+```sh
+python3 -m orchestrator.bench export-evidence --results results/primary --output benchmark-evidence.zip
+python3 -m orchestrator.bench export-evidence --results results/primary --output selected-evidence.zip \
+  --run "$RUN_ID" --calibration "$CALIBRATION_ID" --full-logs
+```
+
+Omit both selectors to export the results tree, or repeat either selector.
+Selected calibrations include referenced attempts and the evidence behind
+reuse approvals. The ZIP preserves paths relative to the results root and adds
+`_export/attempt-inventory.csv`, `_export/missing-artifacts.csv`, and
+`_export/SHA256SUMS`. Default logs omit repetitive lines backed by structured
+evidence from completed runs and passing network audits. Use `--full-logs` for
+the original retained logs. Both modes exclude WALs, snapshots, Docker layers,
+and build caches. Docker and experiment execution are unnecessary. Use a new ZIP
+path and export after the batch pauses for a consistent view of its files.
+
 ## Development
 
 Install a Java 21 JDK. The Gradle Wrapper downloads the pinned Gradle distribution on
