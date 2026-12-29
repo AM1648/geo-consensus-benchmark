@@ -6,6 +6,7 @@ import unittest
 from zipfile import ZipFile
 
 from orchestrator.evidence import export
+from orchestrator.session import execution, list_sessions, mark, record_attempt, record_calibration, record_reuse
 
 
 class EvidenceExportTests(unittest.TestCase):
@@ -78,3 +79,43 @@ class EvidenceExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown run"):
             export(self.results, self.directory / "missing.zip", runs=["unknown"])
         self.assertFalse((self.directory / "missing.zip").exists())
+
+    def test_sessions_select_exact_new_attempts_and_keep_reuse_references(self):
+        self.put("calibration/cell/identity.json", {})
+        self.put("calibration/cell/policy.json", {})
+        self.put("calibration/cell/measurements.json", [])
+        self.put("calibration/cell/capacity.json", {})
+        config = self.results / "plan.json"
+        with execution(self.results, "calibrate", config):
+            record_attempt(self.results / self.complete)
+            record_reuse(self.results / self.failed, {"validation": {"classification": "UNSUSTAINABLE"}})
+            record_calibration("cell", status="PAUSED", trial={"offeredRate": 27})
+            mark("PAUSED")
+        first = list_sessions(self.results)[0]
+        self.assertEqual((first["status"], first["attempts"], first["reused"]), ("PAUSED", 1, 1))
+
+        with execution(self.results, "resume", config):
+            record_attempt(self.results / "runs/unselected/attempt-001")
+            record_reuse(self.results / self.complete)
+            record_attempt(self.results / "runs/absent/attempt-001")
+        second = next(row for row in list_sessions(self.results) if row["action"] == "resume")
+
+        output = self.directory / "session.zip"
+        identifiers = [first["id"], second["id"]]
+        self.assertEqual(export(self.results, output, sessions=identifiers), 2)
+        with ZipFile(output) as archive:
+            names = archive.namelist()
+            self.assertIn(f"{self.complete}/status.json", names)
+            self.assertIn("calibration/cell/identity.json", names)
+            self.assertNotIn(f"{self.failed}/status.json", names)
+            excluded = archive.read("_export/excluded-historical-attempts.csv")
+            self.assertIn(self.failed.encode(), excluded)
+            self.assertNotIn(self.complete.encode(), excluded)
+            self.assertIn(b"runs/absent/attempt-001", archive.read("_export/missing-artifacts.csv"))
+            manifest = archive.read(f"sessions/{first['id']}.json")
+            self.assertIn(b"UNSUSTAINABLE", manifest)
+            self.assertIn(b'"offeredRate": 27', manifest)
+        output = self.directory / "session-full.zip"
+        self.assertEqual(export(self.results, output, sessions=identifiers, include_reused=True), 3)
+        with ZipFile(output) as archive:
+            self.assertIn(f"{self.failed}/status.json", archive.namelist())

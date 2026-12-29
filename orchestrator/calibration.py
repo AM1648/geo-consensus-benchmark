@@ -9,6 +9,7 @@ import random
 import re
 import statistics
 
+from orchestrator import session
 from orchestrator.bench import (CALIBRATION_MEASUREMENT_SECONDS, CALIBRATION_SWEEP_SECONDS, PERFORMANCE_WARMUP,
                                InfrastructureFailure, Plan, QualificationRequired, announce, attempt_status, config_digest,
                                host_evidence, identify, json_write, run_saved, sha)
@@ -451,6 +452,7 @@ def calibrate(base, policy, results, stop_file=None, environment=None, reuse=Non
     environment = calibration_host(base, results) if environment is None else environment
     identity = calibration_identity(base, policy, environment)
     key = config_digest(identity)
+    session.record_calibration(key, status="RUNNING")
     artifact = results.resolve() / "calibration" / key
     artifact.mkdir(parents=True, exist_ok=True)
     with (artifact / ".lock").open("a") as lock:
@@ -465,6 +467,10 @@ def calibrate(base, policy, results, stop_file=None, environment=None, reuse=Non
             json_write(artifact / "identity.json", identity)
             json_write(artifact / "policy.json", policy)
             json_write(artifact / "reuse.json", record["reuse"])
+            for attempt in record["reuse"]["evidenceAttempts"]:
+                session.record_reuse(attempt)
+            session.record_calibration(key, status="VALIDATED", sustainableOfferedRate=record["passing"],
+                                       failedUpperBound=record["failedUpperBound"], reuse=record["reuse"])
             announce(f"  VALIDATED {record['passing']} ops/s | reused capacity {record['reuse']['originalIdentity']}")
             return artifact
         return run_calibration(base, results, policy, identity, key, artifact, stop_file,
@@ -496,6 +502,10 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file, a
         rows.append(entry)
         json_write(artifact / "measurements.json", rows)
         validation = entry["validation"]
+        trial = {k: entry[k] for k in ("stage", "concurrencyPerRegion", "offeredRate", "workloadSeed",
+                                      "environmentSeed", "runId", "attempt", "measurement")
+                 if k in entry}
+        session.record_calibration(key, trial=dict(trial, validation=validation))
         stats = entry.get("measurement")
         observed = ""
         if stats is not None:
@@ -526,6 +536,7 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file, a
                     raise Stopped()
                 entry.update(check_reused_trial(results, attempt, approval, identity, original, expected))
                 entry.update(attempt=str(attempt), reuse=approval)
+                session.record_reuse(attempt, {"validation": entry["validation"], "approval": approval["originalIdentity"]})
                 return finish_trial(entry, f"reused approved evidence {attempt.parent.name}/{attempt.name}")
             announce("  reuse exact completed trial" if previous["state"] == "COMPLETED" else
                      f"  run {run_id} | {previous['state']}")
@@ -593,6 +604,11 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file, a
     finally:
         if result.get("status"):
             json_write(artifact / "capacity.json", result)
+            session.record_calibration(key, **{k: result[k] for k in
+                                       ("status", "reason", "sustainableOfferedRate", "failedUpperBound",
+                                        "highestPassingSearchRate", "capacityIsLowerBound") if k in result})
+            if result["status"] in ("PAUSED", "BLOCKED"):
+                session.mark(result["status"])
             rate = result["sustainableOfferedRate"]
             detail = f"{rate} ops/s" if rate is not None else result.get("reason", "resumable")
             announce(f"Calibration {result['status']} | {detail}" +

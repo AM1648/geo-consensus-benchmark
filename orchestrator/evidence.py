@@ -9,6 +9,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from orchestrator.session import manifest_path
+
 
 BULK = {".git", ".gradle", "__pycache__", "build", "cache", "snapshots", "wal", "docker-layers"}
 FORMATS = {".json", ".jsonl", ".csv", ".yaml", ".yml", ".properties", ".txt", ".log", ".out",
@@ -116,7 +118,37 @@ def csv_bytes(header, rows):
     return stream.getvalue().encode()
 
 
-def export(results, output, runs=(), calibrations=(), full_logs=False):
+def session_paths(results, paths, attempt_dirs, identifiers, include_reused):
+    chosen, requested, reused, missing = set(), set(), set(), []
+    for identifier in dict.fromkeys(identifiers):
+        manifest = manifest_path(results, identifier).relative_to(results)
+        if manifest not in paths:
+            raise ValueError(f"Unknown session ID: {identifier}")
+        data = json.loads(paths[manifest].read_text())
+        chosen.add(manifest)
+        requested.update(Path(path) for path in data["attempts"])
+        reused.update(Path(path) for path in data["reused"])
+        for key in data["calibrations"]:
+            folder = Path("calibration") / key
+            for name in ("identity.json", "policy.json"):
+                artifact = folder / name
+                if artifact in paths:
+                    chosen.add(artifact)
+                else:
+                    missing.append(("calibration", key, name))
+        config = Path(data["config"])
+        if config.is_relative_to(results) and config.relative_to(results) in paths:
+            chosen.add(config.relative_to(results))
+    if include_reused:
+        requested.update(reused)
+    for attempt in sorted((requested | reused) - attempt_dirs):
+        missing.append(("attempt", str(attempt), "Referenced evidence directory unavailable"))
+    requested.intersection_update(attempt_dirs)
+    chosen.update(path for path in paths if requested.intersection(path.parents))
+    return chosen, requested, reused & attempt_dirs, missing
+
+
+def export(results, output, runs=(), calibrations=(), full_logs=False, *, sessions=(), include_reused=False):
     results = results.resolve()
     output = output.absolute()
     if not results.is_dir():
@@ -139,10 +171,19 @@ def export(results, output, runs=(), calibrations=(), full_logs=False):
             audits.setdefault(relative.parent.name, []).append(relative.parent)
 
     missing = []
+    all_attempt_dirs = attempt_dirs
+    reused = set()
     if runs or calibrations:
         chosen, missing, attempt_dirs = scoped_paths(paths, attempt_dirs, runs, calibrations)
+    elif sessions:
+        chosen, attempt_dirs = set(), set()
     else:
         chosen = set(paths)
+    if sessions:
+        additions, selected, reused, unavailable = session_paths(results, paths, all_attempt_dirs, sessions, include_reused)
+        chosen.update(additions)
+        attempt_dirs.update(selected)
+        missing.extend(unavailable)
     for folder in sorted({p for path in chosen for p in path.parents if p.parent.name == "calibration"}):
         expected = ("reuse.json",) if folder / "reuse.json" in paths and folder / "capacity.json" not in paths else (
             "identity.json", "policy.json", "measurements.json", "capacity.json")
@@ -225,6 +266,9 @@ def export(results, output, runs=(), calibrations=(), full_logs=False):
              "image", "calibration_identity", "compose_log"), inventory),
         "_export/missing-artifacts.csv": csv_bytes(("scope", "path_or_identity", "artifact"), sorted(set(missing))),
     }
+    if sessions:
+        generated["_export/excluded-historical-attempts.csv"] = csv_bytes(
+            ("path", "reason"), ((str(attempt), "historical reuse reference") for attempt in sorted(reused - attempt_dirs)))
     # Publish atomically without replacing an earlier export.
     with NamedTemporaryFile(dir=output.parent) as temp:
         with ZipFile(temp, "w", ZIP_DEFLATED, compresslevel=3) as archive:

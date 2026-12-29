@@ -1,7 +1,7 @@
 """Run a fixed-membership consensus experiment with Docker Compose."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import ipaddress
@@ -17,6 +17,7 @@ import subprocess
 from threading import Event, Thread
 import time
 
+from orchestrator import session
 from orchestrator.network import Matrix, PING_REPLY, PING_TOTAL, clear_partition, drop_filter, representative_pairs
 from orchestrator.checker import DEFAULT_MAX_OPERATIONS, DEFAULT_SECONDS, check_run
 from orchestrator.report import write_report
@@ -954,7 +955,10 @@ def run(plan, results, expected=None, reuse=None):
             maximum, require_pass = reuse
             state = attempt_status(results, run_id, effective, maximum, require_pass)
             if state["state"] == "COMPLETED":
-                return Path(state["completed"]["attempt"])
+                attempt_path = Path(state["completed"]["attempt"])
+                session.record_reuse(attempt_path, {k: state["completed"][k] for k in ("recheck",)
+                                                    if k in state["completed"]})
+                return attempt_path
             if state["state"] != "PENDING":
                 raise RuntimeError(f"Run {run_id}: {state['state']}: {state.get('reason', 'already running')}")
         base = results.resolve() / "runs" / run_id
@@ -975,6 +979,7 @@ def run(plan, results, expected=None, reuse=None):
                                      "correctness": "NOT_CHECKED", "endedEpochNs": time.time_ns()})
         directory = base / f"attempt-{attempt:03d}"
         directory.mkdir()
+        session.record_attempt(directory)
         compose = Compose(directory, f"geo-{run_id}-{attempt}")
         json_write(directory / "config.json", effective)
         env = {}
@@ -1232,6 +1237,7 @@ def run(plan, results, expected=None, reuse=None):
             if failure_status == "INFRA_FAILED":
                 raise InfrastructureFailure(f"{directory}: {failure}")
             if failure_status == "QUALIFICATION_REQUIRED":
+                session.mark("BLOCKED")
                 raise QualificationRequired(f"{directory}: {failure} Use the same --results {results.resolve()}.")
             raise AttemptFailure(failure_status, f"{directory}: {failure}")
         return directory
@@ -1340,12 +1346,16 @@ def run_saved(plan, results, maximum, expected, require_pass=False, stop_file=No
     for _ in range(maximum):
         state = attempt_status(results, run_id, expected, maximum, require_pass)
         if state["state"] == "COMPLETED":
-            return Path(state["completed"]["attempt"])
+            attempt_path = Path(state["completed"]["attempt"])
+            session.record_reuse(attempt_path, {k: state["completed"][k] for k in ("recheck",)
+                                                if k in state["completed"]})
+            return attempt_path
         if state.get("infrastructureBudgetExhausted"):
             raise InfrastructureFailure(f"Run {run_id}: {state['reason']}")
         if state["state"] != "PENDING":
             raise RuntimeError(f"Run {run_id}: {state['state']}: {state.get('reason', 'already running')}")
         if stop_file is not None and stop_file.exists():
+            session.mark("PAUSED")
             return None
         try:
             attempt = run(plan, results, expected, reuse=(maximum, require_pass))
@@ -1371,6 +1381,7 @@ def run_suite(path, results, resume=False, stop_file=None):
         raise ValueError("Suite requires an explicit positive infrastructure attempt budget")
     for entry in plan["runs"]:
         if stop_file is not None and stop_file.exists():
+            session.mark("PAUSED")
             break
         if isinstance(entry, str):
             entry = {"config": entry}
@@ -1436,10 +1447,25 @@ def main():
     sub.add_argument("--run", action="append", default=[], metavar="RUN_ID")
     sub.add_argument("--calibration", action="append", default=[], metavar="CALIBRATION_ID")
     sub.add_argument("--full-logs", action="store_true")
+    sub.add_argument("--session", action="append", default=[], metavar="SESSION_ID")
+    sub.add_argument("--include-reused", action="store_true", help="Include historical raw evidence referenced by sessions")
+    sub = commands.add_parser("list-sessions", help="List retained execution session manifests")
+    sub.add_argument("--results", type=Path, default=ROOT / "results")
     args = parser.parse_args()
-    if args.action == "export-evidence":
+    track = args.action in ("run", "run-suite", "resume") or (args.action == "calibrate" and not args.print_identities)
+    with session.execution(args.results, args.action, args.config) if track else nullcontext():
+        dispatch(args, parser)
+
+
+def dispatch(args, parser):
+    if args.action == "list-sessions":
+        print(json.dumps(session.list_sessions(args.results), indent=2))
+    elif args.action == "export-evidence":
         from orchestrator.evidence import export
-        count = export(args.results, args.output, args.run, args.calibration, args.full_logs)
+        if args.include_reused and not args.session:
+            parser.error("--include-reused requires --session")
+        count = export(args.results, args.output, args.run, args.calibration, args.full_logs,
+                       sessions=args.session, include_reused=args.include_reused)
         print(f"{args.output}: {count} attempts, {args.output.stat().st_size:,} bytes")
     elif args.action == "check":
         attempt = args.attempt.resolve()

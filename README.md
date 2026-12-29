@@ -370,7 +370,19 @@ python3 -m orchestrator.bench export-evidence --results results/primary --output
   --run "$RUN_ID" --calibration "$CALIBRATION_ID" --full-logs
 ```
 
-Omit both selectors to export the results tree, or repeat either selector.
+Omit selectors to export the results tree. A run, suite, resume or calibration
+invocation prints its session ID and an export command. Repeat `--session`
+to combine invocations. Session archives include newly executed attempts, their
+manifests and calibration identity and policy files. Reused attempt references and
+verdicts stay in the manifests. Add `--include-reused` to include their raw evidence.
+Intentionally excluded historical attempts appear separately from missing artifacts.
+
+```sh
+python3 -m orchestrator.bench list-sessions --results "$R"
+python3 -m orchestrator.bench export-evidence --results "$R" \
+  --session "$SESSION_ID" --output m8-ramp-diagnostic-evidence.zip
+```
+
 Selected calibrations include referenced attempts and the evidence behind
 reuse approvals. The ZIP preserves paths relative to the results root and adds
 `_export/attempt-inventory.csv`, `_export/missing-artifacts.csv`, and

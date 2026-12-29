@@ -376,6 +376,7 @@ review.
 - [x] Complete independent T1 baseline confirmations. Non-ramp capacities are
   61, 53, 27, 27 and 29 ops/s in protocol order, with WPaxos a lower bound.
 - [x] Prepare the five matched open-loop ramp diagnostics for owner execution.
+- [x] Add per-invocation session manifests and selective session export.
 - [ ] Review the ramp diagnostics before choosing the warm-up policy for remaining cells.
 
 The first five cells took 118.2 minutes over 53 completed attempts. Multi-Paxos

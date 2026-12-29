@@ -78,6 +78,11 @@ manifest. Selected calibrations include referenced trial attempts and reused
 sources. Full logs are optional. Persistent replica data and build artifacts
 remain on the benchmark host.
 
+Execution session manifests in `results/sessions` track newly started attempts,
+reused evidence and calibration verdicts without adding fields to experiment
+identities. Session exports select exact attempt paths. Historical reused raw
+evidence is opt-in and its omission is recorded separately from missing files.
+
 The runner emits one-second client buckets and measurement-cohort summaries. Optional versioned
 Parquet exports retain mergeable microsecond histograms and categorical counts. Node progress
 samples provide cumulative message/byte, WAL and proposal timing counters plus the term, leader and

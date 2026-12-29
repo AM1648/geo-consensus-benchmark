@@ -8,6 +8,7 @@ import random
 import re
 from tempfile import NamedTemporaryFile
 
+from orchestrator import session
 from orchestrator.bench import (NETWORK, PERFORMANCE_WARMUP, PROTOCOLS, Plan, announce, attempt_status, config_digest,
                                image_identity, run_saved)
 from orchestrator.calibration import (INCONCLUSIVE_EVIDENCE, INCONCLUSIVE_GENERATOR, METHODOLOGY_NOTE,
@@ -137,6 +138,8 @@ def calibrate_groups(path, names, policy, results, stop_file, reuse=None, *, pri
     environment = None
     for index, (name, plan) in enumerate(selected.values(), 1):
         if stop_file is not None and stop_file.exists():
+            if not print_identities:
+                session.mark("PAUSED")
             return
         if environment is None:
             environment = calibration_host(plan, results)
@@ -526,6 +529,7 @@ def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
         label = plan.get("batchSuites", {}).get(batch_name, "pilot")
         for index, run_id in enumerate(batch_runs, 1):
             if stop_file is not None and stop_file.exists():
+                session.mark("PAUSED")
                 announce(f"Stopped between runs: {stop_file}")
                 return
             completed += 1
@@ -539,6 +543,9 @@ def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
                 announce(f"  skipped {existing['state']}: {existing['reason']}")
                 continue
             if existing["state"] == "COMPLETED":
+                completed_attempt = existing["completed"]
+                session.record_reuse(completed_attempt["attempt"], {k: completed_attempt[k] for k in ("recheck",)
+                                                                    if k in completed_attempt})
                 announce(f"  reused completed attempt: {existing['completed']['attempt']}")
                 continue
             attempt = run_saved(Plan.from_effective(effective), results, plan["maxInfrastructureAttempts"],
