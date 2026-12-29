@@ -489,6 +489,7 @@ def calibrate(base, policy, results, stop_file=None, environment=None, reuse=Non
         session.record_calibration(key, tooling=provenance.name)
         approval = (reuse or {}).get(key)
         if approval:
+            session.record_calibration(key, approval=approval)
             announce(f"  approved {approval['mode']} reuse from {approval['originalIdentity']}: {approval['reason']}")
         if approval and approval["mode"] == "capacity" and not (artifact / "capacity.json").exists():
             from orchestrator.campaign import calibration_capacity

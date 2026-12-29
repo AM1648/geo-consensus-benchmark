@@ -131,6 +131,7 @@ def session_paths(results, paths, attempt_dirs, identifiers, include_reused):
         calibrations = data["calibrations"]
         source_ids = {row["approval"] for row in data["reused"].values() if row.get("approval")}
         source_ids.update(row["reuse"]["originalIdentity"] for row in calibrations.values() if row.get("reuse"))
+        source_ids.update(row["approval"]["originalIdentity"] for row in calibrations.values() if row.get("approval"))
         for key in calibrations.keys() | source_ids:
             folder = Path("calibration") / key
             record = calibrations.get(key, {})
@@ -143,8 +144,8 @@ def session_paths(results, paths, attempt_dirs, identifiers, include_reused):
                     chosen.add(artifact)
                 else:
                     missing.append(("calibration", key, name))
-            if key in source_ids and folder / "capacity.json" in paths:
-                chosen.add(folder / "capacity.json")
+            documents = ("capacity.json", "measurements.json", "reuse.json") if key in calibrations else ("capacity.json",)
+            chosen.update(folder / name for name in documents if folder / name in paths)
         config = Path(data["config"])
         if config.is_relative_to(results) and config.relative_to(results) in paths:
             chosen.add(config.relative_to(results))

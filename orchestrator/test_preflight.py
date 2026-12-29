@@ -67,22 +67,34 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(evidence["0"]["classes"], ["class htb 1:10 root"])
         self.assertTrue(evidence["0"]["seedSupported"])
 
-    def test_failed_connectivity_records_targeted_diagnostics_and_blocks_workload(self):
+    def test_targeted_checks_require_connectivity_and_unchanged_rules(self):
         members = [{"id": i, "region": str(i)} for i in range(2)]
-        plan = SimpleNamespace(debug=True, members=members, matrix=SimpleNamespace(
-            link=lambda source, target: SimpleNamespace(rtt=100)))
+        plan = SimpleNamespace(debug=True, members=members)
         compose = SimpleNamespace(node=lambda *args: subprocess.CompletedProcess([], 0, "tc version", ""))
-        env, timings = {}, {}
         failed = {"source": 1, "target": 0, "pass": False}
-        with patch("orchestrator.bench.qdiscs", return_value={}), patch("orchestrator.bench.validate_qdiscs"), \
-                patch("orchestrator.bench.preflight", return_value=[failed]), \
-                patch("orchestrator.bench.measure_peer", return_value={"pass": True}) as diagnose:
-            with self.assertRaisesRegex(InfrastructureFailure, "Representative connectivity"):
-                verify_network(compose, plan, None, env, timings)
-        diagnose.assert_called_once_with(compose, members[1], members[0], 100, 20, "0.1")
-        self.assertEqual(env["preflightEscalation"], [dict(failed, **{"pass": True})])
-        self.assertEqual(set(timings), {"networkConfigurationValidation", "networkConnectivityVerification",
-                                        "networkConditionalDiagnostics"})
+        before = {str(i): {"classes": [], "filters": [], "qdiscs": [], "seedSupported": False} for i in range(2)}
+        changed = dict(before, **{"0": dict(before["0"], classes=["changed"])})
+
+        for reply, rules, error in ((True, before, None), (False, before, "Targeted connectivity"),
+                                    (True, changed, "Shaping changed")):
+            with self.subTest(reply=reply, error=error):
+                env, timings = {}, {}
+                with patch("orchestrator.bench.qdiscs", side_effect=[before, rules]), \
+                        patch("orchestrator.bench.validate_qdiscs") as validate, \
+                        patch("orchestrator.bench.preflight", return_value=[failed]), \
+                        patch("orchestrator.bench.measure_peer", return_value={"pass": reply}) as diagnose:
+                    if error:
+                        with self.assertRaisesRegex(InfrastructureFailure, error):
+                            verify_network(compose, plan, None, env, timings)
+                    else:
+                        verify_network(compose, plan, None, env, timings)
+                        validate.assert_called_with(plan, members, before)
+                diagnose.assert_called_once_with(compose, members[1], members[0], None, 6, "0.1", min_replies=1)
+                self.assertEqual(env["preflight"], [failed])
+                self.assertEqual(env["preflightEscalation"], [{**failed, "pass": reply}])
+                self.assertEqual(bool(env.get("preflightRecovered")), error is None)
+                self.assertEqual(set(timings), {"networkConfigurationValidation", "networkConnectivityVerification",
+                                                "networkConditionalDiagnostics"})
 
     def test_confirms_only_an_rtt_miss_and_retains_both_samples(self):
         result, calls = self.run_probes(ping_result(20, 14, 106), ping_result(320, 224, 105))

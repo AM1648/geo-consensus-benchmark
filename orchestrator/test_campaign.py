@@ -15,6 +15,17 @@ PRODUCTION = Path("configurations/experiments/raft-t1-pilot.json").resolve()
 
 
 class CampaignTests(unittest.TestCase):
+    def test_primary_rejects_legacy_warmup_and_standalone_preserves_diagnostic_override(self):
+        config = json.loads(PRODUCTION.read_text())
+        primary = dict(config, primaryCampaign="test")
+        with self.assertRaisesRegex(ValueError, "Primary performance requires"):
+            Plan.from_config(primary)
+        ramped = dict(config["workload"], rampUpSeconds=20)
+        with self.assertRaisesRegex(ValueError, "Primary performance requires"):
+            Plan.from_config(dict(primary, workload=ramped, performanceWarmupSeconds=35))
+        diagnostic = Plan.from_config(dict(config, workload=ramped, performanceWarmupSeconds=90))
+        self.assertEqual(diagnostic.timeline, {"warmup": 90, "measureEnd": 150})
+
     def test_diagnostic_fault_extension_preserves_ten_seconds_of_cooldown(self):
         config = json.loads(PRODUCTION.read_text())
         config["fault"] = {"kind": "node-crash", "node": 0}

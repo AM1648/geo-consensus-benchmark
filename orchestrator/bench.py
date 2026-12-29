@@ -238,6 +238,9 @@ class Plan:
         if (type(ramp) is not int or not 0 <= ramp <= self.timeline["warmup"]
                 or ramp and self.closed_loop):
             raise ValueError("rampUpSeconds requires open-loop execution and must fit within warm-up")
+        if "primaryCampaign" in self.config and self.kind == "none" and (
+                self.config.get("performanceWarmupSeconds") != PERFORMANCE_WARMUP or ramp != OPEN_LOOP_RAMP):
+            raise ValueError("Primary performance requires an explicit 45-second warm-up with a 20-second ramp")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
                                         < self.timeline["heal"] < self.timeline["measureEnd"]):
             raise ValueError("Invalid fault window")
@@ -763,14 +766,21 @@ def verify_network(compose, plan, results, env, timings):
 
             def diagnose(row):
                 source, target = members[row["source"]], members[row["target"]]
-                expected = plan.matrix.link(source["region"], target["region"]).rtt
                 return dict(source=row["source"], target=row["target"],
-                            **measure_peer(compose, source, target, expected, 20, "0.1"))
+                            **measure_peer(compose, source, target, None, 6, "0.1", min_replies=1))
 
             with ThreadPoolExecutor(max_workers=min(12, len(failed))) as pool:
                 env["preflightEscalation"] = list(pool.map(diagnose, failed))
-        raise InfrastructureFailure("Representative connectivity failed. See the targeted probes in env.json; "
-                                    "qualify the network again if the mismatch persists.")
+            if not all(row["pass"] for row in env["preflightEscalation"]):
+                raise InfrastructureFailure("Targeted connectivity recheck failed. See env.json.")
+            affected = [members[node] for node in sorted({row[key] for row in failed for key in ("source", "target")})]
+            verified = env["qdiscsAfterConnectivityRecheck"] = qdiscs(compose, plan, affected, validate=False)
+            validate_qdiscs(plan, affected, verified)
+            before = {node: env["qdiscsBefore"][node] for node in verified}
+            if qdisc_configuration(verified) != qdisc_configuration(before):
+                raise InfrastructureFailure("Shaping changed during targeted connectivity recheck. See env.json.")
+            env["preflightRecovered"] = True
+            announce("  connectivity recovered on targeted recheck; shaping verified")
 
 
 def sleep_until(deadline):

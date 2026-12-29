@@ -94,7 +94,8 @@ class EvidenceExportTests(unittest.TestCase):
             record_attempt(self.results / self.complete)
             record_reuse(self.results / self.failed, {"validation": {"classification": "UNSUSTAINABLE"},
                                                      "approval": "source"})
-            record_calibration("cell", status="PAUSED", tooling="tooling-test.json", trial={"offeredRate": 27})
+            record_calibration("cell", status="PAUSED", tooling="tooling-test.json", trial={"offeredRate": 27},
+                               approval={"originalIdentity": "source", "mode": "trials", "reason": "matched control"})
             mark("PAUSED")
         first = list_sessions(self.results)[0]
         self.assertEqual((first["status"], first["attempts"], first["reused"]), ("PAUSED", 1, 1))
@@ -113,6 +114,8 @@ class EvidenceExportTests(unittest.TestCase):
             self.assertIn(f"{self.complete}/status.json", names)
             self.assertIn("calibration/cell/identity.json", names)
             self.assertIn("calibration/cell/tooling-test.json", names)
+            self.assertIn("calibration/cell/capacity.json", names)
+            self.assertIn("calibration/cell/measurements.json", names)
             self.assertIn("calibration/source/identity.json", names)
             self.assertNotIn("calibration/unrelated/identity.json", names)
             self.assertNotIn(f"{self.failed}/status.json", names)
@@ -123,6 +126,7 @@ class EvidenceExportTests(unittest.TestCase):
             manifest = archive.read(f"sessions/{first['id']}.json")
             self.assertIn(b"UNSUSTAINABLE", manifest)
             self.assertIn(b'"offeredRate": 27', manifest)
+            self.assertIn(b"matched control", manifest)
         output = self.directory / "session-full.zip"
         self.assertEqual(export(self.results, output, sessions=identifiers, include_reused=True), 3)
         with ZipFile(output) as archive:

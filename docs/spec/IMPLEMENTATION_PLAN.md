@@ -378,7 +378,17 @@ review.
 - [x] Prepare the five matched open-loop ramp diagnostics for owner execution.
 - [x] Add per-invocation session manifests and selective session export.
 - [x] Apply the approved 45-second open-loop warm-up and lightweight verified preflight.
-- [ ] Review one representative T1 calibration and benchmark session before the remaining cells.
+- [x] Review the representative T1 session. Raft validated 65 ops/s with a service-failing 71 ops/s bound under the 45-second warm-up.
+- [x] Prepare matched 71 and 78 ops/s Raft diagnostics with 90-second warm-up. Include current calibration records in session exports and retain recovered connectivity rechecks.
+- [ ] Review both settling diagnostics and the seven closed-loop controls before resuming calibration.
+
+The retained 78 ops/s trial ended with 100% success, 433 ms p95 and no retries for
+arrivals in the final 15 seconds. At 71 ops/s, p95 was still 3.58 seconds in that
+interval. Leader throttling and uncommitted suffixes rose early and later subsided.
+The retained closed-loop measurement arrivals were all successful without retries.
+At 8, 16 and 32 per region, the two 15-second sweep halves differed by at most
+2.7 ops/s, though low-concurrency sweeps improved later. Keep the closed-loop
+schedule and evidence pending review.
 
 The first five cells took 118.2 minutes over 53 completed attempts. Multi-Paxos
 validated 27 ops/s. The high-load Raft, GeoLM and WPaxos attempts were

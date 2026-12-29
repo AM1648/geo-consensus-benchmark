@@ -1,0 +1,53 @@
+{
+  "maxInfrastructureAttempts": 1,
+  "runs": [
+    {
+      "config": "readiness-t1.json",
+      "protocol": "raft",
+      "image": "geoconsensus:m8-ramp-diagnostic",
+      "performanceWarmupSeconds": 90,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "runId": "12fe0113b55eb36901cb",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "seed": 21,
+        "globalRate": 71,
+        "readPercent": 50,
+        "distribution": "ZIPF",
+        "locality": "LOCAL_80",
+        "keys": 1000,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 20
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "raft",
+      "image": "geoconsensus:m8-ramp-diagnostic",
+      "performanceWarmupSeconds": 90,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "runId": "50057551d45f5059e321",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "seed": 21,
+        "globalRate": 78,
+        "readPercent": 50,
+        "distribution": "ZIPF",
+        "locality": "LOCAL_80",
+        "keys": 1000,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 20
+      }
+    }
+  ]
+}

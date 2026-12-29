@@ -53,10 +53,12 @@ concurrent batches. Compare the installed settings with the intended layout and
 matching qualification. Check every directed regional pair and representative
 intra-region paths with coverage of every replica. Send three connectivity probes
 per checked path and require at least one valid reply. These probes are not RTT,
-jitter or loss qualification. A mismatch or failed path blocks workload. Retain
-the affected rules or targeted probe evidence and use comprehensive verification
-when needed. Record separate durations for configuration validation, connectivity
-and conditional diagnosis.
+jitter or loss qualification. If a path fails, retain both samples and send six
+targeted connectivity probes with the same reply floor. Continue only when every
+failed path responds and both endpoint configurations still match the initial
+verified rules. A persistent failure or shaping mismatch blocks workload. Use
+comprehensive verification when needed. Record configuration, connectivity and
+conditional diagnosis durations separately.
 
 Full qualification retains its all-pair 20-packet connectivity and RTT gate,
 eligible 320-packet RTT confirmations and long statistical RTT, jitter and loss

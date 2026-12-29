@@ -309,6 +309,40 @@ Compare the new phase timings with the retained `networkPreflight` duration.
 Qualification path and SHA-256, measured client evidence and reuse verdicts
 are in the archive. Keep the remaining calibration cells paused until review.
 
+### Run the Raft T1 settling diagnostics
+
+The two-run suite matches the retained seed-21 Raft search trials at 71 and
+78 ops/s. It ramps for 20 seconds, holds at target for 70 seconds, and measures
+from second 90 to second 150. It uses the existing image, drain, and
+qualification. Allow about six minutes total on the same host. These runs
+produce diagnostic comparisons and no capacity verdict.
+
+```sh
+R=results/m8-raft-settling
+mkdir -p "$R"
+test -e "$R/network-audits" || ln -s "$(realpath results/primary/network-audits)" "$R/network-audits"
+python3 -m orchestrator.bench resume configurations/experiments/m8-raft-settling-suite.json \
+  --results "$R" --stop-file "$R/STOP"
+python3 -m orchestrator.bench list-sessions --results "$R"
+python3 -m orchestrator.bench export-evidence --results "$R" \
+  --session "$SESSION_ID" --output m8-raft-settling-evidence.zip
+```
+
+Repeat `--session` if you resumed in a second invocation. For the seven
+closed-loop trials and the two matched open-loop controls, export these run IDs:
+
+```sh
+python3 -m orchestrator.bench export-evidence --results results/primary \
+  --run c6a4a7e415ae81aa2e31 --run 294ef83b87d14c1bc8e5 --run a819a916d7a1354cdb6e \
+  --run d3cb83b72e02e7617531 --run d2dda76ecbb7e93da71f --run 6724f2495befec86ff1c \
+  --run 676b37fe651fdad6d05c --run 12fe0113b55eb36901cb --run 50057551d45f5059e321 \
+  --output m8-raft-settling-controls.zip
+```
+
+Compare scheduled cohorts and retries in `timeseries.json` and the raw journals.
+Align `node-progress.json` with `env.json` to compare throttling, garbage collection,
+WAL synchronization and uncommitted suffix length before and during measurement.
+
 ### Reuse calibration evidence with owner approval
 
 Exact identities are the default. Inspect current identities without running trials
@@ -401,8 +435,9 @@ python3 -m orchestrator.bench export-evidence --results results/primary --output
 Omit selectors to export the results tree. A run, suite, resume or calibration
 invocation prints its session ID and an export command. Repeat `--session`
 to combine invocations. Session archives include newly executed attempts, their
-manifests and calibration identity and policy files. Reused attempt references and
-verdicts stay in the manifests. Add `--include-reused` to include their raw evidence.
+manifests and the current calibration identity, policy, capacity and measurement
+files when present. Reused attempt references, verdicts and scoped approvals stay
+in the manifests. Add `--include-reused` to include their raw evidence.
 Intentionally excluded historical attempts appear separately from missing artifacts.
 
 ```sh
