@@ -44,12 +44,14 @@ def json_write(path, data):
     temporary.replace(path)
 
 
-CLOSED_LOOP_WARMUP = 35
-PERFORMANCE_WARMUP = 45
-OPEN_LOOP_RAMP = 20
+CLOSED_LOOP_WARMUP = 60
+CLOSED_LOOP_RAMP = 20
+PERFORMANCE_WARMUP = 90
+OPEN_LOOP_RAMP = 40
+FAULT_WARMUP = 35
 CALIBRATION_SWEEP_SECONDS = 30
 CALIBRATION_MEASUREMENT_SECONDS = 60
-FAULT_TIMELINE = {"warmup": CLOSED_LOOP_WARMUP, "referenceStart": CLOSED_LOOP_WARMUP,
+FAULT_TIMELINE = {"warmup": FAULT_WARMUP, "referenceStart": FAULT_WARMUP,
                   "inject": 65, "heal": 85, "measureEnd": 175, "cooldownEnd": 185}
 LEGACY_FAULT_TIMELINE = {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120}
 
@@ -196,7 +198,7 @@ class Plan:
         if self.smoke:
             self.timeline = self.config["timelineSeconds"]
         else:
-            warmup = CLOSED_LOOP_WARMUP if self.config["workload"].get("rampUpSeconds", 0) else 10
+            warmup = 35 if self.config["workload"].get("rampUpSeconds", 0) else 10
             self.timeline = ({"warmup": warmup, "measureEnd": warmup + 60} if self.kind == "none"
                              else dict(FAULT_TIMELINE))
         if "performanceWarmupSeconds" in self.config:
@@ -212,9 +214,11 @@ class Plan:
             self.timeline["measureEnd"] = end
             if "cooldownEnd" in self.timeline:
                 self.timeline["cooldownEnd"] = end + 10
-        self.closed_loop = self.config.get("closedLoopConcurrency", 0) if self.smoke else 0
-        if not 0 <= self.closed_loop <= self.config["clientLimits"]["outstanding"]:
-            raise ValueError("Invalid closed-loop smoke concurrency")
+        self.closed_loop = self.config.get("closedLoopConcurrency", 0)
+        if not self.smoke and "closedLoopConcurrency" in self.config and (
+                self.kind != "none" or "performanceWarmupSeconds" not in self.config
+                or "primaryCampaign" in self.config or "calibration" in self.config):
+            raise ValueError("Standalone closed-loop runs require an explicit no-fault diagnostic warm-up")
         if "calibration" in self.config:
             calibration = self.config["calibration"]
             phase = calibration["phase"]
@@ -229,9 +233,17 @@ class Plan:
             duration = (CALIBRATION_SWEEP_SECONDS if phase == "closed-loop-sweep"
                         else CALIBRATION_MEASUREMENT_SECONDS)
             warmup = CLOSED_LOOP_WARMUP if self.closed_loop else PERFORMANCE_WARMUP
-            if not self.closed_loop:
+            if self.closed_loop:
+                self.config["closedLoopRampSeconds"] = CLOSED_LOOP_RAMP
+            else:
                 self.config["workload"] = dict(self.config["workload"], rampUpSeconds=OPEN_LOOP_RAMP)
             self.timeline = {"warmup": warmup, "measureEnd": warmup + duration}
+        if type(self.closed_loop) is not int or not 0 <= self.closed_loop <= self.config["clientLimits"]["outstanding"]:
+            raise ValueError("Invalid closed-loop concurrency")
+        self.closed_ramp = self.config.get("closedLoopRampSeconds", 0)
+        if (type(self.closed_ramp) is not int or not 0 <= self.closed_ramp <= self.timeline["warmup"]
+                or self.closed_ramp and not self.closed_loop):
+            raise ValueError("closedLoopRampSeconds requires closed-loop execution and must fit within warm-up")
         if not 0 <= self.timeline["warmup"] < self.timeline["measureEnd"]:
             raise ValueError("Invalid warmup or measurement end")
         ramp = self.config["workload"].get("rampUpSeconds", 0)
@@ -240,7 +252,8 @@ class Plan:
             raise ValueError("rampUpSeconds requires open-loop execution and must fit within warm-up")
         if "primaryCampaign" in self.config and self.kind == "none" and (
                 self.config.get("performanceWarmupSeconds") != PERFORMANCE_WARMUP or ramp != OPEN_LOOP_RAMP):
-            raise ValueError("Primary performance requires an explicit 45-second warm-up with a 20-second ramp")
+            raise ValueError(f"Primary performance requires an explicit {PERFORMANCE_WARMUP}-second warm-up "
+                             f"with a {OPEN_LOOP_RAMP}-second ramp")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
                                         < self.timeline["heal"] < self.timeline["measureEnd"]):
             raise ValueError("Invalid fault window")
@@ -323,7 +336,8 @@ def render(plan, directory, epoch_ms=0, image=None):
                    "outputDirectory": "/results", "startEpochMillis": epoch_ms,
                    "durationMs": round(plan.timeline["measureEnd"] * 1000), "workload": workload,
                    "limits": plan.config["clientLimits"], "members": plan.members,
-                   "closedLoopConcurrency": plan.closed_loop})
+                   "closedLoopConcurrency": plan.closed_loop,
+                   **({"closedLoopRampSeconds": plan.closed_ramp} if plan.closed_ramp else {})})
         service = service_limits(plan.client_resources)
         service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
         service.update(image=image, entrypoint=["/opt/geo/client/bin/client", "/config/client.json"],
@@ -791,8 +805,9 @@ def announce(message):
     print(message, flush=True)
 
 
-def workload_progress(epoch, timeline, done, ramp=0):
-    phases = ([(0, "warm-up ramp"), (ramp, "warm-up at full rate")] if 0 < ramp < timeline["warmup"]
+def workload_progress(epoch, timeline, done, ramp=0, closed_loop=False):
+    target = "target concurrency" if closed_loop else "full rate"
+    phases = ([(0, "warm-up ramp"), (ramp, f"warm-up at {target}")] if 0 < ramp < timeline["warmup"]
               else [(0, "warm-up")])
     phases.append((timeline["warmup"], "measurement"))
     if "inject" in timeline:

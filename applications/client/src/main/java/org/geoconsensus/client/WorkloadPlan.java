@@ -91,6 +91,10 @@ final class WorkloadPlan {
     return home;
   }
 
+  int regionCount() {
+    return regions.size();
+  }
+
   List<NodeId> proxies() {
     return proxies;
   }

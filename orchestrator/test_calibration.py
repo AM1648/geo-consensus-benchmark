@@ -155,6 +155,14 @@ class CalibrationResumeTests(unittest.TestCase):
             json_write(source, old)
             approval = {"originalIdentity": old_key, "currentIdentity": new_key, "mode": "trials", "changes": ["execution"]}
             self.assertEqual(approved_source(results, new, approval)[1], json.loads(source.read_text()))
+            previous = dict(old, timing=dict(old["timing"], warmup=35))
+            previous["timing"].pop("closedLoopRamp")
+            previous_key = config_digest(previous)
+            archive = results / "calibration" / previous_key / "identity.json"
+            archive.parent.mkdir()
+            json_write(archive, previous)
+            with self.assertRaisesRegex(ValueError, "matching timing"):
+                approved_source(results, new, dict(approval, originalIdentity=previous_key))
             with self.assertRaisesRegex(ValueError, "matching timing"):
                 approved_source(results, new, dict(approval, mode="capacity"))
             for stage, concurrency, rate in [("closed-loop-sweep", 8, None), ("open-loop-confirmation", None, 50)]:
@@ -336,10 +344,11 @@ class CalibrationResumeTests(unittest.TestCase):
             self.assertNotEqual(confirm.seed, previous.seed)
             self.assertEqual(confirm.environment_seed, previous.environment_seed)
             self.assertEqual(confirm.preferred, previous.preferred)
-            self.assertEqual(confirm.timeline, {"warmup": 45, "measureEnd": 105})
-            self.assertEqual(confirm.config["workload"]["rampUpSeconds"], 20)
+            self.assertEqual(confirm.timeline, {"warmup": 90, "measureEnd": 150})
+            self.assertEqual(confirm.config["workload"]["rampUpSeconds"], 40)
             self.assertNotIn("rampUpSeconds", configs[0].config["workload"])
-            self.assertEqual(configs[0].timeline, {"warmup": 35, "measureEnd": 65})
+            self.assertEqual(configs[0].timeline, {"warmup": 60, "measureEnd": 90})
+            self.assertEqual(configs[0].config["closedLoopRampSeconds"], 20)
             self.assertNotEqual(calibrate(base, policy, results, environment={"bootId": "second"}), artifact)
             self.assertEqual(len(calls), 19)
             failed = calibrate(base, policy, results / "failure", environment={"bootId": "first"})

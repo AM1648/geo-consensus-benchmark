@@ -10,7 +10,7 @@ import re
 import statistics
 
 from orchestrator import session
-from orchestrator.bench import (CALIBRATION_MEASUREMENT_SECONDS, CALIBRATION_SWEEP_SECONDS, CLOSED_LOOP_WARMUP,
+from orchestrator.bench import (CALIBRATION_MEASUREMENT_SECONDS, CALIBRATION_SWEEP_SECONDS, CLOSED_LOOP_RAMP, CLOSED_LOOP_WARMUP,
                                OPEN_LOOP_RAMP, PERFORMANCE_WARMUP,
                                InfrastructureFailure, Plan, QualificationRequired, announce, attempt_status, config_digest,
                                host_evidence, identify, json_write, run_saved, sha)
@@ -281,10 +281,10 @@ def confirmation_seed(base):
 
 def calibration_identity(base, policy, environment):
     _, effective = identify(base)
-    return {"schemaVersion": 4, "searchStrategy": "adaptive-v1", "executionContract": "calibration-v1",
+    return {"schemaVersion": 4, "searchStrategy": "adaptive-v1", "executionContract": "calibration-v2",
             "acceptanceContract": "scheduled-arrivals-v1", "base": effective, "policy": policy,
             "environment": environment, "confirmationWorkloadSeed": confirmation_seed(base),
-            "timing": {"warmup": CLOSED_LOOP_WARMUP, "sweep": CALIBRATION_SWEEP_SECONDS,
+            "timing": {"warmup": CLOSED_LOOP_WARMUP, "closedLoopRamp": CLOSED_LOOP_RAMP, "sweep": CALIBRATION_SWEEP_SECONDS,
                        "confirmation": CALIBRATION_MEASUREMENT_SECONDS,
                        "openLoopWarmup": PERFORMANCE_WARMUP, "openLoopRamp": OPEN_LOOP_RAMP}}
 

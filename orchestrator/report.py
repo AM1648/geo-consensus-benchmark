@@ -24,8 +24,10 @@ def summarize(directory):
     timeline = effective["timelineSeconds"]
     start, stop = (round(timeline[key] * SECOND) for key in ("warmup", "measureEnd"))
     window = (stop - start) / SECOND
-    configured = effective.get("config", {}).get("workload", {})
-    nominal = configured.get("globalRate")
+    config = effective.get("config", {})
+    configured = config.get("workload", {})
+    concurrency = config.get("calibration", {}).get("concurrency", config.get("closedLoopConcurrency", 0))
+    nominal = None if concurrency else configured.get("globalRate")
     regions = {member["region"] for member in effective.get("members", [])}
     cohorts = defaultdict(list)
     seconds = defaultdict(lambda: {"offered": 0, "successesFromCohort": 0,
@@ -126,6 +128,9 @@ def summarize(directory):
                                                                if row["region"] == row["operation"] == "all"))}
     result["workload"] = {"valueBytes": 1024, "keys": (effective.get("wpaxos") or {}).get("keys", 100_000),
                           "zipfExponent": .99, **configured}
+    if concurrency:
+        result["workload"].update(closedLoopConcurrency=concurrency,
+                                  closedLoopRampSeconds=config.get("closedLoopRampSeconds", 0))
     if result["protocol"] == "wpaxos":
         counters = result["traffic"]["sampledNodeCounters"]
         total = counters.get("ownershipRequests", 0)

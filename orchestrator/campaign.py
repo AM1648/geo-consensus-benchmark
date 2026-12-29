@@ -39,7 +39,7 @@ def read_spec(path):
     require(type(spec.get("orderSeed")) is int, "Specify an integer orderSeed")
     if "performanceWarmupSeconds" in spec:
         require(spec["purpose"] == "primary" and spec["performanceWarmupSeconds"] == PERFORMANCE_WARMUP,
-                "Primary performanceWarmupSeconds must be 45")
+                f"Primary performanceWarmupSeconds must be {PERFORMANCE_WARMUP}")
     if "extensionOf" in spec:
         require(spec["purpose"] == "primary" and isinstance(spec["extensionOf"], str)
                 and re.fullmatch(r"[a-f0-9]{64}", spec["extensionOf"]),

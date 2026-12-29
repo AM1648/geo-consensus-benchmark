@@ -31,7 +31,8 @@ record ClientSettings(
     int maxOutstanding,
     int journalCapacity,
     GrpcLimits grpc,
-    int closedLoopConcurrency) {
+    int closedLoopConcurrency,
+    int closedLoopRampSeconds) {
 
   record Workload(
       long seed,
@@ -104,6 +105,13 @@ record ClientSettings(
     if (grpc.messageBytes() < 2048) {
       throw new IllegalArgumentException("limits.messageBytes must fit a full register response");
     }
+    if (closedLoopRampSeconds < 0
+        || (closedLoopRampSeconds > 0
+            && (closedLoopConcurrency == 0
+                || Duration.ofSeconds(closedLoopRampSeconds).toNanos() >= durationNanos))) {
+      throw new IllegalArgumentException(
+          "Concurrency ramp requires a closed-loop workload longer than the ramp");
+    }
     if (workload.rampUpSeconds() > 0
         && (closedLoopConcurrency > 0
             || Duration.ofSeconds(workload.rampUpSeconds()).toNanos() >= durationNanos)) {
@@ -124,7 +132,7 @@ record ClientSettings(
           fields(
               loader.loadFromReader(reader),
               "client configuration",
-              Set.of("closedLoopConcurrency"),
+              Set.of("closedLoopConcurrency", "closedLoopRampSeconds"),
               "runId",
               "region",
               "incarnation",
@@ -187,7 +195,8 @@ record ClientSettings(
         outstanding,
         integer(limits, "journalRows"),
         new GrpcLimits(outstanding, integer(limits, "messageBytes")),
-        config.containsKey("closedLoopConcurrency") ? integer(config, "closedLoopConcurrency") : 0);
+        config.containsKey("closedLoopConcurrency") ? integer(config, "closedLoopConcurrency") : 0,
+        config.containsKey("closedLoopRampSeconds") ? integer(config, "closedLoopRampSeconds") : 0);
   }
 
   private static Map<?, ?> fields(Object value, String label, String... names) {

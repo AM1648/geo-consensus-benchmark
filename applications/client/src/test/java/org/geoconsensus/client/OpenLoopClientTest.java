@@ -226,7 +226,8 @@ class OpenLoopClientTest {
             4,
             0,
             settings.durationNanos(),
-            3);
+            3,
+            0);
     var finished = closedLoop.start().toCompletableFuture();
     fixture.runTo(26);
     assertThat(finished).isCompleted();
@@ -242,11 +243,64 @@ class OpenLoopClientTest {
   }
 
   @Test
+  void closedLoopRampsPermitsWhileCompletionsStillRefillThem() {
+    var settings =
+        settings(WEST, 0, MILLISECONDS.toNanos(25), Locality.GLOBAL, Distribution.UNIFORM);
+    for (int target : List.of(1, 3)) {
+      var fixture = new Fixture(settings);
+      var replies = new ArrayList<Runnable>();
+      var client =
+          new RegionalClient(
+              fixture.scheduler,
+              fixture.scheduler,
+              new WorkloadPlan(settings),
+              (proxy, command, timeout) -> {
+                var reply = new CompletableFuture<KvResult>();
+                replies.add(() -> reply.complete(success(command)));
+                return reply;
+              },
+              node -> true,
+              fixture.events::add,
+              4,
+              0,
+              settings.durationNanos(),
+              target,
+              MILLISECONDS.toNanos(20));
+      var finished = client.start().toCompletableFuture();
+      fixture.runTo(0);
+      assertThat(replies).hasSize(1);
+      fixture.runTo(3);
+      replies.getFirst().run();
+      fixture.runTo(3);
+      assertThat(replies).hasSize(2);
+      fixture.runTo(5);
+      assertThat(replies).hasSize(2);
+      fixture.runTo(14);
+      assertThat(replies).hasSize(target == 1 ? 2 : 3);
+      fixture.runTo(20);
+      assertThat(replies).hasSize(target + 1);
+      fixture.runTo(25);
+      replies.forEach(Runnable::run);
+      fixture.runTo(25);
+      assertThat(finished).isCompleted();
+      assertThat(fixture.operations())
+          .hasSize(target + 1)
+          .allMatch(op -> op.outcome() == Outcome.SUCCESS);
+      assertThat(fixture.operations())
+          .extracting(op -> op.arrival().sequence())
+          .containsExactlyElementsOf(
+              java.util.stream.LongStream.rangeClosed(0, target).boxed().toList());
+      assertThat(fixture.attempts())
+          .allMatch(attempt -> attempt.sentNanos() < settings.durationNanos());
+    }
+  }
+
+  @Test
   void rampsPoissonIntensityWithoutChangingSeededOperationsOrFullRateSpacing() {
     var control = collect(rampSettings(0));
-    var ramp = collect(rampSettings(20));
-    long halfRamp = SECONDS.toNanos(10);
-    long end = SECONDS.toNanos(95);
+    var ramp = collect(rampSettings(40));
+    long halfRamp = SECONDS.toNanos(20);
+    long end = SECONDS.toNanos(150);
     assertThat(ramp).hasSizeLessThan(control.size());
     for (int i = 0; i < ramp.size(); i++) {
       var flat = control.get(i);
@@ -278,11 +332,12 @@ class OpenLoopClientTest {
         CLUSTER,
         Path.of("."),
         0,
-        SECONDS.toNanos(95),
+        SECONDS.toNanos(150),
         new Workload(21, 30, 50, Distribution.ZIPF, Locality.LOCAL_80, 1_000, 0.7, rampSeconds),
         8,
         4096,
         new GrpcLimits(8, 65536),
+        0,
         0);
   }
 
@@ -361,6 +416,7 @@ class OpenLoopClientTest {
         8,
         4096,
         new GrpcLimits(8, 65536),
+        0,
         0);
   }
 

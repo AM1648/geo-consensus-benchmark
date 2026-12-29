@@ -1,6 +1,6 @@
 {
   "purpose": "primary",
-  "performanceWarmupSeconds": 45,
+  "performanceWarmupSeconds": 90,
   "baseConfig": "readiness-t1.json",
   "orderSeed": 57,
   "calibrationSeed": 21,

@@ -1,5 +1,5 @@
 {
-  "image": "geoconsensus:m8-ramp-diagnostic",
+  "image": "geoconsensus:m8-methodology",
   "topology": "T1",
   "subnet": "10.76.0.0/24",
   "minimumFreeDiskBytes": 10737418240,

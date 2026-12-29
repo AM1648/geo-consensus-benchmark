@@ -9,6 +9,7 @@ import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Duration;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -91,7 +92,8 @@ public final class ClientMain {
               settings.maxOutstanding(),
               epoch,
               settings.durationNanos(),
-              settings.closedLoopConcurrency());
+              settings.closedLoopConcurrency(),
+              Duration.ofSeconds(settings.closedLoopRampSeconds()).toNanos());
       CompletableFuture.anyOf(run.start().toCompletableFuture(), journal.failure()).get();
     }
     System.out.println("client_complete output=" + artifacts);

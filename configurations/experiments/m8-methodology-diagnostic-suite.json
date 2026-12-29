@@ -1,0 +1,175 @@
+{
+  "maxInfrastructureAttempts": 1,
+  "runs": [
+    {
+      "config": "readiness-t1.json",
+      "protocol": "raft",
+      "performanceWarmupSeconds": 90,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "resultsRoot": "results/m8-raft-settling",
+        "runId": "8fd7645f882770b208dd",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "distribution": "ZIPF",
+        "globalRate": 78,
+        "keys": 1000,
+        "locality": "LOCAL_80",
+        "rampUpSeconds": 40,
+        "readPercent": 50,
+        "seed": 21,
+        "zipfExponent": 0.7
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "raft-geolm",
+      "performanceWarmupSeconds": 90,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "resultsRoot": "results/primary",
+        "runId": "5d3f2108304949091256",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "distribution": "ZIPF",
+        "globalRate": 53,
+        "keys": 1000,
+        "locality": "LOCAL_80",
+        "readPercent": 50,
+        "seed": 118012026,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 40
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "multipaxos",
+      "performanceWarmupSeconds": 90,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "resultsRoot": "results/primary",
+        "runId": "0d3b52e0546bdeed7f4f",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "distribution": "ZIPF",
+        "globalRate": 27,
+        "keys": 1000,
+        "locality": "LOCAL_80",
+        "readPercent": 50,
+        "seed": 118012026,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 40
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "flexible-multipaxos",
+      "performanceWarmupSeconds": 90,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "resultsRoot": "results/primary",
+        "runId": "e4bc9ae4c1402a6f615d",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "distribution": "ZIPF",
+        "globalRate": 27,
+        "keys": 1000,
+        "locality": "LOCAL_80",
+        "readPercent": 50,
+        "seed": 118012026,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 40
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "wpaxos",
+      "performanceWarmupSeconds": 90,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": false,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "resultsRoot": "results/primary",
+        "runId": "bee051951b66b3cab484",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "distribution": "ZIPF",
+        "globalRate": 29,
+        "keys": 1000,
+        "locality": "LOCAL_80",
+        "readPercent": 50,
+        "seed": 118012026,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 40
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "raft",
+      "performanceWarmupSeconds": 60,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "resultsRoot": "results/primary",
+        "runId": "676b37fe651fdad6d05c",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "distribution": "ZIPF",
+        "globalRate": 50,
+        "keys": 1000,
+        "locality": "LOCAL_80",
+        "readPercent": 50,
+        "seed": 21,
+        "zipfExponent": 0.7
+      },
+      "closedLoopConcurrency": 16,
+      "closedLoopRampSeconds": 20
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "wpaxos",
+      "performanceWarmupSeconds": 60,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": false,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "resultsRoot": "results/primary",
+        "runId": "e9dd75e4d25ece795d27",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "distribution": "ZIPF",
+        "globalRate": 50,
+        "keys": 1000,
+        "locality": "LOCAL_80",
+        "readPercent": 50,
+        "seed": 21,
+        "zipfExponent": 0.7
+      },
+      "closedLoopConcurrency": 8,
+      "closedLoopRampSeconds": 20
+    }
+  ]
+}

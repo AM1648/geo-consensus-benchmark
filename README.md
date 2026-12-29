@@ -230,8 +230,10 @@ The original per-attempt `check` and `report` commands also work independently.
 
 `configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared
 1,000-key baseline. No-fault primary and open-loop calibration runs use a
-20-second ramp and 25 seconds at full rate before the 60-second measurement.
-Closed-loop and fault workloads retain their earlier timelines. Use `readiness-t1.json` as the base
+40-second ramp and 50 seconds at full rate before the 60-second measurement.
+Closed-loop calibration ramps from one to target concurrency over 20 seconds,
+then holds it for 40 seconds before measurement. Fault runs retain the existing
+timeline and 50%-of-minimum comparison-group rate. Use `readiness-t1.json` as the base
 for a diagnostic configuration in a separate results directory. Set an explicitly
 chosen pilot rate and protocol. A longer diagnostic can set `diagnosticMeasureEnd`
 in seconds without changing the warm-up or fault schedule. The fault cooldown
@@ -239,9 +241,10 @@ ends ten seconds after the effective measurement end. Reuse an existing
 matching WAN audit by making its `network-audits` directory available under the
 chosen results root.
 
-Use the ramp-capable `geoconsensus:m8-ramp-diagnostic` image, derived from the
-admitted replica image as shown below, and the checked-in calibration policy. Use the same persistent results directory for calibration, plan
-generation and execution. Capacity-based plan generation requires matching
+Use `geoconsensus:m8-methodology`, built below, and the checked-in calibration
+policy. After the diagnostics are reviewed, start fresh in `results/m8-definitive`
+for calibration, plan generation and execution. Keep previous results intact
+and reuse only the compatible WAN qualification for this transition. Capacity-based plan generation requires matching
 retained capacities with a passing independent-seed confirmation.
 The calibration starts from half the healthy closed-loop estimate, then expands
 or descends before refining a bracket. It can reject a service-unsustainable
@@ -252,7 +255,7 @@ evidence reuse, and service and generator limits.
 ```sh
 bench() { python3 -m orchestrator.bench "$@"; }
 S=configurations/experiments/readiness-campaign.json
-R=results/primary
+R=results/m8-definitive
 POLICY=configurations/experiments/pilot-calibration-policy.json
 
 bench calibrate "$S" --group performance --policy "$POLICY" --results "$R" --stop-file "$R/STOP"
@@ -283,31 +286,45 @@ preflight checks installed shaping and sends three connectivity probes per
 representative directed path. Configuration, connectivity and conditional
 diagnostic durations appear separately in `timings.json`.
 
-### Review the T1 infrastructure validation
+### Run the M8 methodology diagnostics
 
-The benchmark host has two Raft validation configs and a proposed approval under
-`results/primary`. Review the approval before using it. It selects seven retained
-closed-loop attempts. Open-loop trials use the approved ramp and begin new
-evidence. The benchmark config runs one 27 ops/s T1 comparison with correctness checking.
+The suite runs open-loop Raft 78, GeoLM 53, Multi-Paxos 27, Flexible Multi-Paxos
+27 and WPaxos 29 ops/s. The two closed-loop runs target Raft 16 and WPaxos 8
+outstanding operations per region, each with a 60-second measurement. All
+seven link to their historical controls. Allow about 20 minutes for the suite
+on the same host, excluding the build.
+
+Build the new client and preserve the admitted replica image:
 
 ```sh
-R=results/primary
-POLICY=configurations/experiments/pilot-calibration-policy.json
-python3 -m orchestrator.bench calibrate "$R/m8-t1-validation-calibration.json" \
-  --results "$R" --policy "$POLICY" --print-identities
-python3 -m orchestrator.bench calibrate "$R/m8-t1-validation-calibration.json" \
-  --results "$R" --policy "$POLICY" --reuse "$R/m8-t1-validation-reuse-proposed.json" \
-  --stop-file "$R/STOP"
-python3 -m orchestrator.bench run "$R/m8-t1-validation-benchmark.json" --results "$R"
+./gradlew --no-daemon :applications:client:installDist
+docker build --build-arg BUILD_COMMIT="$(git rev-parse HEAD)" \
+  -t geoconsensus:m8-methodology -f - . <<'DOCKERFILE'
+FROM geoconsensus:m7-corrective
+ARG BUILD_COMMIT
+LABEL org.opencontainers.image.revision=$BUILD_COMMIT
+RUN rm -rf /opt/geo/client
+COPY applications/client/build/install/client /opt/geo/client
+DOCKERFILE
+
+R=results/m8-methodology-diagnostics
+D=results/m8-definitive
+mkdir -p "$R" "$D"
+for root in "$R" "$D"; do
+  test -e "$root/network-audits" || ln -s "$(realpath results/primary/network-audits)" "$root/network-audits"
+done
+touch "$D/STOP"
+
+python3 -m orchestrator.bench resume configurations/experiments/m8-methodology-diagnostic-suite.json \
+  --results "$R" --stop-file "$R/STOP"
 python3 -m orchestrator.bench list-sessions --results "$R"
 python3 -m orchestrator.bench export-evidence --results "$R" \
-  --session "$CAL_SESSION" --session "$BENCH_SESSION" --output m8-t1-infrastructure-validation.zip
+  --session "$SESSION_ID" --output m8-methodology-diagnostics.zip
 ```
 
-Use the two IDs printed by the invocations. Export after both stop or finish.
-Compare the new phase timings with the retained `networkPreflight` duration.
-Qualification path and SHA-256, measured client evidence and reuse verdicts
-are in the archive. Keep the remaining calibration cells paused until review.
+Repeat `--session` for resumed invocations. Compare the startup and measurement
+windows in the raw journals and `timeseries.json`. These loads are diagnostic;
+leave the definitive stop file in place until review.
 
 ### Run the Raft T1 settling diagnostics
 
@@ -421,8 +438,8 @@ Reissue `resume` after removing a stop file to continue the same suite. Use
 `summary.json` for official measurement and regional cohorts, `timeseries.json`
 for warm-up and later windows, and retained operation journals for exact
 windowed latency and scheduler quantiles. Each suite entry records its control
-run ID. This earlier 35-second diagnostic remains available for comparison with
-the 45-second open-loop warm-up used for new calibration and no-fault primary runs.
+run ID. This earlier 35-second diagnostic remains available for comparison
+with the definitive methodology.
 
 ### Export retained evidence
 

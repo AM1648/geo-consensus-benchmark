@@ -107,14 +107,14 @@ class WorkloadReportTests(unittest.TestCase):
             client.mkdir(parents=True)
             (client / "config.yaml").write_text('{"region": "east"}')
             (client / "traffic.csv").write_text("observed_ns,kind,framed_bytes\n")
-            rows = ((19, 20), (44, 49), (45, 46), (104, 106), (105, 106))
+            rows = ((19, 20), (89, 94), (90, 91), (149, 151), (150, 151))
             (client / "operations.csv").write_text(
                 "scheduled_ns,terminal_ns,outcome,attempts,operation,scheduler_lag_ns,first_send_ns,status,latency_ns\n"
                 + "".join(f"{start*SECOND},{end*SECOND},SUCCESS,1,GET,0,{start*SECOND},OK,{(end-start)*SECOND}\n"
                           for start, end in rows))
             for name, value in {
-                "config": {"timelineSeconds": {"warmup": 45, "measureEnd": 105},
-                           "config": {"workload": {"globalRate": 27, "rampUpSeconds": 20}}},
+                "config": {"timelineSeconds": {"warmup": 90, "measureEnd": 150},
+                           "config": {"workload": {"globalRate": 27, "rampUpSeconds": 40}}},
                 "env": {"startMonoNs": 0}, "node-progress": [],
             }.items():
                 (directory / f"{name}.json").write_text(json.dumps(value))
@@ -123,9 +123,18 @@ class WorkloadReportTests(unittest.TestCase):
             self.assertEqual((cohort["offered"], cohort["successes"], cohort["arrivalGoodputPerSecond"]), (2, 2, 2 / 60))
             self.assertEqual(cohort["latency"]["p95Ns"], 2 * SECOND)
             self.assertEqual(cohort["pendingIssuedAtMeasurementEnd"], 1)
-            self.assertEqual(summary["workload"]["rampUpSeconds"], 20)
-            warmup = [r for r in series if r["region"] == r["operation"] == "all" and r["second"] < 45]
+            self.assertEqual(summary["workload"]["rampUpSeconds"], 40)
+            warmup = [r for r in series if r["region"] == r["operation"] == "all" and r["second"] < 90]
             self.assertEqual(sum(r["successesFromCohort"] for r in warmup), 2)
+            effective = {"timelineSeconds": {"warmup": 60, "measureEnd": 120},
+                         "config": {"workload": {"globalRate": 27}, "closedLoopConcurrency": 8,
+                                    "closedLoopRampSeconds": 20}}
+            (directory / "config.json").write_text(json.dumps(effective))
+            closed, _ = summarize(directory)
+            self.assertEqual(closed["workload"]["closedLoopRampSeconds"], 20)
+            totals = next(row for row in closed["cohorts"] if row["region"] == row["operation"] == "all")
+            self.assertIsNone(totals["nominalOfferedPerSecond"])
+            self.assertEqual(totals["offered"], 2)
 
     def test_preserves_unsuccessful_workload_and_separate_leadership_phases(self):
         with TemporaryDirectory() as tmp:

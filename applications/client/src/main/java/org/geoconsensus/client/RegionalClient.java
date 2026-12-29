@@ -41,6 +41,8 @@ final class RegionalClient {
   private final Consumer<ClientEvent> history;
   private final int capacity;
   private final int closedLoopConcurrency;
+  private final long closedLoopRampNanos;
+  private int closedLoopPermits;
   private final long epoch;
   private final long duration;
   private final List<NodeId> proxies;
@@ -60,7 +62,7 @@ final class RegionalClient {
       int capacity,
       long epoch,
       long duration) {
-    this(clock, timers, plan, send, ready, history, capacity, epoch, duration, 0);
+    this(clock, timers, plan, send, ready, history, capacity, epoch, duration, 0, 0);
   }
 
   RegionalClient(
@@ -73,7 +75,8 @@ final class RegionalClient {
       int capacity,
       long epoch,
       long duration,
-      int closedLoopConcurrency) {
+      int closedLoopConcurrency,
+      long closedLoopRampNanos) {
     this.clock = clock;
     this.timers = timers;
     this.plan = plan;
@@ -82,6 +85,7 @@ final class RegionalClient {
     this.history = history;
     this.capacity = capacity;
     this.closedLoopConcurrency = closedLoopConcurrency;
+    this.closedLoopRampNanos = closedLoopRampNanos;
     this.epoch = epoch;
     this.duration = duration;
     proxies = plan.proxies();
@@ -112,9 +116,11 @@ final class RegionalClient {
             at(
                 0,
                 () -> {
-                  for (int i = 0; i < closedLoopConcurrency; i++) {
+                  closedLoopPermits = closedLoopRampNanos > 0 ? 1 : closedLoopConcurrency;
+                  for (int i = 0; i < closedLoopPermits; i++) {
                     issueClosedLoop();
                   }
+                  scheduleNextPermit(0);
                 });
           }
         });
@@ -136,9 +142,34 @@ final class RegionalClient {
     }
   }
 
+  private void scheduleNextPermit(long earliest) {
+    if (closedLoopPermits >= closedLoopConcurrency || windowEnded) {
+      return;
+    }
+    long interval = closedLoopRampNanos / (closedLoopConcurrency - 1);
+    // Stagger the permit additions by region without changing seeded request draws.
+    long stagger =
+        Math.min(interval / 2, MILLISECONDS.toNanos(100))
+            * (plan.regionIndex() + 1)
+            / (plan.regionCount() + 1);
+    long next = Math.max(interval * closedLoopPermits - stagger, earliest);
+    if (next < duration) {
+      at(
+          next,
+          () -> {
+            if (elapsed() < duration) {
+              closedLoopPermits++;
+              issueClosedLoop();
+              // Pace permit additions even when a scheduler callback wakes up late.
+              scheduleNextPermit(elapsed() + Math.max(1, interval / 2));
+            }
+          });
+    }
+  }
+
   private void issueClosedLoop() {
     long now = elapsed();
-    if (now < duration) {
+    if (now < duration && active.size() < closedLoopPermits) {
       dispatch(plan.at(now));
     }
   }
