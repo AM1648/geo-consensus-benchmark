@@ -343,7 +343,16 @@ def approved_source(results, identity, approval):
     if any(original.get(k) != identity.get(k)
            for k in ("schemaVersion", "timing", "confirmationWorkloadSeed")):
         raise ValueError("Calibration reuse requires matching timing and confirmation seed")
-    if trial_conditions(original["base"]) != trial_conditions(identity["base"]):
+    old_base, new_base = (trial_conditions(item["base"]) for item in (original, identity))
+    old_ramp, new_ramp = (item["config"]["workload"].get("rampUpSeconds", 0) for item in (old_base, new_base))
+    if old_ramp != new_ramp and approval["mode"] == "trials":
+        # A base plan may use the ramp warm-up default. Actual trials still
+        # have to match both timing and ramp in their effective settings.
+        for item in (old_base, new_base):
+            item["config"]["workload"] = {k: v for k, v in item["config"]["workload"].items()
+                                           if k != "rampUpSeconds"}
+            del item["timelineSeconds"]
+    if old_base != new_base:
         raise ValueError("Calibration reuse requires matching workload, protocol and execution settings")
     changes = set(approval["changes"])
     old_host, new_host = original["environment"], identity["environment"]
@@ -423,6 +432,7 @@ def trial_plan(base, identity, index, stage, concurrency, rate):
                   calibration={"phase": stage, "stepIndex": index, "identity": config_digest(identity)})
     if concurrency:
         config["calibration"]["concurrency"] = concurrency
+        config["workload"] = {k: v for k, v in config["workload"].items() if k != "rampUpSeconds"}
     if rate:
         config["workload"] = dict(config["workload"], globalRate=rate)
     if stage == "open-loop-confirmation":

@@ -28,6 +28,15 @@ pending for correctness analysis. Traffic rows record outbound application frame
 writer queue keeps file I/O off the scheduler. Losing evidence through queue overflow or file I/O
 fails the client process.
 
+Optional open-loop diagnostic `workload.rampUpSeconds` sets a linear rise from
+zero to the target regional rate within warm-up. It uses a nonhomogeneous
+Poisson process with the same seeded operation draws. The rate stays at target
+for the rest of warm-up and measurement. Absent or zero uses the constant rate.
+Closed-loop trials have no ramp. Record the setting in effective configuration
+and preserve the official arrival cohort boundaries. If the ramp is adopted,
+revalidate open-loop capacity and use explicit approval for equivalent
+closed-loop trials.
+
 ## Calibration
 
 CAL-001 [F] For each required (protocol, topology, configured keyspace, mix, popularity including Zipf exponent, locality) run closed-loop per-region concurrency sweep 8,16,32,64,128,256,512,1024; common 35 s warm-up and 30 s exploratory measurement per step, plateau when two successive increases improve throughput by less than 5%; 60 s confirmation. Reaching cap without plateau gives lower bound, not proven saturation. Use identical resource profile; fresh state for each independent run. Capture achieved throughput and saturation limitations.

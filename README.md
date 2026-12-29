@@ -326,6 +326,42 @@ bench generate-plan "$S" "$R/draft.json" --policy "$POLICY" --results "$R" \
   --reuse "$R/reuse-approvals.json"
 ```
 
+### Run the optional T1 ramp diagnostic
+
+The five-run suite links each attempt to its retained non-ramp confirmation.
+It uses the same confirmation workload seed, replica seed, requested leader
+where applicable, and resource profile. The 20-second linear ramp and 15 seconds
+at full rate precede the official 60-second measurement. These diagnostics
+leave baseline calibration and the primary matrix unchanged.
+
+Build only the new client and layer it onto the admitted image under a separate
+tag. Use the same host and retained WAN qualification.
+
+```sh
+./gradlew --no-daemon :applications:client:installDist
+docker build --build-arg BUILD_COMMIT="$(git rev-parse HEAD)" \
+  -t geoconsensus:m8-ramp-diagnostic -f - . <<'DOCKERFILE'
+FROM geoconsensus:m7-corrective
+ARG BUILD_COMMIT
+LABEL org.opencontainers.image.revision=$BUILD_COMMIT
+RUN rm -rf /opt/geo/client
+COPY applications/client/build/install/client /opt/geo/client
+DOCKERFILE
+
+R=results/m8-ramp-diagnostic
+mkdir -p "$R"
+test -e "$R/network-audits" || ln -s "$(realpath results/primary/network-audits)" "$R/network-audits"
+python3 -m orchestrator.bench resume configurations/experiments/m8-ramp-diagnostic-suite.json \
+  --results "$R" --stop-file "$R/STOP"
+```
+
+Reissue `resume` after removing a stop file to continue the same suite. Use
+`summary.json` for official measurement and regional cohorts, `timeseries.json`
+for warm-up and later windows, and retained operation journals for exact
+windowed latency and scheduler quantiles. Each suite entry records its control
+run ID. If ramp-up is later adopted, revalidate open-loop capacities. Equivalent
+closed-loop trials remain eligible for explicit scoped reuse.
+
 ### Export retained evidence
 
 ```sh

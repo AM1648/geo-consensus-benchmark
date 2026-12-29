@@ -1,0 +1,125 @@
+{
+  "maxInfrastructureAttempts": 1,
+  "runs": [
+    {
+      "config": "readiness-t1.json",
+      "protocol": "raft",
+      "image": "geoconsensus:m8-ramp-diagnostic",
+      "performanceWarmupSeconds": 35,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "runId": "5b2e45c0d77aa3656fb5",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "seed": 118012026,
+        "globalRate": 61,
+        "readPercent": 50,
+        "distribution": "ZIPF",
+        "locality": "LOCAL_80",
+        "keys": 1000,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 20
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "raft-geolm",
+      "image": "geoconsensus:m8-ramp-diagnostic",
+      "performanceWarmupSeconds": 35,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "runId": "17e91e0212821b101834",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "seed": 118012026,
+        "globalRate": 57,
+        "readPercent": 50,
+        "distribution": "ZIPF",
+        "locality": "LOCAL_80",
+        "keys": 1000,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 20
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "multipaxos",
+      "image": "geoconsensus:m8-ramp-diagnostic",
+      "performanceWarmupSeconds": 35,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "runId": "0d3b52e0546bdeed7f4f",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "seed": 118012026,
+        "globalRate": 27,
+        "readPercent": 50,
+        "distribution": "ZIPF",
+        "locality": "LOCAL_80",
+        "keys": 1000,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 20
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "flexible-multipaxos",
+      "image": "geoconsensus:m8-ramp-diagnostic",
+      "performanceWarmupSeconds": 35,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": true,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "runId": "5d1e717a1feb2bfc0f97",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "seed": 118012026,
+        "globalRate": 29,
+        "readPercent": 50,
+        "distribution": "ZIPF",
+        "locality": "LOCAL_80",
+        "keys": 1000,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 20
+      }
+    },
+    {
+      "config": "readiness-t1.json",
+      "protocol": "wpaxos",
+      "image": "geoconsensus:m8-ramp-diagnostic",
+      "performanceWarmupSeconds": 35,
+      "initialLeader": 21,
+      "environmentSeed": 21,
+      "requireInitialLeader": false,
+      "checkHistory": false,
+      "diagnosticControl": {
+        "runId": "bee051951b66b3cab484",
+        "attempt": "attempt-001"
+      },
+      "workload": {
+        "seed": 118012026,
+        "globalRate": 29,
+        "readPercent": 50,
+        "distribution": "ZIPF",
+        "locality": "LOCAL_80",
+        "keys": 1000,
+        "zipfExponent": 0.7,
+        "rampUpSeconds": 20
+      }
+    }
+  ]
+}

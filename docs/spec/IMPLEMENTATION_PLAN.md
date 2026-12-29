@@ -373,7 +373,10 @@ review.
 
 - [x] Inspect the five initial T1 calibrations, implement bounded adaptive search,
   add live progress, and make qualification prerequisites resumable.
-- [ ] Review the scoped reuse approvals and complete the four unresolved T1 cells.
+- [x] Complete independent T1 baseline confirmations. Non-ramp capacities are
+  61, 53, 27, 27 and 29 ops/s in protocol order, with WPaxos a lower bound.
+- [x] Prepare the five matched open-loop ramp diagnostics for owner execution.
+- [ ] Review the ramp diagnostics before choosing the warm-up policy for remaining cells.
 
 The first five cells took 118.2 minutes over 53 completed attempts. Multi-Paxos
 validated 27 ops/s. The high-load Raft, GeoLM and WPaxos attempts were

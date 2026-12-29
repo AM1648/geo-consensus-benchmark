@@ -37,8 +37,9 @@ final class WorkloadPlan {
   private final List<NodeId> proxies;
   private final Map<Integer, double[]> zipf = new HashMap<>();
   private final double meanNanos;
+  private final double rampNanos;
   private long sequence;
-  private double elapsedNanos;
+  private double fullRateNanos;
 
   WorkloadPlan(ClientSettings settings) {
     this.settings = settings;
@@ -77,6 +78,7 @@ final class WorkloadPlan {
     }
     proxies = List.copyOf(local);
     meanNanos = 1_000_000_000.0 * regions.size() / settings.workload().globalRate();
+    rampNanos = 1_000_000_000.0 * settings.workload().rampUpSeconds();
     if (settings.workload().distribution() == ClientSettings.Distribution.ZIPF) {
       for (int i = 0; i < regions.size(); i++) {
         zipf.computeIfAbsent(
@@ -94,7 +96,13 @@ final class WorkloadPlan {
   }
 
   Arrival next() {
-    elapsedNanos += -StrictMath.log1p(-arrivals.nextDouble()) * meanNanos;
+    fullRateNanos += -StrictMath.log1p(-arrivals.nextDouble()) * meanNanos;
+    // Invert the cumulative intensity in full-rate time. Inside the ramp it is
+    // t²/(2D), and after the ramp it is t - D/2.
+    double elapsedNanos =
+        fullRateNanos < rampNanos / 2
+            ? StrictMath.sqrt(2 * rampNanos * fullRateNanos)
+            : fullRateNanos + rampNanos / 2;
     if (!(elapsedNanos < settings.durationNanos())) {
       return null;
     }

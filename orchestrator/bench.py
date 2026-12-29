@@ -193,7 +193,8 @@ class Plan:
         if self.smoke:
             self.timeline = self.config["timelineSeconds"]
         else:
-            self.timeline = ({"warmup": 10, "measureEnd": 70} if self.kind == "none"
+            warmup = PERFORMANCE_WARMUP if self.config["workload"].get("rampUpSeconds", 0) else 10
+            self.timeline = ({"warmup": warmup, "measureEnd": warmup + 60} if self.kind == "none"
                              else dict(FAULT_TIMELINE))
         if "performanceWarmupSeconds" in self.config:
             warmup = self.config["performanceWarmupSeconds"]
@@ -227,6 +228,10 @@ class Plan:
             self.timeline = {"warmup": PERFORMANCE_WARMUP, "measureEnd": PERFORMANCE_WARMUP + duration}
         if not 0 <= self.timeline["warmup"] < self.timeline["measureEnd"]:
             raise ValueError("Invalid warmup or measurement end")
+        ramp = self.config["workload"].get("rampUpSeconds", 0)
+        if (type(ramp) is not int or not 0 <= ramp <= self.timeline["warmup"]
+                or ramp and (self.closed_loop or self.timeline["warmup"] != PERFORMANCE_WARMUP)):
+            raise ValueError("rampUpSeconds requires open-loop execution and must fit within the 35-second warm-up")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
                                         < self.timeline["heal"] < self.timeline["measureEnd"]):
             raise ValueError("Invalid fault window")

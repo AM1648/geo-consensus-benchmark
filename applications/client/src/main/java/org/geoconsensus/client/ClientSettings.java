@@ -40,14 +40,15 @@ record ClientSettings(
       Distribution distribution,
       Locality locality,
       int keys,
-      double zipfExponent) {
+      double zipfExponent,
+      int rampUpSeconds) {
     Workload(
         long seed,
         double globalRate,
         int readPercent,
         Distribution distribution,
         Locality locality) {
-      this(seed, globalRate, readPercent, distribution, locality, BenchmarkData.KEY_COUNT, 0.99);
+      this(seed, globalRate, readPercent, distribution, locality, BenchmarkData.KEY_COUNT, 0.99, 0);
     }
 
     Workload {
@@ -59,6 +60,9 @@ record ClientSettings(
       }
       if (!Double.isFinite(globalRate) || globalRate <= 0) {
         throw new IllegalArgumentException("globalRate must be finite and positive");
+      }
+      if (rampUpSeconds < 0) {
+        throw new IllegalArgumentException("rampUpSeconds must be nonnegative");
       }
       if (readPercent != 10 && readPercent != 50 && readPercent != 90) {
         throw new IllegalArgumentException("readPercent must be 10, 50, or 90");
@@ -99,6 +103,12 @@ record ClientSettings(
     }
     if (grpc.messageBytes() < 2048) {
       throw new IllegalArgumentException("limits.messageBytes must fit a full register response");
+    }
+    if (workload.rampUpSeconds() > 0
+        && (closedLoopConcurrency > 0
+            || Duration.ofSeconds(workload.rampUpSeconds()).toNanos() >= durationNanos)) {
+      throw new IllegalArgumentException(
+          "Ramp-up requires an open-loop workload longer than the ramp");
     }
   }
 
@@ -141,7 +151,7 @@ record ClientSettings(
         fields(
             config.get("workload"),
             "workload",
-            Set.of("keys", "zipfExponent"),
+            Set.of("keys", "zipfExponent", "rampUpSeconds"),
             "seed",
             "globalRate",
             "readPercent",
@@ -172,7 +182,8 @@ record ClientSettings(
             Distribution.valueOf(string(workload, "distribution")),
             Locality.valueOf(string(workload, "locality")),
             workload.containsKey("keys") ? integer(workload, "keys") : BenchmarkData.KEY_COUNT,
-            zipfExponent.doubleValue()),
+            zipfExponent.doubleValue(),
+            workload.containsKey("rampUpSeconds") ? integer(workload, "rampUpSeconds") : 0),
         outstanding,
         integer(limits, "journalRows"),
         new GrpcLimits(outstanding, integer(limits, "messageBytes")),

@@ -242,6 +242,51 @@ class OpenLoopClientTest {
   }
 
   @Test
+  void rampsPoissonIntensityWithoutChangingSeededOperationsOrFullRateSpacing() {
+    var control = collect(rampSettings(0));
+    var ramp = collect(rampSettings(20));
+    long halfRamp = SECONDS.toNanos(10);
+    long end = SECONDS.toNanos(95);
+    assertThat(ramp).hasSizeLessThan(control.size());
+    for (int i = 0; i < ramp.size(); i++) {
+      var flat = control.get(i);
+      var arrival = ramp.get(i);
+      long expected =
+          flat.scheduledNanos() < halfRamp
+              ? (long) StrictMath.sqrt(4.0 * halfRamp * flat.scheduledNanos())
+              : flat.scheduledNanos() + halfRamp;
+      // The control journal rounds full-rate time down to nanoseconds first.
+      assertThat(arrival.scheduledNanos()).isBetween(expected, Math.min(end - 1, expected + 20));
+      assertThat(arrival)
+          .isEqualTo(
+              new WorkloadPlan.Arrival(
+                  arrival.scheduledNanos(),
+                  flat.sequence(),
+                  flat.keyIndex(),
+                  flat.read(),
+                  flat.payloadSeed(),
+                  flat.writeId()));
+    }
+    assertThat(control.get(ramp.size()).scheduledNanos() + halfRamp).isGreaterThanOrEqualTo(end);
+  }
+
+  private static ClientSettings rampSettings(int rampSeconds) {
+    return new ClientSettings(
+        "fixture",
+        WEST,
+        0,
+        CLUSTER,
+        Path.of("."),
+        0,
+        SECONDS.toNanos(95),
+        new Workload(21, 30, 50, Distribution.ZIPF, Locality.LOCAL_80, 1_000, 0.7, rampSeconds),
+        8,
+        4096,
+        new GrpcLimits(8, 65536),
+        0);
+  }
+
+  @Test
   void usesReproducibleRegionalPoolsAndDistinctValueIdentities() {
     var west = settings(WEST, 0, SECONDS.toNanos(18), Locality.LOCAL_80, Distribution.ZIPF);
     var westPlan = collect(west);

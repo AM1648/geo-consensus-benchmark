@@ -100,6 +100,31 @@ class TrafficCoverageTests(unittest.TestCase):
 
 
 class WorkloadReportTests(unittest.TestCase):
+    def test_ramp_and_warmup_arrivals_are_excluded_from_the_measurement_cohort(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            client = directory / "client-0/results/region-east-client-0"
+            client.mkdir(parents=True)
+            (client / "config.yaml").write_text('{"region": "east"}')
+            (client / "traffic.csv").write_text("observed_ns,kind,framed_bytes\n")
+            rows = ((19, 20), (34, 36), (35, 36), (94, 96), (95, 96))
+            (client / "operations.csv").write_text(
+                "scheduled_ns,terminal_ns,outcome,attempts,operation,scheduler_lag_ns,first_send_ns,status,latency_ns\n"
+                + "".join(f"{start*SECOND},{end*SECOND},SUCCESS,1,GET,0,{start*SECOND},OK,{(end-start)*SECOND}\n"
+                          for start, end in rows))
+            for name, value in {
+                "config": {"timelineSeconds": {"warmup": 35, "measureEnd": 95},
+                           "config": {"workload": {"globalRate": 27, "rampUpSeconds": 20}}},
+                "env": {"startMonoNs": 0}, "node-progress": [],
+            }.items():
+                (directory / f"{name}.json").write_text(json.dumps(value))
+            summary, series = summarize(directory)
+            cohort = next(row for row in summary["cohorts"] if row["region"] == row["operation"] == "all")
+            self.assertEqual((cohort["offered"], cohort["successes"], cohort["arrivalGoodputPerSecond"]), (2, 2, 2/60))
+            self.assertEqual(summary["workload"]["rampUpSeconds"], 20)
+            warmup = [r for r in series if r["region"] == r["operation"] == "all" and r["second"] < 35]
+            self.assertEqual(sum(r["successesFromCohort"] for r in warmup), 2)
+
     def test_preserves_unsuccessful_workload_and_separate_leadership_phases(self):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)

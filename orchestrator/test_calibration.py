@@ -133,6 +133,33 @@ class CalibrationTests(unittest.TestCase):
 
 
 class CalibrationResumeTests(unittest.TestCase):
+    def test_ramp_change_allows_only_equivalent_closed_loop_trials(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from orchestrator.bench import Plan, json_write
+        from orchestrator.calibration import approved_source, calibration_identity, trial_conditions, trial_plan
+
+        base = Plan(Path("configurations/experiments/raft-t1-pilot.json"))
+        base = Plan.from_config(dict(base.config, networkManifest=str(base.network_path)))
+        ramp = Plan.from_config(dict(base.config, workload=dict(base.config["workload"], rampUpSeconds=20)))
+        image = {"id": "test"}
+        with TemporaryDirectory() as temporary, patch("orchestrator.bench.image_identity", return_value=image):
+            results = Path(temporary)
+            old, new = (calibration_identity(plan, {}, {}) for plan in (base, ramp))
+            old_key, new_key = map(config_digest, (old, new))
+            source = results / "calibration" / old_key / "identity.json"
+            source.parent.mkdir(parents=True)
+            json_write(source, old)
+            approval = {"originalIdentity": old_key, "currentIdentity": new_key, "mode": "trials", "changes": ["execution"]}
+            self.assertEqual(approved_source(results, new, approval)[1], json.loads(source.read_text()))
+            with self.assertRaisesRegex(ValueError, "matching workload"):
+                approved_source(results, new, dict(approval, mode="capacity"))
+            for stage, concurrency, rate in [("closed-loop-sweep", 8, None), ("open-loop-confirmation", None, 50)]:
+                flat, ramped = (trial_plan(plan, identity, 0, stage, concurrency, rate).effective(image)
+                                for plan, identity in ((base, old), (ramp, new)))
+                self.assertEqual(trial_conditions(flat) == trial_conditions(ramped), concurrency is not None)
+
     def test_explicit_capacity_and_trial_reuse_keep_original_evidence(self):
         import json
         from pathlib import Path
