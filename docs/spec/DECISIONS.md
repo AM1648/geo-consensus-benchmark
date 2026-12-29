@@ -37,6 +37,8 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | Calibration evidence reuse | Keep exact matching by default. Allow an explicit owner approval for one original and current identity pair, covering a validated capacity or selected equivalent trials. Reprocess measurements when required and retain the original evidence and verdicts. |
 | M8 baseline calibration correction | After the first five T1 cells, use healthy closed-loop confirmation, a half-rate start, geometric expansion or descent, and bounded binary refinement. Permit up to three confirmations with one fixed independent seed after service failures. Preserve the existing acceptance criteria, phase durations and Multi-Paxos’s validated 27 ops/s for explicit reuse. Review startup behavior again after the next calibrations before deciding on ramp-up. |
 
+| M8 preflight and open-loop warm-up | Reuse passing measured WAN qualification and check installed rules plus three connectivity probes per representative path before each run. Keep comprehensive and post-heal RTT verification. Use 20 seconds of linear ramp, then 25 seconds at target rate before open-loop calibration and no-fault primary measurement. Keep closed-loop and failure schedules. Revalidate open-loop capacities and allow explicitly scoped equivalent closed-loop reuse. |
+
 ## Explicitly unresolved / engineering defaults
 
 | Item | Status and resolution |

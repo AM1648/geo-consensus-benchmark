@@ -32,7 +32,7 @@ EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared determi
 
 ## Timeline and faults
 
-FAULT-001 [F] No-fault primary runs: warmup [0,35), measurement [35,95), cooldown [95,105) seconds. Fault: warmup [0,35), pre-fault [35,65), inject t=65, fault [65,85), heal/restart scheduled at t=85, post-fault [85,175), cooldown [175,185). Reference baseline [35,65). Uniform 20-second fault window. Stop new arrivals during cooldown, drain existing up to deadline. Record actual timestamps and deviations; no pause of workload during fault/restart. Setup and correctness checking outside scheduled windows.
+FAULT-001 [F] No-fault primary runs: ramp [0,20), full-rate warm-up [20,45), measurement [45,105), cooldown [105,115) seconds. Fault: warmup [0,35), pre-fault [35,65), inject t=65, fault [65,85), heal/restart scheduled at t=85, post-fault [85,175), cooldown [175,185). Reference baseline [35,65). Uniform 20-second fault window. Stop new arrivals during cooldown, drain existing up to deadline. Record actual timestamps and deviations; no pause of workload during fault/restart. Setup and correctness checking outside scheduled windows.
 
 The readiness descriptor records the approved performance warm-up explicitly. The definitive performance measurement is 60 seconds. Preserve startup and adaptation evidence separately. Calibration uses the same warm-up with its exploratory and definitive durations in WORKLOAD_SPEC.
 
@@ -82,6 +82,8 @@ Execution session manifests in `results/sessions` track newly started attempts,
 reused evidence and calibration verdicts without adding fields to experiment
 identities. Session exports select exact attempt paths. Historical reused raw
 evidence is opt-in and its omission is recorded separately from missing files.
+Selected sessions include referenced calibration identity, policy and tooling
+provenance and the network qualification needed for the selected attempts.
 
 The runner emits one-second client buckets and measurement-cohort summaries. Optional versioned
 Parquet exports retain mergeable microsecond histograms and categorical counts. Node progress

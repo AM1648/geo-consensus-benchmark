@@ -33,13 +33,16 @@ zero to the target regional rate within warm-up. It uses a nonhomogeneous
 Poisson process with the same seeded operation draws. The rate stays at target
 for the rest of warm-up and measurement. Absent or zero uses the constant rate.
 Closed-loop trials have no ramp. Record the setting in effective configuration
-and preserve the official arrival cohort boundaries. If the ramp is adopted,
-revalidate open-loop capacity and use explicit approval for equivalent
-closed-loop trials.
+and preserve the official arrival cohort boundaries. Open-loop calibration and
+no-fault primary workloads use 20 seconds of ramp and 25 seconds at full rate before
+the 60-second measurement. Warm-up requests can remain outstanding at the boundary;
+their arrivals, outcomes and latency remain attributed to warm-up. Backlog samples
+include any work still outstanding. Older open-loop capacities remain evidence for
+their original policies. Equivalent closed-loop trials can be explicitly reused.
 
 ## Calibration
 
-CAL-001 [F] For each required (protocol, topology, configured keyspace, mix, popularity including Zipf exponent, locality) run closed-loop per-region concurrency sweep 8,16,32,64,128,256,512,1024; common 35 s warm-up and 30 s exploratory measurement per step, plateau when two successive increases improve throughput by less than 5%; 60 s confirmation. Reaching cap without plateau gives lower bound, not proven saturation. Use identical resource profile; fresh state for each independent run. Capture achieved throughput and saturation limitations.
+CAL-001 [F] For each required (protocol, topology, configured keyspace, mix, popularity including Zipf exponent, locality) run closed-loop per-region concurrency sweep 8,16,32,64,128,256,512,1024; 35 s closed-loop warm-up and 30 s exploratory measurement per step, plateau when two successive increases improve throughput by less than 5%; 60 s confirmation. Reaching cap without plateau gives lower bound, not proven saturation. Use identical resource profile; fresh state for each independent run. Capture achieved throughput and saturation limitations.
 
 Select the largest healthy, sustainable measured throughput. If confirmation
 fails, try the next best healthy measurement at a lower concurrency. Probe
@@ -74,7 +77,12 @@ measurement semantics and acceptance changes. Equivalent trial execution
 settings are required. Reprocess the retained journals for measurement or
 acceptance changes, then check the current criteria. A reused capacity must
 retain its passing rate, independent confirmation and failing bound, if observed.
-Missing required evidence blocks reuse. Preserve original run identities, effective
+The calibration identity includes timing, workload, image, host, network and
+measurement inputs, policy and the reviewed execution and acceptance contracts.
+Record complete runner source hashes as provenance for each calibration without
+using presentation or export changes as execution changes. Preserve strict
+matching by default. Change the relevant contract version when changing its
+semantics. Missing required evidence blocks reuse. Preserve original identities, effective
 configurations, verdicts and raw evidence.
 
 ## Correctness histories

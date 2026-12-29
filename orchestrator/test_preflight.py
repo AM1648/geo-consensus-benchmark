@@ -1,8 +1,9 @@
 import subprocess
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from orchestrator.bench import confirm_rtt, preflight
+from orchestrator.bench import InfrastructureFailure, audit_preflight, confirm_rtt, preflight, qdiscs, verify_network
 
 
 def ping_result(sent, received, rtt, duplicate=False):
@@ -29,11 +30,59 @@ class PreflightTests(unittest.TestCase):
             return short if calls[-1] == "20" else confirmation
 
         compose = SimpleNamespace(node=node)
-        results = preflight(compose, plan, target_ids)
+        results = audit_preflight(compose, plan, target_ids)
         if confirm_after:
             self.assertEqual(calls, ["20"])
             confirm_rtt(compose, plan, results)
         return results[0], calls
+
+    def test_routine_probes_accept_one_of_three_without_rtt_confirmation(self):
+        members = [{"id": i, "region": str(i), "host": f"10.1.0.{i + 1}"} for i in range(2)]
+        counts = []
+
+        def node(member, *args, **kwargs):
+            counts.append(args[args.index("-c") + 1])
+            return ping_result(3, 1 if member["id"] == 0 else 0, 900)
+
+        results = preflight(SimpleNamespace(node=node), SimpleNamespace(members=members))
+        self.assertEqual(counts, ["3", "3"])
+        self.assertTrue(next(row for row in results if row["source"] == 0)["pass"])
+        self.assertFalse(next(row for row in results if row["source"] == 1)["pass"])
+        self.assertTrue(all("rttConfirmation" not in row for row in results))
+
+    def test_qdisc_inspection_batches_commands(self):
+        members = [{"id": i} for i in range(4)]
+        inspected = []
+
+        def node(member, shell, flags, script):
+            inspected.append(member["id"])
+            self.assertEqual((shell, flags), ("sh", "-ec"))
+            for command in ("qdisc show", "filter show", "class show", "netem-seed-supported"):
+                self.assertIn(command, script)
+            stdout = "\n--tc-section--\n".join(("[]", "[]", "class htb 1:10 root", "1"))
+            return subprocess.CompletedProcess([], 0, stdout, "")
+
+        evidence = qdiscs(SimpleNamespace(node=node), None, members, validate=False)
+        self.assertCountEqual(inspected, range(4))
+        self.assertEqual(evidence["0"]["classes"], ["class htb 1:10 root"])
+        self.assertTrue(evidence["0"]["seedSupported"])
+
+    def test_failed_connectivity_records_targeted_diagnostics_and_blocks_workload(self):
+        members = [{"id": i, "region": str(i)} for i in range(2)]
+        plan = SimpleNamespace(debug=True, members=members, matrix=SimpleNamespace(
+            link=lambda source, target: SimpleNamespace(rtt=100)))
+        compose = SimpleNamespace(node=lambda *args: subprocess.CompletedProcess([], 0, "tc version", ""))
+        env, timings = {}, {}
+        failed = {"source": 1, "target": 0, "pass": False}
+        with patch("orchestrator.bench.qdiscs", return_value={}), patch("orchestrator.bench.validate_qdiscs"), \
+                patch("orchestrator.bench.preflight", return_value=[failed]), \
+                patch("orchestrator.bench.measure_peer", return_value={"pass": True}) as diagnose:
+            with self.assertRaisesRegex(InfrastructureFailure, "Representative connectivity"):
+                verify_network(compose, plan, None, env, timings)
+        diagnose.assert_called_once_with(compose, members[1], members[0], 100, 20, "0.1")
+        self.assertEqual(env["preflightEscalation"], [dict(failed, **{"pass": True})])
+        self.assertEqual(set(timings), {"networkConfigurationValidation", "networkConnectivityVerification",
+                                        "networkConditionalDiagnostics"})
 
     def test_confirms_only_an_rtt_miss_and_retains_both_samples(self):
         result, calls = self.run_probes(ping_result(20, 14, 106), ping_result(320, 224, 105))

@@ -48,7 +48,21 @@ incompatible qualification stops execution with a recoverable prerequisite
 status and leaves the infrastructure retry budget intact. Resume with matching
 qualification evidence under the same results root.
 
-Before workload, check every replica's qdiscs, HTB classes and peer filters against the qualified configuration. Probe both directions of every regional pair and intra-region links between each regional representative and its peers. This deterministic selection covers every replica in both directions. Each short probe sends 20 packets at 100 ms intervals and requires 14 distinct replies with median RTT within max(5%, 1 ms) of the configured value. A path with enough replies that misses the RTT tolerance receives one 320-packet confirmation at 12 ms intervals, requiring 224 distinct replies and the same tolerance. Retain both samples. A failed representative check blocks workload and triggers all-pair diagnostics. Requalify after changes to the host's network configuration. After healing, send short probes on affected representative paths without pausing clients. Verify restored rules and confirm eligible RTT misses after client drain.
+Before workload, inspect each replica's qdiscs, HTB classes and peer filters in bounded
+concurrent batches. Compare the installed settings with the intended layout and
+matching qualification. Check every directed regional pair and representative
+intra-region paths with coverage of every replica. Send three connectivity probes
+per checked path and require at least one valid reply. These probes are not RTT,
+jitter or loss qualification. A mismatch or failed path blocks workload. Retain
+the affected rules or targeted probe evidence and use comprehensive verification
+when needed. Record separate durations for configuration validation, connectivity
+and conditional diagnosis.
+
+Full qualification retains its all-pair 20-packet connectivity and RTT gate,
+eligible 320-packet RTT confirmations and long statistical RTT, jitter and loss
+probes. Algorithm, workload, offered load and workload seed do not enter the
+qualification identity. After fault healing, retain the prior short RTT checks on
+affected paths, verify restored rules and confirm eligible RTT misses after client drain.
 
 ## Timers and orchestration
 

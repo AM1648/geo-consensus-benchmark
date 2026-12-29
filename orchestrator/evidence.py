@@ -128,14 +128,23 @@ def session_paths(results, paths, attempt_dirs, identifiers, include_reused):
         chosen.add(manifest)
         requested.update(Path(path) for path in data["attempts"])
         reused.update(Path(path) for path in data["reused"])
-        for key in data["calibrations"]:
+        calibrations = data["calibrations"]
+        source_ids = {row["approval"] for row in data["reused"].values() if row.get("approval")}
+        source_ids.update(row["reuse"]["originalIdentity"] for row in calibrations.values() if row.get("reuse"))
+        for key in calibrations.keys() | source_ids:
             folder = Path("calibration") / key
-            for name in ("identity.json", "policy.json"):
+            record = calibrations.get(key, {})
+            required = ["identity.json", "policy.json"]
+            if record.get("tooling"):
+                required.append(record["tooling"])
+            for name in required:
                 artifact = folder / name
                 if artifact in paths:
                     chosen.add(artifact)
                 else:
                     missing.append(("calibration", key, name))
+            if key in source_ids and folder / "capacity.json" in paths:
+                chosen.add(folder / "capacity.json")
         config = Path(data["config"])
         if config.is_relative_to(results) and config.relative_to(results) in paths:
             chosen.add(config.relative_to(results))

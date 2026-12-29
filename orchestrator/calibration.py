@@ -10,7 +10,8 @@ import re
 import statistics
 
 from orchestrator import session
-from orchestrator.bench import (CALIBRATION_MEASUREMENT_SECONDS, CALIBRATION_SWEEP_SECONDS, PERFORMANCE_WARMUP,
+from orchestrator.bench import (CALIBRATION_MEASUREMENT_SECONDS, CALIBRATION_SWEEP_SECONDS, CLOSED_LOOP_WARMUP,
+                               OPEN_LOOP_RAMP, PERFORMANCE_WARMUP,
                                InfrastructureFailure, Plan, QualificationRequired, announce, attempt_status, config_digest,
                                host_evidence, identify, json_write, run_saved, sha)
 
@@ -267,8 +268,7 @@ def calibration_host(base, results):
                                                    "filesystem", "devices", "virtualization")},
             "resources": {key: evidence["resources"][key] for key in ("cpus", "memoryMiB")},
             "cpuHardware": hardware, "cpuAffinity": sorted(os.sched_getaffinity(0)), "cpuGovernors": governors,
-            "tooling": {name: sha(directory / name) for name in
-                        ("calibration.py", "bench.py", "network.py", "report.py")}}
+            "tooling": {name: sha(directory / name) for name in ("network.py", "report.py")}}
 
 
 def confirmation_seed(base):
@@ -281,10 +281,12 @@ def confirmation_seed(base):
 
 def calibration_identity(base, policy, environment):
     _, effective = identify(base)
-    return {"schemaVersion": 4, "searchStrategy": "adaptive-v1", "base": effective, "policy": policy, "environment": environment,
-            "confirmationWorkloadSeed": confirmation_seed(base),
-            "timing": {"warmup": PERFORMANCE_WARMUP, "sweep": CALIBRATION_SWEEP_SECONDS,
-                       "confirmation": CALIBRATION_MEASUREMENT_SECONDS}}
+    return {"schemaVersion": 4, "searchStrategy": "adaptive-v1", "executionContract": "calibration-v1",
+            "acceptanceContract": "scheduled-arrivals-v1", "base": effective, "policy": policy,
+            "environment": environment, "confirmationWorkloadSeed": confirmation_seed(base),
+            "timing": {"warmup": CLOSED_LOOP_WARMUP, "sweep": CALIBRATION_SWEEP_SECONDS,
+                       "confirmation": CALIBRATION_MEASUREMENT_SECONDS,
+                       "openLoopWarmup": PERFORMANCE_WARMUP, "openLoopRamp": OPEN_LOOP_RAMP}}
 
 
 def retained_trial(attempt, expected):
@@ -327,12 +329,16 @@ def load_reuse(path):
     return result
 
 
-def trial_conditions(effective):
+def trial_conditions(effective, approval=None):
     config = {k: v for k, v in effective["config"].items() if k not in ("image", "networkManifest")}
     if "calibration" in config:
         config["calibration"] = {k: v for k, v in config["calibration"].items()
                                  if k not in ("identity", "stepIndex")}
-    return dict({k: v for k, v in effective.items() if k != "image"}, config=config)
+    conditions = dict({k: v for k, v in effective.items() if k != "image"}, config=config)
+    if (approval and "execution" in approval["changes"]
+            and conditions.get("preflightProfile") == "representative-peer-rtt-v2"):
+        conditions["preflightProfile"] = "representative-connectivity-v1"
+    return conditions
 
 
 def approved_source(results, identity, approval):
@@ -341,10 +347,16 @@ def approved_source(results, identity, approval):
     if (config_digest(original) != approval["originalIdentity"]
             or config_digest(identity) != approval["currentIdentity"]):
         raise ValueError("Calibration reuse identity digest does not match")
-    if any(original.get(k) != identity.get(k)
-           for k in ("schemaVersion", "timing", "confirmationWorkloadSeed")):
-        raise ValueError("Calibration reuse requires matching timing and confirmation seed")
-    old_base, new_base = (trial_conditions(item["base"]) for item in (original, identity))
+    if any(original.get(k) != identity.get(k) for k in ("schemaVersion", "confirmationWorkloadSeed")):
+        raise ValueError("Calibration reuse requires matching schema and confirmation seed")
+    changes = set(approval["changes"])
+    old_timing, new_timing = (item["timing"] for item in (original, identity))
+    if approval["mode"] == "trials":
+        old_timing, new_timing = ({k: v for k, v in timing.items() if k not in ("openLoopWarmup", "openLoopRamp")}
+                                  for timing in (old_timing, new_timing))
+    if old_timing != new_timing:
+        raise ValueError("Calibration reuse requires matching timing for the approved scope")
+    old_base, new_base = (trial_conditions(item["base"], approval) for item in (original, identity))
     old_ramp, new_ramp = (item["config"]["workload"].get("rampUpSeconds", 0) for item in (old_base, new_base))
     if old_ramp != new_ramp and approval["mode"] == "trials":
         # A base plan may use the ramp warm-up default. Actual trials still
@@ -355,7 +367,6 @@ def approved_source(results, identity, approval):
             del item["timelineSeconds"]
     if old_base != new_base:
         raise ValueError("Calibration reuse requires matching workload, protocol and execution settings")
-    changes = set(approval["changes"])
     old_host, new_host = original["environment"], identity["environment"]
     fixed = {"resources", "cpuHardware", "cpuAffinity", "cpuGovernors"}
     if any(old_host.get(k) != new_host.get(k) for k in fixed):
@@ -364,6 +375,16 @@ def approved_source(results, identity, approval):
             or any(old_host.get(k) != new_host.get(k) for k in old_host.keys() | new_host.keys()
                    if k != "tooling")) and "execution" not in changes:
         raise ValueError("Image or host changes require explicit execution approval")
+    old_tools, new_tools = old_host.get("tooling"), new_host.get("tooling")
+    if isinstance(old_tools, dict) and isinstance(new_tools, dict):
+        if old_tools.get("network.py") != new_tools.get("network.py"):
+            raise ValueError("Calibration reuse requires the same shaping implementation")
+        if old_tools.get("report.py") != new_tools.get("report.py") and "measurement" not in changes:
+            raise ValueError("Reporting changes require explicit measurement approval")
+    for field, legacy, category in (("executionContract", "calibration-v1", "execution"),
+                                    ("acceptanceContract", "scheduled-arrivals-v1", "acceptance")):
+        if original.get(field, legacy) != identity.get(field) and category not in changes:
+            raise ValueError(f"{field} change requires explicit {category} approval")
     if original.get("searchStrategy") != identity.get("searchStrategy") and "search" not in changes:
         raise ValueError("Search strategy change requires explicit search approval")
     for field in original["policy"].keys() | identity["policy"].keys():
@@ -407,7 +428,7 @@ def measure_trial(attempt, effective, policy, reprocess=False):
 def check_reused_trial(results, attempt, approval, identity, original, expected):
     effective = retained_step(results, attempt, approval["originalIdentity"], original["policy"],
                               expected["config"]["calibration"]["phase"])
-    if (trial_conditions(effective) != trial_conditions(expected)
+    if (trial_conditions(effective, approval) != trial_conditions(expected, approval)
             or effective["image"] != original["base"]["image"] or not (attempt / "env.json").is_file()):
         raise ValueError(f"Approved trial differs in execution settings or is missing environment evidence: {attempt}")
     expected_regions = {member["region"] for member in effective["members"]}
@@ -460,7 +481,15 @@ def calibrate(base, policy, results, stop_file=None, environment=None, reuse=Non
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as failure:
             raise RuntimeError(f"Calibration is already running: {artifact}") from failure
+        tooling = {name: sha(Path(__file__).parent / name) for name in ("bench.py", "calibration.py", "campaign.py",
+                                                                       "network.py", "report.py")}
+        provenance = artifact / f"tooling-{config_digest(tooling)[:16]}.json"
+        if not provenance.is_file():
+            json_write(provenance, tooling)
+        session.record_calibration(key, tooling=provenance.name)
         approval = (reuse or {}).get(key)
+        if approval:
+            announce(f"  approved {approval['mode']} reuse from {approval['originalIdentity']}: {approval['reason']}")
         if approval and approval["mode"] == "capacity" and not (artifact / "capacity.json").exists():
             from orchestrator.campaign import calibration_capacity
             record = calibration_capacity(base, results, identity, approval)
@@ -490,7 +519,11 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file, a
             config = json.loads((attempt / "config.json").read_text())
             stage = config["config"]["calibration"]["phase"]
             retained_step(results, attempt, approval["originalIdentity"], original["policy"], stage)
-            selector = config_digest(trial_conditions(config))
+            if (stage.startswith("open-loop-")
+                    and config["timelineSeconds"]["warmup"] != identity["timing"]["openLoopWarmup"]):
+                announce(f"  incompatible open-loop evidence {name}: warm-up changed")
+                continue
+            selector = config_digest(trial_conditions(config, approval))
             if selector in candidates:
                 raise ValueError("More than one approved attempt matches the same trial")
             candidates[selector] = attempt
@@ -515,6 +548,10 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file, a
                         + (f", {success:.2%} success" if success is not None else ", success n/a")
                         + (f", p95 {p95 / 1e6:.1f} ms" if p95 is not None else ", p95 n/a"))
         reason = validation.get("failureMode")
+        if "generatorHealthy" in validation:
+            observed += ", generator healthy" if validation["generatorHealthy"] else ", generator unhealthy"
+        if entry.get("attempt"):
+            observed += f" | {Path(entry['attempt']).parent.name}/{Path(entry['attempt']).name}"
         announce(f"  {origin} | {validation['classification']}{observed}" + (f" | {reason}" if reason else ""))
         return entry
 
@@ -526,7 +563,7 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file, a
         expected = plan.effective(identity["base"]["image"])
         entry = {"stage": stage, "concurrencyPerRegion": concurrency, "offeredRate": rate,
                  "workloadSeed": plan.seed, "environmentSeed": plan.environment_seed}
-        attempt = candidates.get(config_digest(trial_conditions(expected))) if candidates else None
+        attempt = candidates.get(config_digest(trial_conditions(expected, approval))) if candidates else None
         run_id = config_digest(expected)[:20]
         previous = attempt_status(results, run_id, expected, policy["maxInfrastructureAttempts"])
         try:
@@ -539,7 +576,7 @@ def run_calibration(base, results, policy, identity, key, artifact, stop_file, a
                 session.record_reuse(attempt, {"validation": entry["validation"], "approval": approval["originalIdentity"]})
                 return finish_trial(entry, f"reused approved evidence {attempt.parent.name}/{attempt.name}")
             announce("  reuse exact completed trial" if previous["state"] == "COMPLETED" else
-                     f"  run {run_id} | {previous['state']}")
+                     f"  run {run_id} | {previous['state']} | no equivalent approved completed evidence")
             attempt = run_saved(plan, results, policy["maxInfrastructureAttempts"], expected, stop_file=stop_file)
         except (InfrastructureFailure, QualificationRequired) as failure:
             state = attempt_status(results, run_id, expected, policy["maxInfrastructureAttempts"])

@@ -377,12 +377,13 @@ review.
   61, 53, 27, 27 and 29 ops/s in protocol order, with WPaxos a lower bound.
 - [x] Prepare the five matched open-loop ramp diagnostics for owner execution.
 - [x] Add per-invocation session manifests and selective session export.
-- [ ] Review the ramp diagnostics before choosing the warm-up policy for remaining cells.
+- [x] Apply the approved 45-second open-loop warm-up and lightweight verified preflight.
+- [ ] Review one representative T1 calibration and benchmark session before the remaining cells.
 
 The first five cells took 118.2 minutes over 53 completed attempts. Multi-Paxos
 validated 27 ops/s. The high-load Raft, GeoLM and WPaxos attempts were
 generator-inconclusive. Flexible Multi-Paxos recovered steady progress after
 second 50 in its failed 29 ops/s confirmation, while the full measurement had
-97.75% success. Reassess startup at the revised rates before changing the workload schedule.
+97.75% success. Retain these first results and compare startup under the approved warm-up.
 
 Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.

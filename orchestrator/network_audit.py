@@ -10,7 +10,8 @@ from statistics import median, NormalDist, pstdev
 import subprocess
 import time
 
-from orchestrator.bench import Compose, Plan, ROOT, host_evidence, host_lock, identify, json_write, network_qualification_key, preflight, qdiscs, render, sha
+from orchestrator.bench import (Compose, Plan, ROOT, audit_preflight, host_evidence, host_lock, identify,
+                               json_write, network_qualification_key, qdisc_configuration, qdiscs, render, sha)
 from orchestrator.network import PING_REPLY, PING_TOTAL, representative_pairs
 
 
@@ -147,7 +148,7 @@ def run_audit(plan, policy, output):
             report["qdiscsBefore"] = qdiscs(compose, plan, plan.members)
             container_tc = compose.node(plan.members[0], "tc", "-V").stdout.strip()
             report["qualificationKey"] = network_qualification_key(plan, report["host"], container_tc)
-            report["allPairPreflight"] = preflight(compose, plan, all_pairs=True)
+            report["allPairPreflight"] = audit_preflight(compose, plan, all_pairs=True)
             json_write(directory / "audit.json", report)
 
             def measure(pair):
@@ -174,6 +175,9 @@ def run_audit(plan, policy, output):
                 report["links"] = list(pool.map(measure, representative_pairs(plan.members)))
             report["qdiscsAfter"] = qdiscs(compose, plan, plan.members)
             checks = {state for link in report["links"] for state in link["checks"].values()}
+            if qdisc_configuration(report["qdiscsBefore"]) != qdisc_configuration(report["qdiscsAfter"]):
+                report["configurationFailure"] = "Installed shaping changed during network qualification"
+                checks.add("FAIL")
             if not all(p["pass"] for p in report["allPairPreflight"]):
                 checks.add("FAIL")
             report["status"] = "FAIL" if "FAIL" in checks else "INCONCLUSIVE" if "INCONCLUSIVE" in checks else "PASS"

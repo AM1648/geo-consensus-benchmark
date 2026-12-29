@@ -44,10 +44,12 @@ def json_write(path, data):
     temporary.replace(path)
 
 
-PERFORMANCE_WARMUP = 35
+CLOSED_LOOP_WARMUP = 35
+PERFORMANCE_WARMUP = 45
+OPEN_LOOP_RAMP = 20
 CALIBRATION_SWEEP_SECONDS = 30
 CALIBRATION_MEASUREMENT_SECONDS = 60
-FAULT_TIMELINE = {"warmup": PERFORMANCE_WARMUP, "referenceStart": PERFORMANCE_WARMUP,
+FAULT_TIMELINE = {"warmup": CLOSED_LOOP_WARMUP, "referenceStart": CLOSED_LOOP_WARMUP,
                   "inject": 65, "heal": 85, "measureEnd": 175, "cooldownEnd": 185}
 LEGACY_FAULT_TIMELINE = {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120}
 
@@ -194,7 +196,7 @@ class Plan:
         if self.smoke:
             self.timeline = self.config["timelineSeconds"]
         else:
-            warmup = PERFORMANCE_WARMUP if self.config["workload"].get("rampUpSeconds", 0) else 10
+            warmup = CLOSED_LOOP_WARMUP if self.config["workload"].get("rampUpSeconds", 0) else 10
             self.timeline = ({"warmup": warmup, "measureEnd": warmup + 60} if self.kind == "none"
                              else dict(FAULT_TIMELINE))
         if "performanceWarmupSeconds" in self.config:
@@ -226,13 +228,16 @@ class Plan:
                 raise ValueError(f"Invalid calibration stage: {phase}")
             duration = (CALIBRATION_SWEEP_SECONDS if phase == "closed-loop-sweep"
                         else CALIBRATION_MEASUREMENT_SECONDS)
-            self.timeline = {"warmup": PERFORMANCE_WARMUP, "measureEnd": PERFORMANCE_WARMUP + duration}
+            warmup = CLOSED_LOOP_WARMUP if self.closed_loop else PERFORMANCE_WARMUP
+            if not self.closed_loop:
+                self.config["workload"] = dict(self.config["workload"], rampUpSeconds=OPEN_LOOP_RAMP)
+            self.timeline = {"warmup": warmup, "measureEnd": warmup + duration}
         if not 0 <= self.timeline["warmup"] < self.timeline["measureEnd"]:
             raise ValueError("Invalid warmup or measurement end")
         ramp = self.config["workload"].get("rampUpSeconds", 0)
         if (type(ramp) is not int or not 0 <= ramp <= self.timeline["warmup"]
-                or ramp and (self.closed_loop or self.timeline["warmup"] != PERFORMANCE_WARMUP)):
-            raise ValueError("rampUpSeconds requires open-loop execution and must fit within the 35-second warm-up")
+                or ramp and self.closed_loop):
+            raise ValueError("rampUpSeconds requires open-loop execution and must fit within warm-up")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
                                         < self.timeline["heal"] < self.timeline["measureEnd"]):
             raise ValueError("Invalid fault window")
@@ -242,7 +247,7 @@ class Plan:
 
     def effective(self, image):
         return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
-                "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "representative-peer-rtt-v2",
+                "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "representative-connectivity-v1",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": None if self.wpaxos else self.preferred,
                 **({"protocol": self.protocol} if self.protocol != "raft" else {}),
@@ -537,7 +542,7 @@ def wpaxos_frontier(directory, members, target_ids):
     return samples, {key: sorted(decided) for key, decided in slots.items()}
 
 
-def measure_peer(compose, a, b, expected, packets, interval):
+def measure_peer(compose, a, b, expected, packets, interval, *, min_replies=None):
     result = compose.node(a, "ping", "-n", "-c", str(packets), "-i", interval, "-W", "2", b["host"],
                           timeout=30, check=False)
     totals = PING_TOTAL.search(result.stdout)
@@ -549,12 +554,12 @@ def measure_peer(compose, a, b, expected, packets, interval):
     median = statistics.median(values) if values else None
     connected = (result.returncode in (0, 1) and sent == packets and received == len(values)
                  and all(1 <= sequence <= sent for sequence in replies)
-                 and received >= packets * 7 // 10)
+                 and received >= (packets * 7 // 10 if min_replies is None else min_replies))
     return {"packetsSent": sent, "packetsReceived": received, "observedMedianMs": median,
             "rttMs": values, "stderr": result.stderr, "connected": connected,
-            "pass": connected and abs(median - expected) <= max(1, .05 * expected)}
+            "pass": connected and (expected is None or abs(median - expected) <= max(1, .05 * expected))}
 
-def preflight(compose, plan, target_ids=None, *, all_pairs=False):
+def audit_preflight(compose, plan, target_ids=None, *, all_pairs=False):
     if all_pairs:
         pairs = [(a, b) for a in plan.members for b in plan.members if a != b]
     else:
@@ -579,6 +584,16 @@ def preflight(compose, plan, target_ids=None, *, all_pairs=False):
     return results
 
 
+def preflight(compose, plan):
+    def probe(pair):
+        a, b = pair
+        return {"source": a["id"], "target": b["id"],
+                **measure_peer(compose, a, b, None, 3, "0.1", min_replies=1)}
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        return list(pool.map(probe, representative_pairs(plan.members, cover_replicas=True)))
+
+
 def confirm_rtt(compose, plan, results):
     members = {member["id"]: member for member in plan.members}
 
@@ -598,11 +613,32 @@ def qdisc_stats(compose, member):
     return json.loads(compose.node(member, "tc", "-s", "-j", "qdisc", "show", "dev", "eth0").stdout)
 
 
-def qdiscs(compose, plan, members):
-    evidence = {}
+def qdiscs(compose, plan, members, *, validate=True):
+    script = r"""tc -s -j qdisc show dev eth0
+printf '\n--tc-section--\n'
+tc -j filter show dev eth0
+printf '\n--tc-section--\n'
+tc -s class show dev eth0
+printf '\n--tc-section--\n'
+cat /run/geo/netem-seed-supported"""
+
+    def inspect(member):
+        stats, filters, classes, seeds = compose.node(member, "sh", "-ec", script).stdout.split("\n--tc-section--\n")
+        return str(member["id"]), {"qdiscs": json.loads(stats), "filters": json.loads(filters),
+                "classes": sorted(line.strip() for line in classes.splitlines() if line.startswith("class ")),
+                "seedSupported": seeds.strip() == "1"}
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        evidence = dict(pool.map(inspect, members))
+    if validate:
+        validate_qdiscs(plan, members, evidence)
+    return evidence
+
+
+def validate_qdiscs(plan, members, evidence):
     for member in members:
-        stats = qdisc_stats(compose, member)
-        filters = json.loads(compose.node(member, "tc", "-j", "filter", "show", "dev", "eth0").stdout)
+        inspected = evidence[str(member["id"])]
+        stats, filters = inspected["qdiscs"], inspected["filters"]
         expected = {(f"1:{peer['id'] + 10}", int(ipaddress.IPv4Address(peer["host"])))
                     for peer in plan.members if peer != member}
         routes = set()
@@ -620,11 +656,6 @@ def qdiscs(compose, plan, members):
                        or o.get("reorder") or o.get("gap") for o in options)
                 or routes != expected or any(f.get("pref") == 1 for f in filters)):
             raise InfrastructureFailure(f"Node {member['id']} qdisc or destination filter mismatch")
-        classes = compose.node(member, "tc", "-s", "class", "show", "dev", "eth0").stdout
-        evidence[str(member["id"])] = {"qdiscs": stats, "filters": filters,
-             "classes": sorted(line.strip() for line in classes.splitlines() if line.startswith("class ")),
-             "seedSupported": compose.node(member, "cat", "/run/geo/netem-seed-supported").stdout.strip() == "1"}
-    return evidence
 
 
 def network_qualification_key(plan, host, container_tc):
@@ -656,6 +687,7 @@ class QualificationRequired(RuntimeError):
 def find_qualification(results, key, qdiscs_before=None):
     expected = qdisc_configuration(qdiscs_before) if qdiscs_before is not None else None
     checked_tools = set()
+    partial = expected is None and key.get("containerTc") is None
     paths = results.resolve().glob("network-audits/*/audit.json")
     # Audit directory suffix is its UTC start time, independent of the run/config hash.
     for path in sorted(paths, key=lambda p: p.parent.name.rsplit("-", 1)[-1], reverse=True):
@@ -666,7 +698,7 @@ def find_qualification(results, key, qdiscs_before=None):
         if not isinstance(report, dict) or not isinstance(report.get("qualificationKey"), dict):
             continue
         observed = report.get("qualificationKey") or {}
-        if expected is None:
+        if partial:
             if {k: v for k, v in observed.items() if k != "containerTc"} != {
                     k: v for k, v in key.items() if k != "containerTc"}:
                 continue
@@ -682,9 +714,63 @@ def find_qualification(results, key, qdiscs_before=None):
                     return {"path": str(path), "sha256": sha(path)}
             except (TypeError, KeyError) as error:
                 raise QualificationRequired(f"{QUALIFICATION_ERROR} Invalid qdisc evidence in {path}.") from error
-        if expected is not None:
+        if not partial:
             break
     raise QualificationRequired(QUALIFICATION_ERROR)
+
+
+def verify_network(compose, plan, results, env, timings):
+    @contextmanager
+    def timed(label):
+        started = time.monotonic_ns()
+        try:
+            yield
+        finally:
+            timings[label] = time.monotonic_ns() - started
+
+    timings.update(networkConnectivityVerification=0, networkConditionalDiagnostics=0)
+    mismatch = None
+    with timed("networkConfigurationValidation"):
+        env["containerTc"] = compose.node(plan.members[0], "tc", "-V").stdout.strip()
+        env["qdiscsBefore"] = qdiscs(compose, plan, plan.members, validate=False)
+        try:
+            validate_qdiscs(plan, plan.members, env["qdiscsBefore"])
+        except InfrastructureFailure as failure:
+            mismatch = str(failure)
+        if not plan.debug:
+            key = network_qualification_key(plan, env, env["containerTc"])
+            env["networkQualification"] = find_qualification(results, key)
+            qualified = json.loads(Path(env["networkQualification"]["path"]).read_text())
+            intended = qdisc_configuration(qualified["qdiscsBefore"])
+            actual = qdisc_configuration(env["qdiscsBefore"])
+            different = sorted(node for node in intended.keys() | actual.keys()
+                               if intended.get(node) != actual.get(node))
+            if different:
+                mismatch = mismatch or "Installed qdiscs differ from the qualified profile"
+            env["networkConfigurationCheck"] = {"differentReplicas": different, "pass": mismatch is None}
+    if mismatch:
+        with timed("networkConditionalDiagnostics"):
+            env["networkDiagnostics"] = {"reason": mismatch, "action":
+                "Compare retained qdiscs with the qualified profile and generated shape scripts. "
+                "Run the comprehensive audit if the network configuration intentionally changed."}
+        raise InfrastructureFailure(mismatch)
+    with timed("networkConnectivityVerification"):
+        env["preflight"] = preflight(compose, plan)
+    failed = [row for row in env["preflight"] if not row["pass"]]
+    if failed:
+        with timed("networkConditionalDiagnostics"):
+            members = {member["id"]: member for member in plan.members}
+
+            def diagnose(row):
+                source, target = members[row["source"]], members[row["target"]]
+                expected = plan.matrix.link(source["region"], target["region"]).rtt
+                return dict(source=row["source"], target=row["target"],
+                            **measure_peer(compose, source, target, expected, 20, "0.1"))
+
+            with ThreadPoolExecutor(max_workers=min(12, len(failed))) as pool:
+                env["preflightEscalation"] = list(pool.map(diagnose, failed))
+        raise InfrastructureFailure("Representative connectivity failed. See the targeted probes in env.json; "
+                                    "qualify the network again if the mismatch persists.")
 
 
 def sleep_until(deadline):
@@ -695,8 +781,10 @@ def announce(message):
     print(message, flush=True)
 
 
-def workload_progress(epoch, timeline, done):
-    phases = [(0, "warm-up"), (timeline["warmup"], "measurement")]
+def workload_progress(epoch, timeline, done, ramp=0):
+    phases = ([(0, "warm-up ramp"), (ramp, "warm-up at full rate")] if 0 < ramp < timeline["warmup"]
+              else [(0, "warm-up")])
+    phases.append((timeline["warmup"], "measurement"))
     if "inject" in timeline:
         phases.extend(((timeline["inject"], "fault window"), (timeline["heal"], "recovery measurement")))
     end = timeline["measureEnd"]
@@ -1054,16 +1142,7 @@ def run(plan, results, expected=None, reuse=None):
                 env["initialLeader"] = wait_leader(compose, plan.members, paxos=plan.paxos)
             ready_nodes.update(f"node-{m['id']}" for m in plan.members)
             advance("networkPreflight")
-            env["containerTc"] = compose.node(plan.members[0], "tc", "-V").stdout.strip()
-            env["qdiscsBefore"] = qdiscs(compose, plan, plan.members)
-            if not plan.debug:
-                key = network_qualification_key(plan, env, env["containerTc"])
-                env["networkQualification"] = find_qualification(results, key, env["qdiscsBefore"])
-            env["preflight"] = preflight(compose, plan)
-            if not all(p["pass"] for p in env["preflight"]):
-                json_write(directory / "env.json", env)
-                env["preflightEscalation"] = preflight(compose, plan, all_pairs=True)
-                raise InfrastructureFailure("Representative peer RTT or connectivity failed preflight")
+            verify_network(compose, plan, results, env, timings)
             json_write(directory / "env.json", env)
             advance("clientStartup")
             clients = [f"client-{i}" for i in range(len(plan.regions))]
@@ -1098,7 +1177,8 @@ def run(plan, results, expected=None, reuse=None):
             temporary.replace(directory / "sync" / "start-epoch-ms")
             advance("workloadExecution")
             env["workloadHostSamples"] = {"start": host_activity_sample()}
-            ticker = Thread(target=workload_progress, args=(epoch_s, plan.timeline, workload_done), daemon=True)
+            ticker = Thread(target=workload_progress, args=(epoch_s, plan.timeline, workload_done,
+                                     plan.config["workload"].get("rampUpSeconds", 0)), daemon=True)
             ticker.start()
             restored = None
             if plan.kind != "none":
@@ -1113,7 +1193,7 @@ def run(plan, results, expected=None, reuse=None):
                             if start in event:
                                 timings[label] = event.get(end, time.monotonic_ns()) - event[start]
             with ThreadPoolExecutor(max_workers=1) as pool:
-                after = pool.submit(preflight, compose, plan, ids) if restored else None
+                after = pool.submit(audit_preflight, compose, plan, ids) if restored else None
                 containers = [compose("ps", "-aq", name).stdout.strip() for name in clients]
                 exits = command("docker", "wait", *containers,
                                 timeout=max(20, epoch_s + plan.timeline["measureEnd"] + 20 - time.monotonic()))
@@ -1173,7 +1253,13 @@ def run(plan, results, expected=None, reuse=None):
                          and frontier is not None and r["applied"] >= frontier), None) for node in ids}
                 json_write(directory / "fault.json", fault)
             json_write(directory / "env.json", env)
-            write_report(directory)
+            summary = write_report(directory)
+            stats = next(row for row in summary["cohorts"] if row["operation"] == row["region"] == "all")
+            p95 = stats["latency"]["p95Ns"]
+            announce(f"  measurement | {stats['arrivalGoodputPerSecond']:.1f} successful ops/s "
+                     f"| {stats['successes']}/{stats['offered']} successful "
+                     f"| p95 {f'{p95 / 1e6:.1f} ms' if p95 is not None else 'n/a'} "
+                     f"| generator {'healthy' if summary['generator']['schedulingHealthy'] else 'scheduling-limited'}")
             advance("correctnessChecking")
             correctness = check_run(directory, enabled=plan.config.get("checkHistory", True))["status"]
             if correctness == "FAIL":

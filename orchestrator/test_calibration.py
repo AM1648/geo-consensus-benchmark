@@ -147,18 +147,25 @@ class CalibrationResumeTests(unittest.TestCase):
         with TemporaryDirectory() as temporary, patch("orchestrator.bench.image_identity", return_value=image):
             results = Path(temporary)
             old, new = (calibration_identity(plan, {}, {}) for plan in (base, ramp))
+            old["timing"] = {k: v for k, v in old["timing"].items() if not k.startswith("openLoop")}
+            old["base"]["preflightProfile"] = "representative-peer-rtt-v2"
             old_key, new_key = map(config_digest, (old, new))
             source = results / "calibration" / old_key / "identity.json"
             source.parent.mkdir(parents=True)
             json_write(source, old)
             approval = {"originalIdentity": old_key, "currentIdentity": new_key, "mode": "trials", "changes": ["execution"]}
             self.assertEqual(approved_source(results, new, approval)[1], json.loads(source.read_text()))
-            with self.assertRaisesRegex(ValueError, "matching workload"):
+            with self.assertRaisesRegex(ValueError, "matching timing"):
                 approved_source(results, new, dict(approval, mode="capacity"))
             for stage, concurrency, rate in [("closed-loop-sweep", 8, None), ("open-loop-confirmation", None, 50)]:
                 flat, ramped = (trial_plan(plan, identity, 0, stage, concurrency, rate).effective(image)
                                 for plan, identity in ((base, old), (ramp, new)))
-                self.assertEqual(trial_conditions(flat) == trial_conditions(ramped), concurrency is not None)
+                flat["preflightProfile"] = "representative-peer-rtt-v2"
+                if concurrency is None:
+                    flat["config"]["workload"].pop("rampUpSeconds")
+                    flat["timelineSeconds"] = {"warmup": 35, "measureEnd": 95}
+                self.assertNotEqual(trial_conditions(flat), trial_conditions(ramped))
+                self.assertEqual(trial_conditions(flat, approval) == trial_conditions(ramped, approval), concurrency is not None)
 
     def test_explicit_capacity_and_trial_reuse_keep_original_evidence(self):
         import json
@@ -329,7 +336,9 @@ class CalibrationResumeTests(unittest.TestCase):
             self.assertNotEqual(confirm.seed, previous.seed)
             self.assertEqual(confirm.environment_seed, previous.environment_seed)
             self.assertEqual(confirm.preferred, previous.preferred)
-            self.assertEqual(confirm.timeline, {"warmup": 35, "measureEnd": 95})
+            self.assertEqual(confirm.timeline, {"warmup": 45, "measureEnd": 105})
+            self.assertEqual(confirm.config["workload"]["rampUpSeconds"], 20)
+            self.assertNotIn("rampUpSeconds", configs[0].config["workload"])
             self.assertEqual(configs[0].timeline, {"warmup": 35, "measureEnd": 65})
             self.assertNotEqual(calibrate(base, policy, results, environment={"bootId": "second"}), artifact)
             self.assertEqual(len(calls), 19)

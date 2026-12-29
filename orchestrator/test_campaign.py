@@ -105,18 +105,19 @@ class CampaignTests(unittest.TestCase):
         from orchestrator.bench import LEGACY_FAULT_TIMELINE
         from orchestrator.campaign import calibration_cells
 
-        self.spec.update(baseConfig=str(PRODUCTION), purpose="primary", performanceWarmupSeconds=35,
+        self.spec.update(baseConfig=str(PRODUCTION), purpose="primary", performanceWarmupSeconds=45,
                          calibrationSeed=21)
         self.spec["groups"] = [{"id": "timing", "cells": [
             {"id": "performance"}, {"id": "fault", "fault": {"kind": "targeted"}}]}]
         plan = self.generate()
         for effective in plan["runs"].values():
             config = effective["config"]
-            expected = ({"warmup": 35, "measureEnd": 95} if config["fault"]["kind"] == "none" else
+            expected = ({"warmup": 45, "measureEnd": 105} if config["fault"]["kind"] == "none" else
                         {"warmup": 35, "referenceStart": 35, "inject": 65, "heal": 85,
                          "measureEnd": 175, "cooldownEnd": 185})
             self.assertEqual(effective["timelineSeconds"], expected)
             self.assertEqual(Plan.from_config(config).timeline, expected)
+            self.assertEqual(config["workload"].get("rampUpSeconds"), 20 if config["fault"]["kind"] == "none" else None)
             if config["fault"]["kind"] != "none":
                 legacy = dict(effective, timelineSeconds=LEGACY_FAULT_TIMELINE)
                 self.assertEqual(Plan.from_effective(legacy).effective(effective["image"]), legacy)
@@ -125,7 +126,7 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(calibration.timeline, {"warmup": 10, "measureEnd": 70})
         self.spec.pop("performanceWarmupSeconds")
         for effective in self.generate()["runs"].values():
-            self.assertEqual(effective["timelineSeconds"]["warmup"], 35)
+            self.assertEqual(effective["timelineSeconds"]["warmup"], 45 if effective["config"]["fault"]["kind"] == "none" else 35)
         self.assertEqual(Plan(PRODUCTION).timeline, {"warmup": 10, "measureEnd": 70})
 
     def test_resumes_batches_only_and_stops_before_new_attempt(self):

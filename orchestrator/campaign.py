@@ -9,7 +9,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 from orchestrator import session
-from orchestrator.bench import (NETWORK, PERFORMANCE_WARMUP, PROTOCOLS, Plan, announce, attempt_status, config_digest,
+from orchestrator.bench import (NETWORK, OPEN_LOOP_RAMP, PERFORMANCE_WARMUP, PROTOCOLS, Plan, announce, attempt_status, config_digest,
                                image_identity, run_saved)
 from orchestrator.calibration import (INCONCLUSIVE_EVIDENCE, INCONCLUSIVE_GENERATOR, METHODOLOGY_NOTE,
                                      SUSTAINABLE, UNSUSTAINABLE, approved_source, calibrate,
@@ -38,9 +38,8 @@ def read_spec(path):
     require(spec.get("purpose") in ("pilot", "primary"), "Specify purpose pilot or primary")
     require(type(spec.get("orderSeed")) is int, "Specify an integer orderSeed")
     if "performanceWarmupSeconds" in spec:
-        warmup = spec["performanceWarmupSeconds"]
-        require(spec["purpose"] == "primary" and type(warmup) is int and warmup >= 0,
-                "performanceWarmupSeconds requires a nonnegative integer on a primary campaign")
+        require(spec["purpose"] == "primary" and spec["performanceWarmupSeconds"] == PERFORMANCE_WARMUP,
+                "Primary performanceWarmupSeconds must be 45")
     if "extensionOf" in spec:
         require(spec["purpose"] == "primary" and isinstance(spec["extensionOf"], str)
                 and re.fullmatch(r"[a-f0-9]{64}", spec["extensionOf"]),
@@ -321,6 +320,7 @@ def experiment(base, cell, group, protocol, rep, index, spec):
     config["fault"] = fault
     if fault["kind"] == "none" and spec["purpose"] == "primary":
         config["performanceWarmupSeconds"] = spec.get("performanceWarmupSeconds", PERFORMANCE_WARMUP)
+        config["workload"] = dict(config["workload"], rampUpSeconds=OPEN_LOOP_RAMP)
     if protocol == "wpaxos":
         return Plan.from_config(config)
     # Pair centralized protocols across both cells and repetitions. Rotate regions first.

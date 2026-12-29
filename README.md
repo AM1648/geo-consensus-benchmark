@@ -108,8 +108,6 @@ the host before launching it.
 
 ```sh
 python3 -m orchestrator.bench inspect-host configurations/experiments/raft-t1-pilot.json
-python3 -m orchestrator.bench calibrate configurations/experiments/raft-t1-pilot.json \
-  --policy configurations/experiments/pilot-calibration-policy.json
 ```
 
 Calibration runs fresh state at each concurrency and offered rate. It keeps the
@@ -231,8 +229,9 @@ The original per-attempt `check` and `report` commands also work independently.
 ### Revised readiness campaign
 
 `configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared
-1,000-key baseline. Its `performanceWarmupSeconds` sets the 35-second no-fault
-primary warm-up before the 60-second measurement. Use `readiness-t1.json` as the base
+1,000-key baseline. No-fault primary and open-loop calibration runs use a
+20-second ramp and 25 seconds at full rate before the 60-second measurement.
+Closed-loop and fault workloads retain their earlier timelines. Use `readiness-t1.json` as the base
 for a diagnostic configuration in a separate results directory. Set an explicitly
 chosen pilot rate and protocol. A longer diagnostic can set `diagnosticMeasureEnd`
 in seconds without changing the warm-up or fault schedule. The fault cooldown
@@ -240,8 +239,8 @@ ends ten seconds after the effective measurement end. Reuse an existing
 matching WAN audit by making its `network-audits` directory available under the
 chosen results root.
 
-After admission, use the measured `geoconsensus:m7-corrective` image and the checked-in
-calibration policy. Use the same persistent results directory for calibration, plan
+Use the ramp-capable `geoconsensus:m8-ramp-diagnostic` image, derived from the
+admitted replica image as shown below, and the checked-in calibration policy. Use the same persistent results directory for calibration, plan
 generation and execution. Capacity-based plan generation requires matching
 retained capacities with a passing independent-seed confirmation.
 The calibration starts from half the healthy closed-loop estimate, then expands
@@ -279,7 +278,36 @@ If a run reports `QUALIFICATION_REQUIRED`, make the matching passing audit
 available under `$R/network-audits` and resume with the same command. If the
 profile no longer has valid evidence, use `orchestrator.network_audit` with that
 profile, the approved WAN policy and the same results root. The prerequisite
-stop preserves the attempt and consumes no infrastructure retries.
+stop preserves the attempt and consumes no infrastructure retries. Routine
+preflight checks installed shaping and sends three connectivity probes per
+representative directed path. Configuration, connectivity and conditional
+diagnostic durations appear separately in `timings.json`.
+
+### Review the T1 infrastructure validation
+
+The benchmark host has two Raft validation configs and a proposed approval under
+`results/primary`. Review the approval before using it. It selects seven retained
+closed-loop attempts. Open-loop trials use the approved ramp and begin new
+evidence. The benchmark config runs one 27 ops/s T1 comparison with correctness checking.
+
+```sh
+R=results/primary
+POLICY=configurations/experiments/pilot-calibration-policy.json
+python3 -m orchestrator.bench calibrate "$R/m8-t1-validation-calibration.json" \
+  --results "$R" --policy "$POLICY" --print-identities
+python3 -m orchestrator.bench calibrate "$R/m8-t1-validation-calibration.json" \
+  --results "$R" --policy "$POLICY" --reuse "$R/m8-t1-validation-reuse-proposed.json" \
+  --stop-file "$R/STOP"
+python3 -m orchestrator.bench run "$R/m8-t1-validation-benchmark.json" --results "$R"
+python3 -m orchestrator.bench list-sessions --results "$R"
+python3 -m orchestrator.bench export-evidence --results "$R" \
+  --session "$CAL_SESSION" --session "$BENCH_SESSION" --output m8-t1-infrastructure-validation.zip
+```
+
+Use the two IDs printed by the invocations. Export after both stop or finish.
+Compare the new phase timings with the retained `networkPreflight` duration.
+Qualification path and SHA-256, measured client evidence and reuse verdicts
+are in the archive. Keep the remaining calibration cells paused until review.
 
 ### Reuse calibration evidence with owner approval
 
@@ -359,8 +387,8 @@ Reissue `resume` after removing a stop file to continue the same suite. Use
 `summary.json` for official measurement and regional cohorts, `timeseries.json`
 for warm-up and later windows, and retained operation journals for exact
 windowed latency and scheduler quantiles. Each suite entry records its control
-run ID. If ramp-up is later adopted, revalidate open-loop capacities. Equivalent
-closed-loop trials remain eligible for explicit scoped reuse.
+run ID. This earlier 35-second diagnostic remains available for comparison with
+the 45-second open-loop warm-up used for new calibration and no-fault primary runs.
 
 ### Export retained evidence
 

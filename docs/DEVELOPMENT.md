@@ -54,6 +54,12 @@ Java 21, the Gradle multi-module build and wrapper, pinned dependencies, Linux, 
 
 Preserve asynchronous I/O, durability gates, protocol-specific state and real/simulated environment seams. Optimize only after correctness and a measured bottleneck justify the change.
 
+Calibration execution, search and acceptance behavior have explicit identity
+contracts in `orchestrator/calibration.py`. Update the relevant contract or
+effective identity inputs with semantic changes. Preserve raw tooling hashes
+as provenance. Presentation and evidence-export edits do not change capacity
+eligibility on their own.
+
 ## GitHub and publication
 
 - Host the Git monorepo on GitHub and keep it public from the beginning. Use `dev` as the default branch for day-to-day development and integration. Reserve `main` for validated milestone releases.

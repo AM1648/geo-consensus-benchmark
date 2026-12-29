@@ -85,11 +85,16 @@ class EvidenceExportTests(unittest.TestCase):
         self.put("calibration/cell/policy.json", {})
         self.put("calibration/cell/measurements.json", [])
         self.put("calibration/cell/capacity.json", {})
+        self.put("calibration/cell/tooling-test.json", {})
+        self.put("calibration/source/identity.json", {})
+        self.put("calibration/source/policy.json", {})
+        self.put("calibration/unrelated/identity.json", {})
         config = self.results / "plan.json"
         with execution(self.results, "calibrate", config):
             record_attempt(self.results / self.complete)
-            record_reuse(self.results / self.failed, {"validation": {"classification": "UNSUSTAINABLE"}})
-            record_calibration("cell", status="PAUSED", trial={"offeredRate": 27})
+            record_reuse(self.results / self.failed, {"validation": {"classification": "UNSUSTAINABLE"},
+                                                     "approval": "source"})
+            record_calibration("cell", status="PAUSED", tooling="tooling-test.json", trial={"offeredRate": 27})
             mark("PAUSED")
         first = list_sessions(self.results)[0]
         self.assertEqual((first["status"], first["attempts"], first["reused"]), ("PAUSED", 1, 1))
@@ -107,6 +112,9 @@ class EvidenceExportTests(unittest.TestCase):
             names = archive.namelist()
             self.assertIn(f"{self.complete}/status.json", names)
             self.assertIn("calibration/cell/identity.json", names)
+            self.assertIn("calibration/cell/tooling-test.json", names)
+            self.assertIn("calibration/source/identity.json", names)
+            self.assertNotIn("calibration/unrelated/identity.json", names)
             self.assertNotIn(f"{self.failed}/status.json", names)
             excluded = archive.read("_export/excluded-historical-attempts.csv")
             self.assertIn(self.failed.encode(), excluded)
