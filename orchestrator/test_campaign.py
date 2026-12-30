@@ -401,6 +401,49 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(state["state"], "COMPLETED")
         self.assertEqual(state["completed"]["recheck"]["evidence"], "correctness-rechecks/passing.json")
 
+    def test_preliminary_s1_is_a_checked_fixed_rate_pilot_with_complete_blocks(self):
+        path = Path("configurations/experiments/m8-preliminary-s1.json")
+        plan = generate(path, self.root, inspect=lambda image: IMAGE)
+        self.assertEqual((plan["purpose"], plan["suiteOrder"], len(plan["runs"])), ("pilot", ["S1"], 60))
+        self.assertEqual([len(batch) for batch in plan["batches"].values()], [25, 25, 10])
+        blocks = set()
+        leaders = {}
+        for batch in plan["batches"].values():
+            for start in range(0, len(batch), 5):
+                block = [plan["runs"][key] for key in batch[start:start + 5]]
+                self.assertEqual({row["config"]["protocol"] for row in block}, set(PROTOCOLS))
+                work = block[0]["config"]["workload"]
+                blocks.add((work["globalRate"], work["seed"]))
+                for row in block:
+                    config = row["config"]
+                    self.assertEqual(config["image"], "geoconsensus:m8-preliminary")
+                    self.assertTrue(config["checkHistory"])
+                    self.assertNotIn("primaryCampaign", config)
+                    self.assertEqual(config["workload"], work)
+                    self.assertEqual(work["rampUpSeconds"], 40)
+                    self.assertEqual(row["timelineSeconds"], {"warmup": 90, "measureEnd": 150})
+                    if config["protocol"] == "wpaxos":
+                        self.assertEqual(config["wpaxosOwnershipPolicy"], "lazy")
+                        self.assertIsNone(row["requestedInitialLeader"])
+                    else:
+                        self.assertTrue(config["requireInitialLeader"])
+                        leader = row["requestedInitialLeader"]
+                        placement = (leader, row["members"][leader]["region"])
+                        self.assertEqual(leaders.setdefault(work["seed"], placement), placement)
+        self.assertEqual(blocks, {(rate, seed) for rate in (22, 44, 64, 90) for seed in (101, 203, 307)})
+        self.assertEqual(len({region for _, region in leaders.values()}), 3)
+        with self.assertRaisesRegex(ValueError, "Freeze"):
+            execute(plan, self.root, "batch-001", None)
+        draft = self.root / "draft.json"
+        write_new(draft, plan)
+        frozen = freeze(draft, inspect=lambda image: IMAGE)
+        first = frozen["batches"]["batch-001"][0]
+        attempt = self.root / "runs" / first / "attempt-001"
+        attempt.mkdir(parents=True)
+        json_write(attempt / "config.json", frozen["runs"][first])
+        json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "UNKNOWN"})
+        self.assertEqual(status(frozen, self.root)[0]["state"], "BLOCKED")
+
     def test_readiness_spec_has_725_scheduled_slots_and_50_calibration_cells(self):
         from orchestrator.campaign import calibration_cells, read_spec
         path = Path("configurations/experiments/readiness-campaign.json")

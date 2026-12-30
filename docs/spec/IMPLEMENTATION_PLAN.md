@@ -388,6 +388,8 @@ review.
 - [x] Review retry session `20261230T074303Z-fd75a5dae46d`. All 16 generators were healthy and all four controls achieved 100% measured success. Retain CLIENT-003.
 - [x] Preserve uncertain WPaxos forwarding outcomes through fallback rejection.
 - [x] Apply common performance timing to standalone and pilot runs. Verify historical effective timings and preserve separate calibration, smoke and fault schedules.
+- [x] Prepare the approved fixed-rate T1 S1 pilot with 60 checked runs in 12 paired blocks. Preserve the final primary matrix.
+- [ ] Freeze and execute preliminary S1 on the benchmark host. Review results before preparing S3 or S6.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
 submissions per arrival, 580/474 failed-forward acquisitions, zero completed

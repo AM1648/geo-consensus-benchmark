@@ -32,12 +32,16 @@ EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared determi
 
 ### Preliminary T1 exploration
 
-Pending retry review, use all five protocols and the existing deterministic
-leader rotation. S1 covers the baseline at 22, 44, 64 and 90 ops/s with
-paired seeds 101, 203 and 307 (60 runs). S3 compares GLOBAL, LOCAL_80 and
+Freeze S1 as a separate checked pilot using all five protocols and the existing
+deterministic leader rotation. Use fixed baseline rates of 22, 44, 64 and 90
+ops/s with paired seeds 101, 203 and 307 (60 runs in batches of 25, 25 and 10).
+Require Porcupine PASS and healthy scheduling for comparisons, including overload.
+These rates do not certify capacity on the rebuilt image.
+
+Defer S3 and S6 until S1 review. S3 would compare GLOBAL, LOCAL_80 and
 LOCAL_95 at 22 ops/s with seed 101 (10 additional runs if the five matching
-S1 identities are identical). S6 uses the standard leader/owner crash at 22
-ops/s with seed 101 (5 runs). Expect 75 unique runs. The fixed exploratory
+S1 identities are identical). S6 would use the standard leader/owner crash at 22
+ops/s with seed 101 (5 runs). The fixed exploratory
 load implies neither equal utilization nor validated alternative-workload
 sustainability. Defer S2, S4 and S5. Final primary requirements remain unchanged.
 

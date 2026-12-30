@@ -37,6 +37,9 @@ def read_spec(path):
     spec = json.loads(path.read_text())
     require(spec.get("purpose") in ("pilot", "primary"), "Specify purpose pilot or primary")
     require(type(spec.get("orderSeed")) is int, "Specify an integer orderSeed")
+    require(type(spec.get("requireCorrectnessPass", False)) is bool, "requireCorrectnessPass must be boolean")
+    if "image" in spec:
+        require(isinstance(spec["image"], str) and spec["image"].strip(), "Specify a nonempty image")
     if "performanceWarmupSeconds" in spec:
         require(spec["purpose"] == "primary" and spec["performanceWarmupSeconds"] == PERFORMANCE_WARMUP,
                 f"Primary performanceWarmupSeconds must be {PERFORMANCE_WARMUP}")
@@ -84,6 +87,10 @@ def group_base(path, spec, group):
     reference = (path.parent / group.get("baseConfig", spec.get("baseConfig", ""))).resolve()
     require(reference.is_file(), f"{group['id']} needs a baseConfig file")
     config = json.loads(reference.read_text())
+    if "image" in spec:
+        config["image"] = spec["image"]
+    if spec.get("requireCorrectnessPass"):
+        config["checkHistory"] = True
     if "networkManifest" in config:
         config["networkManifest"] = str((reference.parent / config["networkManifest"]).resolve())
     else:
@@ -397,6 +404,7 @@ def generate(path, results, policy=None, inspect=image_identity, reuse=None):
     plan = {"kind": KIND, "schemaVersion": 1, "purpose": spec["purpose"], "orderSeed": spec["orderSeed"],
             "maxInfrastructureAttempts": spec["maxInfrastructureAttempts"], "groups": groups,
             "runs": unique, "batches": batches,
+            **({"requireCorrectnessPass": True} if spec.get("requireCorrectnessPass") else {}),
             **({"suiteOrder": suites, "batchSuites": batch_suites} if suites else {}),
             **({"extensionOf": spec["extensionOf"]} if "extensionOf" in spec else {}),
             **({"calibrationNote": METHODOLOGY_NOTE} if environment else {})}
@@ -438,6 +446,9 @@ def read_plan(path):
             "Invalid plan purpose or attempt budget")
     require(all("diagnosticRetryPolicy" not in r["config"] for r in runs.values()),
             "Diagnostic retries cannot be used for campaigns")
+    if plan.get("requireCorrectnessPass"):
+        require(all(r["config"].get("checkHistory") is True for r in runs.values()),
+                "A required correctness verdict needs history checking")
     assignment = [run_id for batch in plan["batches"].values() for run_id in batch]
     paired = {run_id for group in plan["groups"] for cell in group["cells"]
               for rep in cell["repetitions"] for run_id in rep["runs"].values()}
@@ -492,6 +503,10 @@ def batch_ids(plan, batch, suite=None):
     return [batch]
 
 
+def requires_pass(plan):
+    return plan["purpose"] == "primary" or plan.get("requireCorrectnessPass", False)
+
+
 def status(plan, results, batch=None, suite=None):
     rows = []
     for batch_id in batch_ids(plan, batch, suite):
@@ -501,7 +516,7 @@ def status(plan, results, batch=None, suite=None):
                    "topology": effective["config"]["topology"], "workload": effective["config"]["workload"],
                    "fault": effective["config"].get("fault")}
             rows.append(run | attempt_status(results, run_id, effective, plan["maxInfrastructureAttempts"],
-                                             require_pass=plan["purpose"] == "primary"))
+                                             require_pass=requires_pass(plan)))
     return rows
 
 
@@ -516,7 +531,8 @@ def list_batches(plan, results, suite=None):
 
 
 def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
-    require(plan["purpose"] != "primary" or "sha256" in plan, "Freeze the approved primary plan before running")
+    require_pass = requires_pass(plan)
+    require(not require_pass or plan.get("sha256"), "Freeze the checked plan before running")
     names = batch_ids(plan, batch, suite)
     require(suite is not None or len(names) == 1, "Select a suite or batch")
     first = plan.get("suiteOrder", [None])[0]
@@ -536,7 +552,6 @@ def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
             completed += 1
             effective = plan["runs"][run_id]
             config = effective["config"]
-            require_pass = plan["purpose"] == "primary"
             existing = attempt_status(results, run_id, effective, plan["maxInfrastructureAttempts"], require_pass)
             announce(f"{label} | {batch_name} {index}/{len(batch_runs)} | run {completed}/{total} | "
                      f"{config.get('protocol', 'raft')} {config['topology']} | {config['workload']} | {run_id}")

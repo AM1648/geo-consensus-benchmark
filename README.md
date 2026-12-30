@@ -226,6 +226,33 @@ Partial groups and matched-pair counts are explicit. Recovery observations keep
 their censoring, and the report links each attempted run to its raw artifacts.
 The original per-attempt `check` and `report` commands also work independently.
 
+### M8 preliminary S1
+
+Build both distributions and the checker as above. Tag the new image
+`geoconsensus:m8-preliminary` and preserve the definitive image. The S1
+descriptor selects that image over the shared T1 baseline. Its fixed rates
+need no calibration inputs. Prepare a fresh root once and inspect the draft.
+
+```sh
+R=results/m8-preliminary
+mkdir "$R" && ln -s ../m8-definitive/network-audits "$R/network-audits"
+python3 -m orchestrator.bench generate-plan configurations/experiments/m8-preliminary-s1.json "$R/draft.json" --results "$R"
+python3 -m orchestrator.bench list-batches "$R/draft.json" --results "$R"
+```
+
+Expect 25, 25 and 10 runs. Freeze once, then start only the first batch.
+
+```sh
+python3 -m orchestrator.bench freeze-plan "$R/draft.json" "$R/frozen.json"
+python3 -m orchestrator.bench run-suite "$R/frozen.json" --batch batch-001 --results "$R" --stop-file "$R/STOP"
+```
+
+Use the same frozen plan for status, resume and reporting. The pilot opts
+into `requireCorrectnessPass`, which requires freezing, enables history
+checking and blocks on UNKNOWN pending offline review. Only checked runs
+with healthy scheduling enter comparisons. Retain overload observations.
+Defer S3 and S6 until S1 review.
+
 ### Revised readiness campaign
 
 `configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared
@@ -243,7 +270,7 @@ chosen results root.
 
 Preserve the existing `geoconsensus:m8-methodology` image and the five definitive
 T1 baseline records in `results/m8-definitive`. The commands below are for the
-final campaign after approval. Keep calibration and planning paused during retry review.
+final campaign after approval. Keep preliminary S1 separate.
 Capacity-based plan generation requires matching
 retained capacities with a passing independent-seed confirmation.
 The calibration starts from half the healthy closed-loop estimate, then expands
@@ -288,7 +315,7 @@ preflight checks installed shaping and sends three connectivity probes per
 representative directed path. Configuration, connectivity and conditional
 diagnostic durations appear separately in `timings.json`.
 
-### M8 WPaxos retry diagnostics
+### M8 WPaxos retry diagnostics (completed)
 
 Use the standalone suite in a fresh directory. It compares control A
 and variants B–D at 59 and 62 ops/s with seeds 21 and 118012026. Each block

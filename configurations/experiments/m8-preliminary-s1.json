@@ -1,0 +1,26 @@
+{
+  "purpose": "pilot",
+  "baseConfig": "readiness-t1.json",
+  "image": "geoconsensus:m8-preliminary",
+  "requireCorrectnessPass": true,
+  "orderSeed": 57,
+  "batchSize": 25,
+  "maxInfrastructureAttempts": 3,
+  "suiteOrder": ["S1"],
+  "repetitions": [
+    {"id": "r1", "seed": 101},
+    {"id": "r2", "seed": 203},
+    {"id": "r3", "seed": 307}
+  ],
+  "groups": [{
+    "id": "performance",
+    "suite": "S1",
+    "protocols": ["raft", "raft-geolm", "multipaxos", "flexible-multipaxos", "wpaxos"],
+    "cells": [
+      {"id": "rate-22", "globalRate": 22},
+      {"id": "rate-44", "globalRate": 44},
+      {"id": "rate-64", "globalRate": 64},
+      {"id": "rate-90", "globalRate": 90}
+    ]
+  }]
+}
