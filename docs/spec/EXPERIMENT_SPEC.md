@@ -72,6 +72,14 @@ MET-004 [F/G] Replica catch-up reference fixed at restart, not moving cluster fr
 
 DATA-001 [F] Filesystem immutable run artifacts and consolidated Parquet. Suggested directory: results/{experiment-plan.json,calibration/{measurements.parquet,capacities.parquet},runs/<run-id>/<attempt-id>/{config.yaml,env.json,status.json,summary.json,metrics.parquet,histograms/,correctness.json,correctness-rechecks/,history.jsonl.zst,logs/},datasets/{runs.parquet,timeseries.parquet,recovery.parquet},reports/{figures/,tables/}}. Stable ID hash from canonical effective config/repetition/seed, attempt ID distinct; retain failures and previous verdicts. Offline rechecks append versioned Porcupine verdicts with limits and the history hash. Schema version, protocol, topology, workload, rate, repetition, seeds, fault, timestamps, unit, region/op type, value and status/censor fields. Pin Python libraries (Polars, PyArrow, NumPy, SciPy, Matplotlib). Store histograms with bounds and precision, compressed histories when enabled, verbose logs for failures + deterministic 1% audit sample. Record completed workloads, recognized infrastructure failures, unexpected protocol exits, non-executable faults, control mismatches, interruptions and ambiguous failures separately from correctness. Keep valid unsuccessful workloads as completed. Only recognized infrastructure failures consume automatic retry budgets. Preserve ambiguous outcomes and stop pending review. Never discard valid slow runs. Disclose all exclusions and reasons. The host retains each attempt and its raw evidence under the ignored results root. Record elapsed nanoseconds for startup, network preflight, client startup, workload execution, evidence collection, correctness checking and cleanup in `timings.json`. Fault application and healing timings overlap workload and are reported separately.
 
+Campaign reports count executed, eligible and excluded observations separately.
+Only completed runs with approved correctness and healthy scheduling in all
+regions enter performance summaries, curves and matched pairs. Apply the existing
+scheduler checks independently of service success. Label client capacity
+rejections and retain them in comparisons when scheduling is healthy. Missing
+or unhealthy scheduler evidence leaves comparisons partial without triggering
+a rerun. Keep individual observations and reasons in the report.
+
 The read-only evidence export preserves the relative results tree and attempt
 identities. It includes an attempt inventory, missing-artifact list and SHA-256
 manifest. Selected calibrations include referenced trial attempts and reused

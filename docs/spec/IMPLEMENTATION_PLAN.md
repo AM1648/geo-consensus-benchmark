@@ -382,7 +382,8 @@ review.
 - [x] Prepare matched 71 and 78 ops/s Raft diagnostics with 90-second warm-up. Include current calibration records in session exports and retain recovered connectivity rechecks.
 - [x] Review the 90-second Raft settling runs. Both 71 and 78 ops/s had full measurement success, no retries and about 400 ms p95. Historical closed-loop results also showed settling during measurement for several entries.
 - [x] Prepare the revised rate and concurrency ramps, the isolated definitive results root, and the seven diagnostic runs.
-- [ ] Review the seven diagnostics before starting fresh definitive calibration. Keep historical trial and capacity records under their original identities.
+- [x] Complete fresh definitive T1 baseline calibration. Session `20261229T163309Z-0d4b2ee32b9a` validated 69, 90, 44, 45 and 59 ops/s in protocol order. WPaxos is a lower bound.
+- [x] Separate execution, correctness, generator scheduling and comparison eligibility in campaign reports.
 
 The first five cells took 118.2 minutes over 53 completed attempts. Multi-Paxos
 validated 27 ops/s. The high-load Raft, GeoLM and WPaxos attempts were

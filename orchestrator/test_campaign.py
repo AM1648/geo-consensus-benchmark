@@ -265,8 +265,12 @@ class CampaignTests(unittest.TestCase):
             attempt.mkdir(parents=True)
             json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "PASS"})
             json_write(attempt / "config.json", plan["runs"][run_id])
-            raw[attempt] = {"cohorts": [{"operation": "all", "region": "all", "latency": {"p95Ns": 1000},
-                                         "completionThroughputPerSecond": 20 if protocol == "raft" else 23}],
+            regional = [{"region": m["region"], "operation": "all", "schedulerP99LagNs": 1}
+                        for m in plan["runs"][run_id]["members"]]
+            raw[attempt] = {"generator": {"schedulingHealthy": True, "worstRegionalSchedulerP99LagNs": 1,
+                                          "expiredBeforeSend": 0, "missingRegions": [], "capacityRejections": 0},
+                            "cohorts": [{"operation": "all", "region": "all", "latency": {"p95Ns": 1000},
+                                         "completionThroughputPerSecond": 20 if protocol == "raft" else 23}, *regional],
                             "recovery": {"regions": {"all": {"status": "CENSORED",
                                                               "postHeal": {"status": "CENSORED"}}},
                                          "catchUpMonoNs": {"2": None}}}
@@ -292,6 +296,11 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(len(list(csv.DictReader(stream))), 4)
         self.assertIn("svg", ET.parse(output / "throughput.svg").getroot().tag)
         self.assertEqual(campaign_report(plan, self.root, output, summarize_run=retained), report)
+        next(iter(raw.values()))["generator"].update(schedulingHealthy=False, worstRegionalSchedulerP99LagNs=5_000_001)
+        report = campaign_report(plan, self.root, output, retained)
+        self.assertEqual(report["pairedComparisons"][0]["observedPairs"], 0)
+        self.assertEqual(report["groups"][0]["excluded"], 1)
+        self.assertEqual((output / "throughput.svg").read_text().count("<circle"), 1)
 
     def test_partial_report_rebuilds_an_observation_from_standard_raw_csv(self):
         plan = self.generate()
@@ -312,6 +321,8 @@ class CampaignTests(unittest.TestCase):
         report = campaign_report(plan, self.root, self.root / "report")
         row = next(row for row in report["runs"] if row["id"] == run_id)
         self.assertEqual(row["measurement"]["p95LatencyMs"], 200)
+        self.assertEqual(row["generatorScheduling"], "INSUFFICIENT_EVIDENCE")
+        self.assertEqual(report["groups"][0]["excluded"], 1)
         self.assertEqual(report["state"], "PARTIAL")
         self.assertEqual(report["groups"][0]["completed"], 1)
 
@@ -402,3 +413,29 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(len(table.splitlines()), 9)
         self.assertIn("successRate", table.splitlines()[0])
         self.assertIn("Partial observations", (output / "latency-throughput.svg").read_text())
+        self.assertNotIn("<circle", (output / "latency-throughput.svg").read_text())
+
+        def overloaded(path):
+            summary, _ = summarize_run(path)
+            summary["generator"] = {"schedulingHealthy": True, "healthy": False, "capacityRejections": 2,
+                                    "worstRegionalSchedulerP99LagNs": 5_000_000, "expiredBeforeSend": 0,
+                                    "missingRegions": []}
+            summary["serviceObservation"] = "CLIENT_OUTSTANDING_LIMIT"
+            summary["cohorts"].extend({"region": m["region"], "operation": "all", "schedulerP99LagNs": 5_000_000}
+                                      for m in plan["runs"][first]["members"])
+            return summary, []
+
+        report = campaign_report(plan, self.root, output, overloaded)
+        self.assertEqual(report["groups"][0]["eligible"], 1)
+        self.assertIn("CLIENT_OUTSTANDING_LIMIT", (output / "latency-throughput.csv").read_text())
+        self.assertEqual((output / "latency-throughput.svg").read_text().count("<circle"), 3)
+        summary, _ = overloaded(attempt)
+        summary["generator"].update(schedulingHealthy=False, worstRegionalSchedulerP99LagNs=5_000_001)
+        report = campaign_report(plan, self.root, output, lambda path: (summary, []))
+        row = next(r for r in report["runs"] if r["id"] == first)
+        self.assertEqual(row["exclusionReason"], "GENERATOR_SCHEDULING_LIMIT")
+        self.assertTrue(row["executionCompleted"] and row["correctnessEligible"])
+        self.assertEqual(row["state"], "COMPLETED")
+        self.assertNotIn("<circle", (output / "latency-throughput.svg").read_text())
+        json_write(attempt / "status.json", {"status": "COMPLETED", "correctness": "UNKNOWN"})
+        self.assertEqual(campaign_report(plan, self.root, output, overloaded)["groups"][0]["eligible"], 0)
