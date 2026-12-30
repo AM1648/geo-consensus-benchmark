@@ -40,9 +40,20 @@ These rates do not certify capacity on the rebuilt image.
 
 S3 compares GLOBAL, LOCAL_80 and LOCAL_95 at 22 ops/s with the same three
 paired seeds and initial leader placements. Reuse the 15 identical LOCAL_80
-runs from S1 and execute 30 additional runs. S6 remains deferred and would
-use the standard leader/owner crash at 22
-ops/s with seed 101 (5 runs). The fixed exploratory
+runs from S1 and execute 30 additional runs.
+
+Preliminary S6 uses 22 ops/s for all four T1 failures, with five protocols
+per scenario and seed (12 blocks, 60 runs). Use the observed leader or
+active owner for targeted crashes. Common targets stay fixed through elections.
+
+| Seed | Requested leader | Node crash | Region crash and partition |
+|---|---:|---:|---|
+| 101 | 0 | 1 | east-asia |
+| 203 | 5 | 6 | us-east |
+| 307 | 14 | 12 | south-america |
+
+An optional independent T4 partition isolates East Asia (7 of 25 replicas)
+at 22 ops/s with seed 101. The fixed exploratory
 load implies neither equal utilization nor validated alternative-workload
 sustainability. Defer S2, S4 and S5. Final primary requirements remain unchanged.
 

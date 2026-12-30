@@ -1,0 +1,22 @@
+{
+  "purpose": "pilot",
+  "baseConfig": "readiness-t1.json",
+  "image": "geoconsensus:m8-preliminary",
+  "requireCorrectnessPass": true,
+  "orderSeed": 57,
+  "batchSize": 5,
+  "maxInfrastructureAttempts": 3,
+  "suiteOrder": ["S6"],
+  "repetitions": [{"id": "r1", "seed": 101}],
+  "groups": [{
+    "id": "failures",
+    "suite": "S6",
+    "protocols": ["raft", "raft-geolm", "multipaxos", "flexible-multipaxos", "wpaxos"],
+    "cells": [{
+      "id": "T4-region-partition",
+      "topology": "T4",
+      "globalRate": 22,
+      "fault": {"kind": "region-partition", "region": "east-asia"}
+    }]
+  }]
+}

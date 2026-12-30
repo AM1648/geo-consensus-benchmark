@@ -394,6 +394,8 @@ review.
 - [x] Prepare preliminary S3 and verify exact reuse of all 15 S1 runs at 22 ops/s.
 - [x] Accept preliminary S3. All 45 observations (30 new, 15 reused) passed Porcupine and performance eligibility. All 58,830 measurement arrivals succeeded. WPaxos showed strong locality sensitivity.
 - [x] Move the production failure reference to seconds 90–120 after startup instability in six Paxos observations. Verify historical schedules, the extended diagnostic and recovery censoring.
+- [x] Prepare and verify 12 preliminary T1 S6 blocks and a separate optional T4 partition block.
+- [ ] Inspect the first five T1 runs and complete the remaining 55. Review recovery, censoring and WAL variability across blocks.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
 submissions per arrival, 580/474 failed-forward acquisitions, zero completed

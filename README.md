@@ -289,14 +289,54 @@ read -r -p "Completed S3 session ID: " SESSION_ID
 python3 -m orchestrator.bench export-evidence --results "$R" --session "$SESSION_ID" --include-reused --output results/m8-preliminary-s3.zip
 ```
 
+### M8 preliminary S6
+
+Keep the preliminary image and results root. In Bash, generate and inspect
+12 paired blocks of five. Freeze once, then run the first block for review.
+
+```bash
+R=results/m8-preliminary
+python3 -m orchestrator.bench generate-plan configurations/experiments/m8-preliminary-s6.json "$R/draft-s6.json" --results "$R"
+python3 -m orchestrator.bench list-batches "$R/draft-s6.json" --results "$R"
+python3 -m orchestrator.bench freeze-plan "$R/draft-s6.json" "$R/frozen-s6.json"
+python3 -m orchestrator.bench resume "$R/frozen-s6.json" --batch batch-001 --results "$R" --stop-file "$R/STOP-S6"
+python3 -m orchestrator.bench status "$R/frozen-s6.json" --batch batch-001 --results "$R"
+```
+
+Inspect each attempt's `fault.json`, `summary.json` and `correctness.json`.
+The observed centralized leader can differ from the requested leader. Check
+the two reference halves [90,105) and [105,120) in the journals. Keep
+censored service recovery and replica catch-up separate.
+
+```bash
+python3 -m orchestrator.bench resume "$R/frozen-s6.json" --suite S6 --results "$R" --stop-file "$R/STOP-S6"
+```
+
+The suite reuses completed runs. Pause with `touch results/m8-preliminary/STOP-S6`.
+After exit, remove the marker and repeat the suite command. Export sessions
+for this plan only, including earlier attempts and reused observations.
+
+```bash
+R=results/m8-preliminary
+python3 -m orchestrator.bench list-sessions --results "$R"
+mapfile -t selection < <(jq -r --arg plan "$(realpath "$R/frozen-s6.json")" 'select(.config == $plan) | "--session", .id' "$R"/sessions/*.json)
+python3 -m orchestrator.bench export-evidence --results "$R" "${selection[@]}" --include-reused --output results/m8-preliminary-s6.zip
+```
+
+Optional `m8-preliminary-s6-t4.json` isolates seven East Asia replicas in a
+separate five-run partition block. Use distinct `draft-s6-t4.json`,
+`frozen-s6-t4.json` and `STOP-S6-T4` paths and a matching T4 WAN qualification.
+
 ### Revised readiness campaign
 
 `configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared
 1,000-key baseline. No-fault primary and open-loop calibration runs use a
 40-second ramp and 50 seconds at full rate before the 60-second measurement.
 Closed-loop calibration ramps from one to target concurrency over 20 seconds,
-then holds it for 40 seconds before measurement. Fault runs retain the existing
-timeline and 50%-of-minimum comparison-group rate. Use `readiness-t1.json` as the base
+then holds it for 40 seconds before measurement. Production fault runs use the
+same open-loop warm-up, reference [90,120), fault [120,140), observation
+through 260 s and drain through 270 s. Primary failures use 50% of the
+comparison-group minimum. Use `readiness-t1.json` as the base
 for a diagnostic configuration in a separate results directory. Set an explicitly
 chosen pilot rate and protocol. A longer diagnostic can set `diagnosticMeasureEnd`
 in seconds without changing the warm-up or fault schedule. The fault cooldown

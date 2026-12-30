@@ -45,6 +45,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | M8 preliminary scope | Approve only the 60-run checked T1 S1 pilot at 22, 44, 64 and 90 ops/s. Defer S3 and S6 until S1 review. Keep S2, S4 and S5 deferred. Retain full group-specific calibration and five paired repetitions for final primary results. |
 | M8 preliminary S1 review | Accept all 60 observations and retain six generator-limited runs for diagnostics. Approve T1 S3 at 22 ops/s with three paired repetitions and exact S1 baseline reuse. Continue observing storage through existing counters. Defer reporting changes until preliminary suites finish. |
 | M8 failure timing | Six S3 Paxos observations showed instability in the old reference interval. Use the performance ramp and full-rate warm-up before the 30-second reference. Inject at 120 s, initiate healing at 140 s, observe through 260 s and drain through 270 s. Keep the existing recovery thresholds and independent censoring. |
+| M8 preliminary S6 | After S3 acceptance, run four T1 fault scenarios at 22 ops/s with the three paired S1 seeds. Count the inspected first block toward the 60 runs. Keep the optional five-run T4 partition independent. Review low-count recovery sensitivity offline. |
 
 ## Explicitly unresolved / engineering defaults
 
