@@ -82,13 +82,29 @@ class CampaignTests(unittest.TestCase):
         self.assertNotIn("diagnosticRetry", Plan(PRODUCTION).effective(IMAGE))
 
     def test_diagnostic_fault_extension_preserves_ten_seconds_of_cooldown(self):
+        from orchestrator.bench import render
+
         config = json.loads(PRODUCTION.read_text())
         config["fault"] = {"kind": "node-crash", "node": 0}
-        normal = Plan.from_config(config).timeline
-        extended = Plan.from_config(dict(config, diagnosticMeasureEnd=200)).timeline
-        self.assertEqual(normal, {"warmup": 35, "referenceStart": 35, "inject": 65, "heal": 85,
-                                  "measureEnd": 175, "cooldownEnd": 185})
-        self.assertEqual(extended, dict(normal, measureEnd=200, cooldownEnd=210))
+        normal = Plan.from_config(config)
+        extended = Plan.from_config(dict(config, diagnosticMeasureEnd=380))
+        self.assertEqual(normal.timeline, {"warmup": 90, "referenceStart": 90, "inject": 120, "heal": 140,
+                                           "measureEnd": 260, "cooldownEnd": 270})
+        self.assertEqual(extended.timeline, dict(normal.timeline, measureEnd=380, cooldownEnd=390))
+        self.assertNotEqual(config_digest(normal.effective(IMAGE)), config_digest(extended.effective(IMAGE)))
+        for plan in (normal, extended):
+            effective = plan.effective(IMAGE)
+            restored = Plan.from_effective(effective)
+            self.assertEqual(restored.effective(IMAGE), effective)
+            render(restored, self.root)
+            client = json.loads((self.root / "client-0/client.json").read_text())
+            self.assertEqual(client["workload"]["rampUpSeconds"], 40)
+            self.assertEqual(client["durationMs"], plan.timeline["measureEnd"] * 1000)
+
+        old = dict(normal.effective(IMAGE), config=dict(config, diagnosticMeasureEnd=200),
+                   timelineSeconds={"warmup": 35, "referenceStart": 35, "inject": 65, "heal": 85,
+                                    "measureEnd": 200, "cooldownEnd": 210})
+        self.assertEqual(Plan.from_effective(old).effective(IMAGE), old)
 
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -168,7 +184,7 @@ class CampaignTests(unittest.TestCase):
             read_plan(target)
 
     def test_primary_performance_warmup_preserves_measurement_duration_and_fault_schedule(self):
-        from orchestrator.bench import LEGACY_FAULT_TIMELINE
+        from orchestrator.bench import FAULT_TIMELINE, LEGACY_FAULT_TIMELINE, M7_FAULT_TIMELINE
         from orchestrator.campaign import calibration_cells
 
         self.spec.update(baseConfig=str(PRODUCTION), purpose="primary", performanceWarmupSeconds=90,
@@ -179,20 +195,22 @@ class CampaignTests(unittest.TestCase):
         for effective in plan["runs"].values():
             config = effective["config"]
             expected = ({"warmup": 90, "measureEnd": 150} if config["fault"]["kind"] == "none" else
-                        {"warmup": 35, "referenceStart": 35, "inject": 65, "heal": 85,
-                         "measureEnd": 175, "cooldownEnd": 185})
+                        FAULT_TIMELINE)
             self.assertEqual(effective["timelineSeconds"], expected)
             self.assertEqual(Plan.from_config(config).timeline, expected)
-            self.assertEqual(config["workload"].get("rampUpSeconds"), 40 if config["fault"]["kind"] == "none" else None)
+            self.assertEqual(config["workload"]["rampUpSeconds"], 40)
             if config["fault"]["kind"] != "none":
-                legacy = dict(effective, timelineSeconds=LEGACY_FAULT_TIMELINE)
-                self.assertEqual(Plan.from_effective(legacy).effective(effective["image"]), legacy)
-                self.assertNotEqual(config_digest(legacy), config_digest(effective))
+                old_config = copy.deepcopy(config)
+                del old_config["workload"]["rampUpSeconds"]
+                for timeline in (LEGACY_FAULT_TIMELINE, M7_FAULT_TIMELINE):
+                    legacy = dict(effective, config=old_config, timelineSeconds=timeline)
+                    self.assertEqual(Plan.from_effective(legacy).effective(effective["image"]), legacy)
+                    self.assertNotEqual(config_digest(legacy), config_digest(effective))
         for calibration in calibration_cells(self.spec_path, self.spec, self.spec["groups"][0]):
             self.assertEqual(calibration.timeline, {"warmup": 90, "measureEnd": 150})
         self.spec.pop("performanceWarmupSeconds")
         for effective in self.generate()["runs"].values():
-            self.assertEqual(effective["timelineSeconds"]["warmup"], 90 if effective["config"]["fault"]["kind"] == "none" else 35)
+            self.assertEqual(effective["timelineSeconds"]["warmup"], 90)
         self.assertEqual(Plan(PRODUCTION).timeline, {"warmup": 90, "measureEnd": 150})
 
     def test_resumes_batches_only_and_stops_before_new_attempt(self):

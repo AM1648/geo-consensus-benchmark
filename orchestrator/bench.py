@@ -49,11 +49,17 @@ CLOSED_LOOP_RAMP = 20
 PERFORMANCE_WARMUP = 90
 OPEN_LOOP_RAMP = 40
 DIAGNOSTIC_BACKOFF_MS = {"A": [100, 200, 400], "B": [100], "C": [500], "D": []}
-FAULT_WARMUP = 35
 CALIBRATION_SWEEP_SECONDS = 30
 CALIBRATION_MEASUREMENT_SECONDS = 60
-FAULT_TIMELINE = {"warmup": FAULT_WARMUP, "referenceStart": FAULT_WARMUP,
-                  "inject": 65, "heal": 85, "measureEnd": 175, "cooldownEnd": 185}
+FAULT_INJECT = PERFORMANCE_WARMUP + 30
+FAULT_HEAL = FAULT_INJECT + 20
+FAULT_END = FAULT_HEAL + 120
+FAULT_COOLDOWN = 10
+FAULT_TIMELINE = {"warmup": PERFORMANCE_WARMUP, "referenceStart": PERFORMANCE_WARMUP,
+                  "inject": FAULT_INJECT, "heal": FAULT_HEAL, "measureEnd": FAULT_END,
+                  "cooldownEnd": FAULT_END + FAULT_COOLDOWN}
+M7_FAULT_TIMELINE = {"warmup": 35, "referenceStart": 35, "inject": 65, "heal": 85,
+                     "measureEnd": 175, "cooldownEnd": 185}
 LEGACY_FAULT_TIMELINE = {"warmup": 10, "inject": 40, "heal": 60, "measureEnd": 120}
 
 
@@ -210,8 +216,6 @@ class Plan:
                 "attemptTimeoutMs": 2000, "logicalDeadlineMs": 9000, "jitter": False}}
         if "performanceWarmupSeconds" in config and (self.smoke or self.kind != "none" or "calibration" in config):
             raise ValueError("performanceWarmupSeconds requires a no-fault production performance run")
-        if "primaryCampaign" in config:
-            self.validate_primary_timing()
         self.closed_loop = self.config.get("closedLoopConcurrency", 0)
         if not self.smoke and "closedLoopConcurrency" in self.config and (
                 self.kind != "none" or "performanceWarmupSeconds" not in self.config
@@ -231,9 +235,21 @@ class Plan:
         if self.smoke:
             self.timeline = config["timelineSeconds"]
         elif self.kind != "none":
-            self.timeline = dict(LEGACY_FAULT_TIMELINE if recorded == LEGACY_FAULT_TIMELINE else FAULT_TIMELINE)
+            self.timeline = dict(FAULT_TIMELINE)
+            if recorded is None:
+                config["workload"] = dict(workload, rampUpSeconds=workload.get("rampUpSeconds", OPEN_LOOP_RAMP))
+            else:
+                # Reconstruct the original schedule before applying any diagnostic extension.
+                for previous in (LEGACY_FAULT_TIMELINE, M7_FAULT_TIMELINE):
+                    if recorded["inject"] == previous["inject"]:
+                        self.timeline = dict(previous)
+                        break
+            if "primaryCampaign" in config and self.timeline == FAULT_TIMELINE:
+                self.validate_primary_timing()
         else:
             calibration = config.get("calibration")
+            if "primaryCampaign" in config:
+                self.validate_primary_timing()
             if recorded is not None:
                 # Missing ramp fields in archived runs meant flat load. Keep their original identities.
                 warmup = config.get("performanceWarmupSeconds", recorded["warmup"])
@@ -258,7 +274,7 @@ class Plan:
                 raise ValueError("diagnosticMeasureEnd must extend a production workload outside calibration")
             self.timeline["measureEnd"] = end
             if "cooldownEnd" in self.timeline:
-                self.timeline["cooldownEnd"] = end + 10
+                self.timeline["cooldownEnd"] = end + FAULT_COOLDOWN
         if type(self.closed_loop) is not int or not 0 <= self.closed_loop <= self.config["clientLimits"]["outstanding"]:
             raise ValueError("Invalid closed-loop concurrency")
         self.closed_ramp = self.config.get("closedLoopRampSeconds", 0)
@@ -279,6 +295,8 @@ class Plan:
         self.image = self.config["image"]
 
     def validate_primary_timing(self):
+        if self.kind != "none" and self.config["workload"].get("rampUpSeconds") != OPEN_LOOP_RAMP:
+            raise ValueError(f"Primary failures require a {OPEN_LOOP_RAMP}-second ramp")
         if self.kind == "none" and (self.config.get("performanceWarmupSeconds") != PERFORMANCE_WARMUP
                                     or self.config["workload"].get("rampUpSeconds") != OPEN_LOOP_RAMP):
             raise ValueError(f"Primary performance requires an explicit {PERFORMANCE_WARMUP}-second warm-up "
@@ -953,6 +971,9 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
     latest = {row["node"]: row for row in progress}
     kinds = "leader-owner-crash" if plan.kind in TARGET_FAULTS else plan.kind
     selection = {}
+    if not plan.wpaxos:
+        threshold = plan.quorums["phaseTwo"] if plan.paxos else len(plan.members) // 2 + 1
+        leader = observed_leader(latest.values(), threshold)
     if kinds == "leader-owner-crash":
         reason = None
         if plan.wpaxos:
@@ -962,8 +983,7 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
             selection = {"ownerObservationCutoffMonoNs": cutoff, "ownerObservations": samples,
                          "target": owner}
         else:
-            threshold = plan.quorums["phaseTwo"] if plan.paxos else len(plan.members) // 2 + 1
-            if observed_leader(latest.values(), threshold) is None:
+            if leader is None:
                 reason = "Targeted fault had no uniquely observed leader"
             else:
                 cutoff = time.monotonic_ns()
@@ -992,6 +1012,9 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
         target = [plan.members[plan.fault["node"]]]
     else:
         target = [m for m in plan.members if m["region"] == plan.fault["region"]]
+    if not plan.wpaxos:
+        # A common target stays fixed even during an election.
+        selection["observedLeaderAtInjection"] = leader["node"] if leader is not None else None
     names = [f"node-{m['id']}" for m in target]
     event = {"kind": kinds, "nodes": [m["id"] for m in target], "scheduledInjectSeconds": plan.timeline["inject"],
              "scheduledHealSeconds": plan.timeline["heal"], "rolesBefore": latest, **selection,
@@ -1002,7 +1025,11 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
             json_write(compose.directory / "fault.json", event)
             raise InfrastructureFailure("Regional partition did not apply on every replica")
     else:
-        compose("kill", "-s", "SIGKILL", *names)
+        try:
+            compose("kill", "-s", "SIGKILL", *names)
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            json_write(compose.directory / "fault.json", event)
+            raise
         expected_stops.update(names)
     event["injectedMonoNs"] = time.monotonic_ns()
     json_write(compose.directory / "fault.json", event)
@@ -1032,7 +1059,11 @@ def inject(compose, plan, epoch_s, checkpoint, expected_stops):
             raise InfrastructureFailure("Regional partition did not heal on every replica")
         restored = plan.members
     else:
-        compose("start", *names)
+        try:
+            compose("start", *names)
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            json_write(compose.directory / "fault.json", event)
+            raise
         expected_stops.clear()
         restored = target
     event["healedMonoNs"] = time.monotonic_ns()

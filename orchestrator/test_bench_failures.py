@@ -1,3 +1,4 @@
+import json
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -108,6 +109,26 @@ class ProcessFailureTests(unittest.TestCase):
             self.assertEqual(outcome.exception.status, "FAULT_NOT_EXECUTABLE")
             self.assertTrue((compose.directory / "fault.json").is_file())
             compose.assert_not_called()
+
+    def test_common_crash_records_observed_leader_and_failed_restart(self):
+        from orchestrator.bench import Plan
+
+        plan = Plan(Path("configurations/experiments/readiness-t1.json"),
+                    {"initialLeader": 0, "fault": {"kind": "node-crash", "node": 1}})
+        with TemporaryDirectory() as tmp, patch("orchestrator.bench.sleep_until") as wait:
+            compose = Mock(directory=Path(tmp))
+            compose.progress.return_value = [
+                {"node": m["id"], "leader": 1, "term": 2, "commit": 7, "mono": time.monotonic_ns()}
+                for m in plan.members]
+            compose.side_effect = [None, OSError("restart failed")]
+            with self.assertRaisesRegex(OSError, "restart failed"):
+                inject(compose, plan, 1000, Mock(), set())
+            self.assertEqual([call.args[0] for call in wait.call_args_list], [1120, 1140])
+            event = json.loads((compose.directory / "fault.json").read_text())
+            self.assertEqual(event["observedLeaderAtInjection"], 1)
+            self.assertEqual(event["nodes"], [1])
+            self.assertLessEqual(event["injectedMonoNs"], event["healMonoNs"])
+            self.assertNotIn("healedMonoNs", event)
 
     def test_protocol_and_ambiguous_failures_are_not_retried(self):
         from unittest.mock import patch

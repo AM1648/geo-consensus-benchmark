@@ -392,7 +392,8 @@ review.
 - [x] Freeze preliminary S1 on the benchmark host and verify the resolved ramp in client and effective configurations across all five protocols.
 - [x] Review all 60 preliminary S1 observations. Retain the six scheduling-limited runs for diagnostics.
 - [x] Prepare preliminary S3 and verify exact reuse of all 15 S1 runs at 22 ops/s.
-- [ ] Execute and review the 30 new S3 runs. Track WAL sync variability using the existing metrics.
+- [x] Accept preliminary S3. All 45 observations (30 new, 15 reused) passed Porcupine and performance eligibility. All 58,830 measurement arrivals succeeded. WPaxos showed strong locality sensitivity.
+- [x] Move the production failure reference to seconds 90–120 after startup instability in six Paxos observations. Verify historical schedules, the extended diagnostic and recovery censoring.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
 submissions per arrival, 580/474 failed-forward acquisitions, zero completed
