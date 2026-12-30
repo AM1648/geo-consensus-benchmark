@@ -254,7 +254,40 @@ Use the same frozen plan for status, resume and reporting. The pilot opts
 into `requireCorrectnessPass`, which requires freezing, enables history
 checking and blocks on UNKNOWN pending offline review. Only checked runs
 with healthy scheduling enter comparisons. Retain overload observations.
-Defer S3 and S6 until S1 review.
+
+### M8 preliminary S3
+
+Keep the S1 image, results root and WAN qualification. Generate the locality
+draft once and inspect reuse before freezing.
+
+```sh
+R=results/m8-preliminary
+python3 -m orchestrator.bench generate-plan configurations/experiments/m8-preliminary-s3.json "$R/draft-s3.json" --results "$R"
+python3 -m orchestrator.bench list-batches "$R/draft-s3.json" --results "$R"
+python3 -m orchestrator.bench status "$R/draft-s3.json" --suite S3 --results "$R"
+```
+
+Expect 5 completed and 20 pending in batch 001, then 10 completed and 10
+pending in batch 002. All 15 completed runs must be S1 LOCAL_80 at 22 ops/s.
+Investigate any mismatch before continuing. Freeze once and run the entire suite.
+
+```sh
+python3 -m orchestrator.bench freeze-plan "$R/draft-s3.json" "$R/frozen-s3.json"
+python3 -m orchestrator.bench resume "$R/frozen-s3.json" --suite S3 --results "$R" --stop-file "$R/STOP-S3"
+```
+
+Pause between attempts with `touch results/m8-preliminary/STOP-S3` in another
+terminal. After the runner exits, remove the marker with
+`rm -f results/m8-preliminary/STOP-S3` and repeat the S3 `resume` command.
+Export the completed S3 session with its reused observations. Repeat
+`--session` for earlier S3 sessions to include their failed attempts too.
+
+```sh
+R=results/m8-preliminary
+python3 -m orchestrator.bench list-sessions --results "$R"
+read -r -p "Completed S3 session ID: " SESSION_ID
+python3 -m orchestrator.bench export-evidence --results "$R" --session "$SESSION_ID" --include-reused --output results/m8-preliminary-s3.zip
+```
 
 ### Revised readiness campaign
 

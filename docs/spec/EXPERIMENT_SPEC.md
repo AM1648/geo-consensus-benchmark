@@ -38,9 +38,10 @@ ops/s with paired seeds 101, 203 and 307 (60 runs in batches of 25, 25 and 10).
 Require Porcupine PASS and healthy scheduling for comparisons, including overload.
 These rates do not certify capacity on the rebuilt image.
 
-Defer S3 and S6 until S1 review. S3 would compare GLOBAL, LOCAL_80 and
-LOCAL_95 at 22 ops/s with seed 101 (10 additional runs if the five matching
-S1 identities are identical). S6 would use the standard leader/owner crash at 22
+S3 compares GLOBAL, LOCAL_80 and LOCAL_95 at 22 ops/s with the same three
+paired seeds and initial leader placements. Reuse the 15 identical LOCAL_80
+runs from S1 and execute 30 additional runs. S6 remains deferred and would
+use the standard leader/owner crash at 22
 ops/s with seed 101 (5 runs). The fixed exploratory
 load implies neither equal utilization nor validated alternative-workload
 sustainability. Defer S2, S4 and S5. Final primary requirements remain unchanged.

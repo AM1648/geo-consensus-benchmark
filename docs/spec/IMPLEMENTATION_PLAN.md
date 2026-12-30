@@ -390,7 +390,9 @@ review.
 - [x] Apply common performance timing to standalone and pilot runs. Verify historical effective timings and preserve separate calibration, smoke and fault schedules.
 - [x] Prepare the approved fixed-rate T1 S1 pilot with 60 checked runs in 12 paired blocks. Preserve the final primary matrix.
 - [x] Freeze preliminary S1 on the benchmark host and verify the resolved ramp in client and effective configurations across all five protocols.
-- [ ] Complete preliminary S1 and review results before preparing S3 or S6.
+- [x] Review all 60 preliminary S1 observations. Retain the six scheduling-limited runs for diagnostics.
+- [x] Prepare preliminary S3 and verify exact reuse of all 15 S1 runs at 22 ops/s.
+- [ ] Execute and review the 30 new S3 runs. Track WAL sync variability using the existing metrics.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
 submissions per arrival, 580/474 failed-forward acquisitions, zero completed
