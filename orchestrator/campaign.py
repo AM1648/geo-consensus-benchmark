@@ -9,7 +9,7 @@ import re
 from tempfile import NamedTemporaryFile
 
 from orchestrator import session
-from orchestrator.bench import (NETWORK, OPEN_LOOP_RAMP, PERFORMANCE_WARMUP, PROTOCOLS, Plan, announce, attempt_status, config_digest,
+from orchestrator.bench import (NETWORK, PERFORMANCE_WARMUP, PROTOCOLS, Plan, announce, attempt_status, config_digest,
                                image_identity, run_saved)
 from orchestrator.calibration import (INCONCLUSIVE_EVIDENCE, INCONCLUSIVE_GENERATOR, METHODOLOGY_NOTE,
                                      SUSTAINABLE, UNSUSTAINABLE, approved_source, calibrate,
@@ -319,9 +319,6 @@ def experiment(base, cell, group, protocol, rep, index, spec):
     if fault["kind"] == "targeted":
         fault = {"kind": "leader-owner-crash"}
     config["fault"] = fault
-    if fault["kind"] == "none" and spec["purpose"] == "primary":
-        config["performanceWarmupSeconds"] = spec.get("performanceWarmupSeconds", PERFORMANCE_WARMUP)
-        config["workload"] = dict(config["workload"], rampUpSeconds=OPEN_LOOP_RAMP)
     if protocol == "wpaxos":
         return Plan.from_config(config)
     # Pair centralized protocols across both cells and repetitions. Rotate regions first.
@@ -383,6 +380,7 @@ def generate(path, results, policy=None, inspect=image_identity, reuse=None):
                 for protocol in protocols:
                     plan = experiment(base, cell, source, protocol, rep, index, spec)
                     if spec["purpose"] == "primary":
+                        plan.validate_primary_timing()
                         require(not plan.smoke and "diagnosticMeasureEnd" not in plan.config
                                 and plan.config.get("checkHistory", True) is True,
                                 "Primary entries require a production topology and history checking")

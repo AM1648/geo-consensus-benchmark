@@ -387,6 +387,7 @@ review.
 - [x] Inspect WPaxos at 59/62/65 ops/s and prepare 16 isolated retry diagnostics.
 - [x] Review retry session `20261230T074303Z-fd75a5dae46d`. All 16 generators were healthy and all four controls achieved 100% measured success. Retain CLIENT-003.
 - [x] Preserve uncertain WPaxos forwarding outcomes through fallback rejection.
+- [x] Apply common performance timing to standalone and pilot runs. Verify historical effective timings and preserve separate calibration, smoke and fault schedules.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
 submissions per arrival, 580/474 failed-forward acquisitions, zero completed

@@ -26,6 +26,25 @@ class CampaignTests(unittest.TestCase):
         diagnostic = Plan.from_config(dict(config, workload=ramped, performanceWarmupSeconds=90))
         self.assertEqual(diagnostic.timeline, {"warmup": 90, "measureEnd": 150})
 
+    def test_open_loop_defaults_overrides_and_retained_timing(self):
+        config = json.loads(PRODUCTION.read_text())
+        normal = Plan.from_config(config).effective(IMAGE)
+        self.assertEqual(normal["config"]["performanceWarmupSeconds"], 90)
+        self.assertEqual(normal["config"]["workload"]["rampUpSeconds"], 40)
+        self.assertNotIn("rampUpSeconds", config["workload"])
+        flat = Plan.from_config(dict(config, workload=dict(config["workload"], rampUpSeconds=0)))
+        self.assertEqual(flat.timeline, normal["timelineSeconds"])
+        self.assertNotEqual(config_digest(flat.effective(IMAGE)), config_digest(normal))
+        extended = Plan.from_config(dict(config, diagnosticMeasureEnd=200))
+        self.assertEqual(extended.timeline, {"warmup": 90, "measureEnd": 200})
+        self.assertEqual(Plan.from_effective(extended.effective(IMAGE)).timeline, extended.timeline)
+        for warmup, overrides in [(10, {}), (35, {"performanceWarmupSeconds": 35}),
+                                   (35, {"calibration": {"phase": "open-loop-validation"}})]:
+            old = dict(normal, config=config | overrides,
+                       timelineSeconds={"warmup": warmup, "measureEnd": warmup + 60})
+            self.assertEqual(Plan.from_effective(old).effective(IMAGE), old)
+        self.assertEqual(Plan(SMOKE).timeline, {"warmup": 3, "measureEnd": 13})
+
     def test_retry_diagnostics_are_matched_standalone_runs(self):
         from orchestrator.bench import render, run_suite
         from orchestrator.calibration import calibration_identity
@@ -170,11 +189,11 @@ class CampaignTests(unittest.TestCase):
                 self.assertEqual(Plan.from_effective(legacy).effective(effective["image"]), legacy)
                 self.assertNotEqual(config_digest(legacy), config_digest(effective))
         for calibration in calibration_cells(self.spec_path, self.spec, self.spec["groups"][0]):
-            self.assertEqual(calibration.timeline, {"warmup": 10, "measureEnd": 70})
+            self.assertEqual(calibration.timeline, {"warmup": 90, "measureEnd": 150})
         self.spec.pop("performanceWarmupSeconds")
         for effective in self.generate()["runs"].values():
             self.assertEqual(effective["timelineSeconds"]["warmup"], 90 if effective["config"]["fault"]["kind"] == "none" else 35)
-        self.assertEqual(Plan(PRODUCTION).timeline, {"warmup": 10, "measureEnd": 70})
+        self.assertEqual(Plan(PRODUCTION).timeline, {"warmup": 90, "measureEnd": 150})
 
     def test_resumes_batches_only_and_stops_before_new_attempt(self):
         plan = self.generate()
@@ -264,6 +283,7 @@ class CampaignTests(unittest.TestCase):
                 for stage, offered, verdict in trials:
                     config = dict(base.config, calibration={"phase": stage, "identity": key},
                                   initialLeader=base.preferred, environmentSeed=base.seed)
+                    config.pop("performanceWarmupSeconds")
                     seed = base.seed if stage == "open-loop-validation" else identity["confirmationWorkloadSeed"]
                     config["workload"] = dict(config["workload"], globalRate=offered, seed=seed)
                     effective = Plan.from_config(config).effective(IMAGE)

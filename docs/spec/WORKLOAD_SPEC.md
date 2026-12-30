@@ -37,9 +37,11 @@ fails the client process.
 Optional open-loop diagnostic `workload.rampUpSeconds` sets a linear rise from
 zero to the target regional rate within warm-up. It uses a nonhomogeneous
 Poisson process with the same seeded operation draws. The rate stays at target
-for the rest of warm-up and measurement. Absent or zero uses the constant rate.
-Open-loop calibration and no-fault primary workloads use 40 seconds of linear ramp
-and 50 seconds at full rate before the 60-second measurement. Warm-up requests
+for the rest of warm-up and measurement. Explicit zero selects constant load.
+New production-topology no-fault open-loop runs default to 40 seconds of linear
+ramp and 50 seconds at full rate before the 60-second measurement. Open-loop
+calibration and primary performance require these settings. Retained effective
+configurations keep their recorded timeline and any absent ramp stays absent. Warm-up requests
 can remain outstanding at the boundary. Their arrivals, outcomes and latency
 stay attributed to warm-up, and backlog samples include outstanding work.
 

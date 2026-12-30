@@ -45,7 +45,7 @@ sustainability. Defer S2, S4 and S5. Final primary requirements remain unchanged
 
 FAULT-001 [F] No-fault primary runs: ramp [0,40), full-rate warm-up [40,90), measurement [90,150), cooldown [150,160) seconds. Fault: warmup [0,35), pre-fault [35,65), inject t=65, fault [65,85), heal/restart scheduled at t=85, post-fault [85,175), cooldown [175,185). Reference baseline [35,65). Uniform 20-second fault window. Stop new arrivals during cooldown, drain existing up to deadline. Record actual timestamps and deviations; no pause of workload during fault/restart. Setup and correctness checking outside scheduled windows.
 
-The readiness descriptor records the approved performance warm-up explicitly. Primary no-fault execution requires that warm-up and ramp. Standalone diagnostics may specify their own warm-up. Preserve startup and adaptation evidence separately. See WORKLOAD_SPEC for closed- and open-loop calibration windows.
+Standalone, pilot and primary performance runs share the no-fault defaults. Primary identities require the approved warm-up and ramp. Standalone diagnostics may specify their own warm-up, ramp and extended measurement end. Preserve startup and adaptation evidence separately. See WORKLOAD_SPEC for closed- and open-loop calibration windows.
 
 An extended fault diagnostic derives its cooldown deadline from the effective
 measurement end plus ten seconds. The injection and healing schedule is unchanged.

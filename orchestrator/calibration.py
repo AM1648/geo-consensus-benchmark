@@ -454,6 +454,8 @@ def trial_plan(base, identity, index, stage, concurrency, rate):
     config = dict(base.config, checkHistory=False, initialLeader=base.preferred,
                   requireInitialLeader=base.protocol != "wpaxos",
                   calibration={"phase": stage, "stepIndex": index, "identity": config_digest(identity)})
+    # The base is a performance plan. The stage supplies its own timing.
+    config.pop("performanceWarmupSeconds", None)
     if concurrency:
         config["calibration"]["concurrency"] = concurrency
         config["workload"] = {k: v for k, v in config["workload"].items() if k != "rampUpSeconds"}

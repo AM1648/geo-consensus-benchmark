@@ -84,12 +84,13 @@ class Plan:
 
     @classmethod
     def from_effective(cls, effective):
-        plan = cls.from_config(effective["config"])
-        if not plan.smoke and effective["timelineSeconds"] == LEGACY_FAULT_TIMELINE and plan.kind != "none":
-            plan.timeline = dict(LEGACY_FAULT_TIMELINE)
+        plan = cls.__new__(cls)
+        plan._configure(dict(effective["config"]), ROOT, effective["timelineSeconds"])
+        if plan.timeline != effective["timelineSeconds"]:
+            raise ValueError("Recorded timeline disagrees with effective settings")
         return plan
 
-    def _configure(self, config, directory):
+    def _configure(self, config, directory, recorded=None):
         self.config = config
         self.protocol = self.config.get("protocol", "raft")
         if self.protocol not in PROTOCOLS:
@@ -207,25 +208,10 @@ class Plan:
             self.retry_settings = {"diagnosticRetry": {
                 "policy": policy, "totalAttempts": len(delays) + 1, "backoffMs": delays,
                 "attemptTimeoutMs": 2000, "logicalDeadlineMs": 9000, "jitter": False}}
-        if self.smoke:
-            self.timeline = self.config["timelineSeconds"]
-        else:
-            warmup = 35 if self.config["workload"].get("rampUpSeconds", 0) else 10
-            self.timeline = ({"warmup": warmup, "measureEnd": warmup + 60} if self.kind == "none"
-                             else dict(FAULT_TIMELINE))
-        if "performanceWarmupSeconds" in self.config:
-            warmup = self.config["performanceWarmupSeconds"]
-            if (self.smoke or self.kind != "none" or "calibration" in self.config
-                    or "diagnosticMeasureEnd" in self.config or type(warmup) is not int or warmup < 0):
-                raise ValueError("performanceWarmupSeconds requires a no-fault production performance run")
-            self.timeline = {"warmup": warmup, "measureEnd": warmup + 60}
-        if "diagnosticMeasureEnd" in self.config:
-            end = self.config["diagnosticMeasureEnd"]
-            if self.smoke or "calibration" in self.config or type(end) is not int or end < self.timeline["measureEnd"]:
-                raise ValueError("diagnosticMeasureEnd must extend a production workload outside calibration")
-            self.timeline["measureEnd"] = end
-            if "cooldownEnd" in self.timeline:
-                self.timeline["cooldownEnd"] = end + 10
+        if "performanceWarmupSeconds" in config and (self.smoke or self.kind != "none" or "calibration" in config):
+            raise ValueError("performanceWarmupSeconds requires a no-fault production performance run")
+        if "primaryCampaign" in config:
+            self.validate_primary_timing()
         self.closed_loop = self.config.get("closedLoopConcurrency", 0)
         if not self.smoke and "closedLoopConcurrency" in self.config and (
                 self.kind != "none" or "performanceWarmupSeconds" not in self.config
@@ -242,14 +228,37 @@ class Plan:
                     raise ValueError("Invalid closed-loop calibration concurrency")
             elif phase not in ("open-loop-validation", "open-loop-confirmation"):
                 raise ValueError(f"Invalid calibration stage: {phase}")
-            duration = (CALIBRATION_SWEEP_SECONDS if phase == "closed-loop-sweep"
-                        else CALIBRATION_MEASUREMENT_SECONDS)
-            warmup = CLOSED_LOOP_WARMUP if self.closed_loop else PERFORMANCE_WARMUP
-            if self.closed_loop:
-                self.config["closedLoopRampSeconds"] = CLOSED_LOOP_RAMP
+        if self.smoke:
+            self.timeline = config["timelineSeconds"]
+        elif self.kind != "none":
+            self.timeline = dict(LEGACY_FAULT_TIMELINE if recorded == LEGACY_FAULT_TIMELINE else FAULT_TIMELINE)
+        else:
+            calibration = config.get("calibration")
+            if recorded is not None:
+                # Missing ramp fields in archived runs meant flat load. Keep their original identities.
+                warmup = config.get("performanceWarmupSeconds", recorded["warmup"])
+            elif calibration and self.closed_loop:
+                warmup = CLOSED_LOOP_WARMUP
+                config["closedLoopRampSeconds"] = CLOSED_LOOP_RAMP
             else:
-                self.config["workload"] = dict(self.config["workload"], rampUpSeconds=OPEN_LOOP_RAMP)
+                warmup = PERFORMANCE_WARMUP if calibration else config.setdefault(
+                    "performanceWarmupSeconds", PERFORMANCE_WARMUP)
+                if not self.closed_loop:
+                    ramp = OPEN_LOOP_RAMP if calibration else workload.get("rampUpSeconds", OPEN_LOOP_RAMP)
+                    config["workload"] = dict(workload, rampUpSeconds=ramp)
+            if type(warmup) is not int or warmup < 0:
+                raise ValueError("Invalid performanceWarmupSeconds")
+            sweep = calibration and calibration["phase"] == "closed-loop-sweep"
+            duration = CALIBRATION_SWEEP_SECONDS if sweep else CALIBRATION_MEASUREMENT_SECONDS
             self.timeline = {"warmup": warmup, "measureEnd": warmup + duration}
+        if "diagnosticMeasureEnd" in config:
+            end = config["diagnosticMeasureEnd"]
+            if (self.smoke or "calibration" in config or "primaryCampaign" in config
+                    or type(end) is not int or end < self.timeline["measureEnd"]):
+                raise ValueError("diagnosticMeasureEnd must extend a production workload outside calibration")
+            self.timeline["measureEnd"] = end
+            if "cooldownEnd" in self.timeline:
+                self.timeline["cooldownEnd"] = end + 10
         if type(self.closed_loop) is not int or not 0 <= self.closed_loop <= self.config["clientLimits"]["outstanding"]:
             raise ValueError("Invalid closed-loop concurrency")
         self.closed_ramp = self.config.get("closedLoopRampSeconds", 0)
@@ -262,16 +271,18 @@ class Plan:
         if (type(ramp) is not int or not 0 <= ramp <= self.timeline["warmup"]
                 or ramp and self.closed_loop):
             raise ValueError("rampUpSeconds requires open-loop execution and must fit within warm-up")
-        if "primaryCampaign" in self.config and self.kind == "none" and (
-                self.config.get("performanceWarmupSeconds") != PERFORMANCE_WARMUP or ramp != OPEN_LOOP_RAMP):
-            raise ValueError(f"Primary performance requires an explicit {PERFORMANCE_WARMUP}-second warm-up "
-                             f"with a {OPEN_LOOP_RAMP}-second ramp")
         if self.kind != "none" and not (self.timeline["warmup"] < self.timeline["inject"]
                                         < self.timeline["heal"] < self.timeline["measureEnd"]):
             raise ValueError("Invalid fault window")
         self.network_hash = sha(self.network_path) if not self.debug else None
         self.timers = self.matrix.timers(self.regions)
         self.image = self.config["image"]
+
+    def validate_primary_timing(self):
+        if self.kind == "none" and (self.config.get("performanceWarmupSeconds") != PERFORMANCE_WARMUP
+                                    or self.config["workload"].get("rampUpSeconds") != OPEN_LOOP_RAMP):
+            raise ValueError(f"Primary performance requires an explicit {PERFORMANCE_WARMUP}-second warm-up "
+                             f"with a {OPEN_LOOP_RAMP}-second ramp")
 
     def effective(self, image):
         return {"config": self.config, **self.retry_settings, "members": self.members, "networkSha256": self.network_hash,
