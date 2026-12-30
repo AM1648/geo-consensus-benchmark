@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -29,6 +30,7 @@ import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.geoconsensus.common.NodeId;
 import org.geoconsensus.common.RequestId;
 import org.geoconsensus.common.config.NodeConfig;
@@ -620,23 +622,49 @@ public final class NodeMain {
     }
     return transport
         .forward(owner, command, FORWARD_TIMEOUT)
-        .exceptionallyCompose(error -> {
-          var status = Status.fromThrowable(error).getCode();
-          return switch (status) {
-            case ABORTED, UNAVAILABLE, DEADLINE_EXCEEDED ->
-                replicaResult(node, node.proposeAfterForwardFailure(command, owner))
-                    .exceptionallyCompose(failure -> {
-                      if (status != Status.Code.ABORTED
-                          && Status.fromThrowable(failure).getCode() == Status.Code.ABORTED) {
-                        return CompletableFuture.failedStage(
-                            Status.UNAVAILABLE
-                                .withDescription("WPaxos forwarding outcome unknown")
-                                .asRuntimeException());
-                      }
-                      return CompletableFuture.failedStage(failure);
-                    });
-            default -> CompletableFuture.failedStage(error);
-          };
+        .exceptionallyCompose(error ->
+            wpaxosFallback(
+                error, () -> replicaResult(node, node.proposeAfterForwardFailure(command, owner))));
+  }
+
+  static CompletionStage<KvResult> wpaxosFallback(
+      Throwable forwardFailure, Supplier<CompletionStage<KvResult>> fallback) {
+    var forward = Status.fromThrowable(forwardFailure).getCode();
+    if (forward != Status.Code.ABORTED
+        && forward != Status.Code.UNAVAILABLE
+        && forward != Status.Code.DEADLINE_EXCEEDED) {
+      return CompletableFuture.failedStage(forwardFailure);
+    }
+    // Capture synchronous admission failures as well as exceptional completions.
+    return CompletableFuture.completedStage(null)
+        .thenCompose(ignored -> fallback.get())
+        .exceptionallyCompose(failure -> {
+          Throwable cause = failure;
+          while ((cause instanceof CompletionException || cause instanceof ExecutionException)
+              && cause.getCause() != null) {
+            cause = cause.getCause();
+          }
+          // Only a definite forward rejection lets local rejection settle the whole attempt.
+          if (forward == Status.Code.ABORTED) {
+            return CompletableFuture.failedStage(cause);
+          }
+          var code = Status.fromThrowable(cause).getCode();
+          if (cause instanceof RejectedExecutionException
+              || code == Status.Code.RESOURCE_EXHAUSTED
+              || code == Status.Code.ABORTED) {
+            return CompletableFuture.failedStage(
+                Status.UNAVAILABLE
+                    .withDescription("WPaxos forwarding outcome unknown")
+                    .asRuntimeException());
+          }
+          if (cause instanceof IllegalArgumentException || code == Status.Code.INVALID_ARGUMENT) {
+            // Preserve the non-retryable nature of a validation error.
+            return CompletableFuture.failedStage(
+                Status.INTERNAL
+                    .withDescription("Invalid fallback after unknown WPaxos forward")
+                    .asRuntimeException());
+          }
+          return CompletableFuture.failedStage(failure);
         });
   }
 

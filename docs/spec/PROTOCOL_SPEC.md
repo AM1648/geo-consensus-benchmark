@@ -147,6 +147,11 @@ WP-003 [F] Adaptive stealing: current owner observes origin region counts of req
 
 WP-004 [F] Every key has a deterministic initial value and starts without assigned ownership. On a request without a usable owner hint, the receiving replica may acquire the key through native Phase 1. The absence of a hint supplies no evidence about earlier ballots or decisions. A failed forward can trigger the same acquisition path. Replay durable state before participation, and keep learner catch-up active after startup.
 
+After an unavailable or timed-out forward, a local fallback rejection cannot
+establish non-execution. Preserve uncertainty for the client and checker. A
+successful fallback returns the result for the original request ID. A definite
+forward rejection allows classification from the fallback alone.
+
 A first campaign with no observed ballot solicits a legal preferred Phase 1 quorum, with voters
 rotated across keys. A slow campaign solicits the remaining eligible peers under the same quorum
 check. Report first-access acquisitions, adaptive transfers, failed-forward failovers and history recovery separately.

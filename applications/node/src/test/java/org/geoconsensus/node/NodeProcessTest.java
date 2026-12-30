@@ -15,8 +15,11 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 import org.geoconsensus.common.ClientId;
@@ -48,6 +51,60 @@ class NodeProcessTest {
   private static final Duration RPC_TIMEOUT = Duration.ofSeconds(2);
 
   @TempDir Path directory;
+
+  @Test
+  void wpaxosFallbackPreservesUnknownForwardOutcomes() {
+    for (var status : List.of(Status.DEADLINE_EXCEEDED, Status.UNAVAILABLE)) {
+      var forward = new CompletionException(status.asRuntimeException());
+      for (var rejection :
+          List.of(
+              Status.ABORTED.asRuntimeException(),
+              Status.RESOURCE_EXHAUSTED.asException(),
+              new RejectedExecutionException())) {
+        var result =
+            NodeMain.wpaxosFallback(
+                forward,
+                () ->
+                    CompletableFuture.failedStage(
+                        new CompletionException(new ExecutionException(rejection))));
+        assertThat(
+                Status.fromThrowable(result.toCompletableFuture().handle((v, e) -> e).join())
+                    .getCode())
+            .isEqualTo(Status.Code.UNAVAILABLE);
+      }
+      var invalid =
+          NodeMain.wpaxosFallback(
+              forward,
+              () -> {
+                throw new IllegalArgumentException();
+              });
+      assertThat(
+              Status.fromThrowable(invalid.toCompletableFuture().handle((v, e) -> e).join())
+                  .getCode())
+          .isEqualTo(Status.Code.INTERNAL);
+      var success =
+          NodeMain.wpaxosFallback(forward, () -> CompletableFuture.completedStage(KvResult.Put.OK));
+      assertThat(success.toCompletableFuture().join()).isEqualTo(KvResult.Put.OK);
+    }
+  }
+
+  @Test
+  void wpaxosDefiniteForwardRejectionRetainsLocalOutcome() {
+    var rejection = new RejectedExecutionException();
+    var result =
+        NodeMain.wpaxosFallback(
+            Status.ABORTED.asRuntimeException(),
+            () -> CompletableFuture.failedStage(new ExecutionException(rejection)));
+    assertThatThrownBy(() -> result.toCompletableFuture().join()).hasCause(rejection);
+    var exhausted = Status.RESOURCE_EXHAUSTED.asRuntimeException();
+    var noFallback =
+        NodeMain.wpaxosFallback(
+            exhausted,
+            () -> {
+              throw new AssertionError();
+            });
+    assertThatThrownBy(() -> noFallback.toCompletableFuture().join()).hasCause(exhausted);
+  }
 
   @ParameterizedTest
   @ValueSource(strings = {"multipaxos", "flexible-multipaxos"})

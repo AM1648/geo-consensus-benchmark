@@ -385,14 +385,14 @@ review.
 - [x] Complete fresh definitive T1 baseline calibration. Session `20261229T163309Z-0d4b2ee32b9a` validated 69, 90, 44, 45 and 59 ops/s in protocol order. WPaxos is a lower bound.
 - [x] Separate execution, correctness, generator scheduling and comparison eligibility in campaign reports.
 - [x] Inspect WPaxos at 59/62/65 ops/s and prepare 16 isolated retry diagnostics.
-- [ ] Review the diagnostics and choose the official retry policy before generating the preliminary plan.
-- [ ] Resolve the WPaxos proxy outcome classification risk before correctness-dependent promotion.
+- [x] Review retry session `20261230T074303Z-fd75a5dae46d`. All 16 generators were healthy and all four controls achieved 100% measured success. Retain CLIENT-003.
+- [x] Preserve uncertain WPaxos forwarding outcomes through fallback rejection.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
 submissions per arrival, 580/474 failed-forward acquisitions, zero completed
 adaptive moves and about 92% of sampled replica time in WAL sync. The 59 ops/s
 search recovered during warm-up. These observations cannot isolate the trigger.
-In `NodeMain.routeWpaxos`, a forward with unknown outcome followed by local
-intake rejection can surface as a definite client failure. No such definite
-failures appeared in these open-loop journals. Preserve uncertainty across
-fallback errors in a separately approved correction.
+All replica data directories share the approved ext4 SATA SSD. The matched 62
+ops/s control spent 45.9% of sampled replica time in WAL sync. The first two
+diagnostics averaged 2.72 ms per sync versus 5.07–5.17 ms for the rest. Review
+run order and host pressure alongside S1 results.
