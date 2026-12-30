@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from orchestrator.bench import PROTOCOLS, Compose, Plan, render, transfer_events, wait_leader
+from orchestrator.bench import OPEN_LOOP_RAMP, PROTOCOLS, Compose, Plan, render, transfer_events, wait_leader
 from orchestrator.network import Link, Matrix, drop_filter
 
 
@@ -39,8 +39,9 @@ class NetworkTests(unittest.TestCase):
                 node = json.loads((directory / "node-0/node.json").read_text())
                 client = json.loads((directory / "client-0/client.json").read_text())
                 self.assertEqual(node["keys"], 10_000)
-                self.assertEqual(client["workload"], workload)
-                self.assertEqual(plan.effective(plan.image)["config"]["workload"], workload)
+                expected = dict(workload, rampUpSeconds=OPEN_LOOP_RAMP)
+                self.assertEqual(client["workload"], expected)
+                self.assertEqual(plan.effective(plan.image)["config"]["workload"], expected)
                 if protocol == "wpaxos":
                     self.assertEqual(node["wpaxos"]["keys"], node["keys"])
 

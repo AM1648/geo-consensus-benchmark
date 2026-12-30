@@ -240,11 +240,14 @@ python3 -m orchestrator.bench generate-plan configurations/experiments/m8-prelim
 python3 -m orchestrator.bench list-batches "$R/draft.json" --results "$R"
 ```
 
-Expect 25, 25 and 10 runs. Freeze once, then start only the first batch.
+Expect 25, 25 and 10 runs. Freeze once, then use `--suite S1` to run all
+60 experiments sequentially in one session. The same command resumes after
+a pause once you remove `"$R/STOP"`. Use `--batch batch-001` instead of
+`--suite S1` to limit execution to one batch.
 
 ```sh
 python3 -m orchestrator.bench freeze-plan "$R/draft.json" "$R/frozen.json"
-python3 -m orchestrator.bench run-suite "$R/frozen.json" --batch batch-001 --results "$R" --stop-file "$R/STOP"
+python3 -m orchestrator.bench resume "$R/frozen.json" --suite S1 --results "$R" --stop-file "$R/STOP"
 ```
 
 Use the same frozen plan for status, resume and reporting. The pilot opts
