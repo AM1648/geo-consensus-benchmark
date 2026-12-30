@@ -93,7 +93,8 @@ public final class ClientMain {
               epoch,
               settings.durationNanos(),
               settings.closedLoopConcurrency(),
-              Duration.ofSeconds(settings.closedLoopRampSeconds()).toNanos());
+              Duration.ofSeconds(settings.closedLoopRampSeconds()).toNanos(),
+              settings.retryBackoffMs());
       CompletableFuture.anyOf(run.start().toCompletableFuture(), journal.failure()).get();
     }
     System.out.println("client_complete output=" + artifacts);

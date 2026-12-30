@@ -30,6 +30,17 @@ and omitted it on T4 to keep seven S6 cells. Deduplicate only exact effective ru
 
 EXP-003 [F/P] Initial leaders for centralized protocols chosen by shared deterministic seeded schedule varying regions across reps (no deliberately bad or optimal baseline). Establish via valid election/adoption, not bypassing safety. Record requested and actual leader before workload, then retain sampled leader and term observations separately for warmup and measurement. Controlled baseline Raft calibration uses one requested leader throughout its rate search and stops comparison if sampled leaders or replica coverage differ from the requested conditions. Raft+GeoLM calibration verifies the same initial placement and allows native optimization once the workload start barrier is released. Retain the per-node geographic scores and transfer events with each run. Precompute common fault target schedules covering central/peripheral and small/large regions; five reps cannot cover all seven regions, disclose coverage. Exact region assignments and seeds frozen with manifest. WPaxos acquires unassigned keys on access with the same warm-up as the other entries.
 
+### Preliminary T1 exploration
+
+Pending retry review, use all five protocols and the existing deterministic
+leader rotation. S1 covers the baseline at 22, 44, 64 and 90 ops/s with
+paired seeds 101, 203 and 307 (60 runs). S3 compares GLOBAL, LOCAL_80 and
+LOCAL_95 at 22 ops/s with seed 101 (10 additional runs if the five matching
+S1 identities are identical). S6 uses the standard leader/owner crash at 22
+ops/s with seed 101 (5 runs). Expect 75 unique runs. The fixed exploratory
+load implies neither equal utilization nor validated alternative-workload
+sustainability. Defer S2, S4 and S5. Final primary requirements remain unchanged.
+
 ## Timeline and faults
 
 FAULT-001 [F] No-fault primary runs: ramp [0,40), full-rate warm-up [40,90), measurement [90,150), cooldown [150,160) seconds. Fault: warmup [0,35), pre-fault [35,65), inject t=65, fault [65,85), heal/restart scheduled at t=85, post-fault [85,175), cooldown [175,185). Reference baseline [35,65). Uniform 20-second fault window. Stop new arrivals during cooldown, drain existing up to deadline. Record actual timestamps and deviations; no pause of workload during fault/restart. Setup and correctness checking outside scheduled windows.

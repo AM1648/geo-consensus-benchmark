@@ -48,6 +48,7 @@ CLOSED_LOOP_WARMUP = 60
 CLOSED_LOOP_RAMP = 20
 PERFORMANCE_WARMUP = 90
 OPEN_LOOP_RAMP = 40
+DIAGNOSTIC_BACKOFF_MS = {"A": [100, 200, 400], "B": [100], "C": [500], "D": []}
 FAULT_WARMUP = 35
 CALIBRATION_SWEEP_SECONDS = 30
 CALIBRATION_MEASUREMENT_SECONDS = 60
@@ -195,6 +196,17 @@ class Plan:
             raise ValueError("WPaxos peer call capacity is too small")
         if self.preferred not in range(len(self.members)):
             raise ValueError("Requested initial leader is outside the topology")
+        self.retry_settings = {}
+        if "diagnosticRetryPolicy" in config:
+            policy = config["diagnosticRetryPolicy"]
+            if (not isinstance(policy, str) or policy not in DIAGNOSTIC_BACKOFF_MS
+                    or "primaryCampaign" in config or "calibration" in config
+                    or "closedLoopConcurrency" in config or self.kind != "none"):
+                raise ValueError("diagnosticRetryPolicy requires A-D and a standalone no-fault open-loop run")
+            delays = DIAGNOSTIC_BACKOFF_MS[policy]
+            self.retry_settings = {"diagnosticRetry": {
+                "policy": policy, "totalAttempts": len(delays) + 1, "backoffMs": delays,
+                "attemptTimeoutMs": 2000, "logicalDeadlineMs": 9000, "jitter": False}}
         if self.smoke:
             self.timeline = self.config["timelineSeconds"]
         else:
@@ -262,7 +274,7 @@ class Plan:
         self.image = self.config["image"]
 
     def effective(self, image):
-        return {"config": self.config, "members": self.members, "networkSha256": self.network_hash,
+        return {"config": self.config, **self.retry_settings, "members": self.members, "networkSha256": self.network_hash,
                 "shapingProfile": "netem-delay-jitter-loss-v2", "preflightProfile": "representative-connectivity-v1",
                 "image": image, "timersMs": self.timers, "timelineSeconds": self.timeline,
                 "requestedInitialLeader": None if self.wpaxos else self.preferred,
@@ -336,7 +348,7 @@ def render(plan, directory, epoch_ms=0, image=None):
                    "outputDirectory": "/results", "startEpochMillis": epoch_ms,
                    "durationMs": round(plan.timeline["measureEnd"] * 1000), "workload": workload,
                    "limits": plan.config["clientLimits"], "members": plan.members,
-                   "closedLoopConcurrency": plan.closed_loop,
+                   "closedLoopConcurrency": plan.closed_loop, **plan.retry_settings,
                    **({"closedLoopRampSeconds": plan.closed_ramp} if plan.closed_ramp else {})})
         service = service_limits(plan.client_resources)
         service["environment"]["BENCH_START_FILE"] = "/sync/start-epoch-ms"
@@ -1490,15 +1502,20 @@ def run_suite(path, results, resume=False, stop_file=None):
     maximum = plan["maxInfrastructureAttempts"]
     if type(maximum) is not int or maximum < 1:
         raise ValueError("Suite requires an explicit positive infrastructure attempt budget")
-    for entry in plan["runs"]:
+    for index, entry in enumerate(plan["runs"], 1):
         if stop_file is not None and stop_file.exists():
             session.mark("PAUSED")
             break
         if isinstance(entry, str):
             entry = {"config": entry}
+        entry = plan.get("defaults", {}) | entry
         run_plan = Plan((path.parent / entry["config"]).resolve(),
                         {key: value for key, value in entry.items() if key != "config"})
         run_id, effective = identify(run_plan)
+        if run_plan.retry_settings:
+            announce(f"Diagnostic {index}/{len(plan['runs'])} | {run_plan.protocol} "
+                     f"{run_plan.config['workload']['globalRate']} ops/s seed {run_plan.seed} "
+                     f"retry policy {run_plan.config['diagnosticRetryPolicy']}")
         if resume:
             attempt = run_saved(run_plan, results, maximum, effective, stop_file=stop_file)
         else:

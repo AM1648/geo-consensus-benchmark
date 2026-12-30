@@ -26,6 +26,42 @@ class CampaignTests(unittest.TestCase):
         diagnostic = Plan.from_config(dict(config, workload=ramped, performanceWarmupSeconds=90))
         self.assertEqual(diagnostic.timeline, {"warmup": 90, "measureEnd": 150})
 
+    def test_retry_diagnostics_are_matched_standalone_runs(self):
+        from orchestrator.bench import render, run_suite
+        from orchestrator.calibration import calibration_identity
+        path = Path("configurations/experiments/m8-retry-diagnostic-suite.json")
+        with patch("orchestrator.bench.image_identity", return_value=IMAGE), patch(
+                "orchestrator.bench.run_saved", return_value=None) as saved, patch("orchestrator.bench.announce"):
+            run_suite(path, self.root, resume=True)
+        plans = [call.args[0] for call in saved.call_args_list]
+        self.assertEqual(len(plans), 16)
+        self.assertEqual(len({config_digest(plan.effective(IMAGE)) for plan in plans}), 16)
+        self.assertEqual({(p.config["workload"]["globalRate"], p.seed) for p in plans},
+                         {(rate, seed) for rate in (59, 62) for seed in (21, 118012026)})
+        for start in range(0, 16, 4):
+            block = plans[start:start + 4]
+            self.assertEqual({p.config["diagnosticRetryPolicy"] for p in block}, set("ABCD"))
+            for plan in block:
+                self.assertEqual((plan.protocol, plan.environment_seed, plan.image),
+                                 ("wpaxos", 21, "geoconsensus:m8-retry-diagnostics"))
+                self.assertEqual(plan.timeline, {"warmup": 90, "measureEnd": 150})
+                self.assertEqual(plan.config["workload"], block[0].config["workload"])
+                self.assertEqual(plan.config["workload"]["rampUpSeconds"], 40)
+        render(plans[0], self.root)
+        client = json.loads((self.root / "client-0/client.json").read_text())
+        self.assertEqual(client["diagnosticRetry"], plans[0].effective(IMAGE)["diagnosticRetry"])
+        self.assertEqual(client["diagnosticRetry"]["backoffMs"], [100])
+        with self.assertRaisesRegex(ValueError, "Diagnostic retries"):
+            calibration_identity(plans[0], {}, {})
+        json_write(self.root / "base.json", plans[0].config)
+        with self.assertRaisesRegex(ValueError, "Diagnostic retries"):
+            self.generate()
+        for override in ({"primaryCampaign": "test"}, {"calibration": {}}, {"closedLoopConcurrency": 1},
+                         {"diagnosticRetryPolicy": "invalid"}, {"diagnosticRetryPolicy": []}):
+            with self.assertRaisesRegex(ValueError, "diagnosticRetryPolicy"):
+                Plan.from_config(plans[0].config | override)
+        self.assertNotIn("diagnosticRetry", Plan(PRODUCTION).effective(IMAGE))
+
     def test_diagnostic_fault_extension_preserves_ten_seconds_of_cooldown(self):
         config = json.loads(PRODUCTION.read_text())
         config["fault"] = {"kind": "node-crash", "node": 0}

@@ -32,7 +32,44 @@ record ClientSettings(
     int journalCapacity,
     GrpcLimits grpc,
     int closedLoopConcurrency,
-    int closedLoopRampSeconds) {
+    int closedLoopRampSeconds,
+    List<Integer> retryBackoffMs) {
+
+  static final List<Integer> OFFICIAL_BACKOFF = List.of(100, 200, 400);
+
+  private static List<Integer> retryBackoff(Map<?, ?> config) {
+    if (!config.containsKey("diagnosticRetry")) {
+      return OFFICIAL_BACKOFF;
+    }
+    var retry =
+        fields(
+            config.get("diagnosticRetry"),
+            "diagnosticRetry",
+            "policy",
+            "backoffMs",
+            "totalAttempts",
+            "attemptTimeoutMs",
+            "logicalDeadlineMs",
+            "jitter");
+    List<Integer> backoff =
+        switch (string(retry, "policy")) {
+          case "A" -> OFFICIAL_BACKOFF;
+          case "B" -> List.of(100);
+          case "C" -> List.of(500);
+          case "D" -> List.of();
+          default -> throw new IllegalArgumentException("Invalid diagnostic retry policy");
+        };
+    if (!backoff.equals(retry.get("backoffMs"))
+        || integer(retry, "totalAttempts") != backoff.size() + 1
+        || integer(retry, "attemptTimeoutMs") != 2000
+        || integer(retry, "logicalDeadlineMs") != 9000
+        || !Boolean.FALSE.equals(retry.get("jitter"))
+        || config.containsKey("closedLoopConcurrency")
+            && integer(config, "closedLoopConcurrency") != 0) {
+      throw new IllegalArgumentException("Invalid open-loop diagnostic retry settings");
+    }
+    return backoff;
+  }
 
   record Workload(
       long seed,
@@ -132,7 +169,7 @@ record ClientSettings(
           fields(
               loader.loadFromReader(reader),
               "client configuration",
-              Set.of("closedLoopConcurrency", "closedLoopRampSeconds"),
+              Set.of("closedLoopConcurrency", "closedLoopRampSeconds", "diagnosticRetry"),
               "runId",
               "region",
               "incarnation",
@@ -196,7 +233,8 @@ record ClientSettings(
         integer(limits, "journalRows"),
         new GrpcLimits(outstanding, integer(limits, "messageBytes")),
         config.containsKey("closedLoopConcurrency") ? integer(config, "closedLoopConcurrency") : 0,
-        config.containsKey("closedLoopRampSeconds") ? integer(config, "closedLoopRampSeconds") : 0);
+        config.containsKey("closedLoopRampSeconds") ? integer(config, "closedLoopRampSeconds") : 0,
+        retryBackoff(config));
   }
 
   private static Map<?, ?> fields(Object value, String label, String... names) {

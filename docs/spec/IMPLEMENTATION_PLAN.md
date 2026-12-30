@@ -384,11 +384,15 @@ review.
 - [x] Prepare the revised rate and concurrency ramps, the isolated definitive results root, and the seven diagnostic runs.
 - [x] Complete fresh definitive T1 baseline calibration. Session `20261229T163309Z-0d4b2ee32b9a` validated 69, 90, 44, 45 and 59 ops/s in protocol order. WPaxos is a lower bound.
 - [x] Separate execution, correctness, generator scheduling and comparison eligibility in campaign reports.
+- [x] Inspect WPaxos at 59/62/65 ops/s and prepare 16 isolated retry diagnostics.
+- [ ] Review the diagnostics and choose the official retry policy before generating the preliminary plan.
+- [ ] Resolve the WPaxos proxy outcome classification risk before correctness-dependent promotion.
 
-The first five cells took 118.2 minutes over 53 completed attempts. Multi-Paxos
-validated 27 ops/s. The high-load Raft, GeoLM and WPaxos attempts were
-generator-inconclusive. Flexible Multi-Paxos recovered steady progress after
-second 50 in its failed 29 ops/s confirmation, while the full measurement had
-97.75% success. Retain these first results and compare startup under the approved warm-up.
-
-Update only the current checklist, material blockers and milestone status; archive completed detail in Git history instead of accumulating progress documents. Record significant approved decisions in the relevant spec and DECISIONS.md.
+Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
+submissions per arrival, 580/474 failed-forward acquisitions, zero completed
+adaptive moves and about 92% of sampled replica time in WAL sync. The 59 ops/s
+search recovered during warm-up. These observations cannot isolate the trigger.
+In `NodeMain.routeWpaxos`, a forward with unknown outcome followed by local
+intake rejection can surface as a definite client failure. No such definite
+failures appeared in these open-loop journals. Preserve uncertainty across
+fallback errors in a separately approved correction.

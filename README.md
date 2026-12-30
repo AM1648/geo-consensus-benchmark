@@ -241,10 +241,10 @@ ends ten seconds after the effective measurement end. Reuse an existing
 matching WAN audit by making its `network-audits` directory available under the
 chosen results root.
 
-Use `geoconsensus:m8-methodology`, built below, and the checked-in calibration
-policy. After the diagnostics are reviewed, start fresh in `results/m8-definitive`
-for calibration, plan generation and execution. Keep previous results intact
-and reuse only the compatible WAN qualification for this transition. Capacity-based plan generation requires matching
+Preserve the existing `geoconsensus:m8-methodology` image and the five definitive
+T1 baseline records in `results/m8-definitive`. The commands below are for the
+final campaign after approval. Keep calibration and planning paused during retry review.
+Capacity-based plan generation requires matching
 retained capacities with a passing independent-seed confirmation.
 The calibration starts from half the healthy closed-loop estimate, then expands
 or descends before refining a bracket. It can reject a service-unsustainable
@@ -275,7 +275,9 @@ Create `$R/STOP` to pause between attempts and remove it before resuming. Batche
 Keep an approved extension in a separate descriptor and frozen file, and set
 `extensionOf` to its parent plan's frozen SHA-256. Reports show successful latency with
 success rates and separate scheduler delays, the client outstanding limit, and sampled
-host pressure. These observations help diagnose overload during the pilot.
+host pressure. Reports retain raw observations but exclude unchecked correctness
+and missing or unhealthy scheduling from comparisons. Check `runs.csv` for reasons
+and `groups.csv` for completed, eligible and excluded counts.
 
 If a run reports `QUALIFICATION_REQUIRED`, make the matching passing audit
 available under `$R/network-audits` and resume with the same command. If the
@@ -286,45 +288,51 @@ preflight checks installed shaping and sends three connectivity probes per
 representative directed path. Configuration, connectivity and conditional
 diagnostic durations appear separately in `timings.json`.
 
-### Run the M8 methodology diagnostics
+### M8 WPaxos retry diagnostics
 
-The suite runs open-loop Raft 78, GeoLM 53, Multi-Paxos 27, Flexible Multi-Paxos
-27 and WPaxos 29 ops/s. The two closed-loop runs target Raft 16 and WPaxos 8
-outstanding operations per region, each with a 60-second measurement. All
-seven link to their historical controls. Allow about 20 minutes for the suite
-on the same host, excluding the build.
-
-Build the new client and preserve the admitted replica image:
+Use the standalone suite in a fresh directory. It compares control A
+and variants B–D at 59 and 62 ops/s with seeds 21 and 118012026. Each block
+uses a fixed shuffle (Python `Random(101).sample("ABCD", 4)` successively).
+Suite entries override top-level defaults by field. The replica seed is 21.
+Netem on the definitive host reported no seed support, so packet-level
+jitter and loss may differ. These unchecked calibration-style diagnostics
+supply no capacity or correctness verdict. Allow about 47–49 minutes.
 
 ```sh
 ./gradlew --no-daemon :applications:client:installDist
 docker build --build-arg BUILD_COMMIT="$(git rev-parse HEAD)" \
-  -t geoconsensus:m8-methodology -f - . <<'DOCKERFILE'
-FROM geoconsensus:m7-corrective
+  -t geoconsensus:m8-retry-diagnostics -f - . <<'DOCKERFILE'
+FROM geoconsensus:m8-methodology
 ARG BUILD_COMMIT
 LABEL org.opencontainers.image.revision=$BUILD_COMMIT
 RUN rm -rf /opt/geo/client
 COPY applications/client/build/install/client /opt/geo/client
 DOCKERFILE
 
-R=results/m8-methodology-diagnostics
-D=results/m8-definitive
-mkdir -p "$R" "$D"
-for root in "$R" "$D"; do
-  test -e "$root/network-audits" || ln -s "$(realpath results/primary/network-audits)" "$root/network-audits"
-done
-touch "$D/STOP"
-
-python3 -m orchestrator.bench resume configurations/experiments/m8-methodology-diagnostic-suite.json \
+R=results/m8-retry-diagnostics
+mkdir "$R" && ln -s ../m8-definitive/network-audits "$R/network-audits"
+python3 -m orchestrator.bench resume configurations/experiments/m8-retry-diagnostic-suite.json \
   --results "$R" --stop-file "$R/STOP"
-python3 -m orchestrator.bench list-sessions --results "$R"
-python3 -m orchestrator.bench export-evidence --results "$R" \
-  --session "$SESSION_ID" --output m8-methodology-diagnostics.zip
 ```
 
-Repeat `--session` for resumed invocations. Compare the startup and measurement
-windows in the raw journals and `timeseries.json`. These loads are diagnostic;
-leave the definitive stop file in place until review.
+`resume` also starts an empty suite. Use `touch results/m8-retry-diagnostics/STOP`
+in another terminal to pause after the current attempt. Remove that marker and
+repeat the same `resume` command with the same image and root. List sessions,
+then supply each new ID with its own `--session` argument.
+
+```sh
+R=results/m8-retry-diagnostics
+python3 -m orchestrator.bench list-sessions --results "$R"
+read -r -p "Diagnostic session ID: " SESSION_ID
+python3 -m orchestrator.bench export-evidence --results "$R" \
+  --session "$SESSION_ID" --output results/m8-retry-diagnostics.zip
+```
+
+Compare scheduled cohorts in `operations.csv` with actual `STARTED` events by
+send time in `attempts.csv`. Use `env.startMonoNs` to align ownership events
+and progress snapshots. The original seven-run methodology suite is retained
+in `configurations/experiments/m8-methodology-diagnostic-suite.json`. The original
+image build instructions are available via `git show ee53fd0:README.md`.
 
 ### Run the Raft T1 settling diagnostics
 

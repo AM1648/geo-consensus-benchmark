@@ -3,10 +3,13 @@ package org.geoconsensus.client;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 import io.grpc.Status;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -31,6 +34,7 @@ import org.geoconsensus.common.kv.KvResult;
 import org.geoconsensus.common.time.DeterministicScheduler;
 import org.geoconsensus.transport.grpc.GrpcLimits;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class OpenLoopClientTest {
   private static final RegionId WEST = new RegionId("west");
@@ -143,6 +147,62 @@ class OpenLoopClientTest {
   }
 
   @Test
+  void diagnosticBackoffsPreserveTheScheduledTraceAndRetryIdentity(@TempDir Path dir)
+      throws IOException {
+    var config = dir.resolve("client.json");
+    var template =
+        """
+        {"runId":"fixture","region":"west","incarnation":0,"startEpochMillis":0,"durationMs":5000,
+         "outputDirectory":".","members":[{"id":7,"region":"west","host":"127.0.0.1","port":18007},
+         {"id":4,"region":"east","host":"127.0.0.1","port":18004},{"id":1,"region":"south","host":"127.0.0.1","port":18001}],
+         "workload":{"globalRate":59,"seed":21,"distribution":"ZIPF","readPercent":50,"locality":"LOCAL_80",
+                     "zipfExponent":0.7,"keys":1000,"rampUpSeconds":2},
+         "limits":{"outstanding":1024,"journalRows":4096,"messageBytes":65536}%s}
+        """;
+    Files.writeString(config, template.formatted(""));
+    var expected = collect(ClientSettings.load(config));
+    var policies = List.of(List.of(100, 200, 400), List.of(100), List.of(500), List.<Integer>of());
+    for (int i = 0; i < policies.size(); i++) {
+      var delays = policies.get(i);
+      var retry =
+          """
+          ,"diagnosticRetry":{"policy":"%c","backoffMs":%s,"totalAttempts":%d,
+           "attemptTimeoutMs":2000,"logicalDeadlineMs":9000,"jitter":false}
+          """
+              .formatted('A' + i, delays, delays.size() + 1);
+      Files.writeString(config, template.formatted(retry));
+      var settings = ClientSettings.load(config);
+      var fixture = new Fixture(settings);
+      var commands = new ArrayList<KvCommand>();
+      var done =
+          fixture.start(
+              (proxy, command, timeout) -> {
+                assertThat(timeout).isEqualTo(Duration.ofSeconds(2));
+                commands.add(command);
+                return failure(Status.UNAVAILABLE);
+              },
+              node -> true,
+              1024,
+              0);
+      fixture.runTo(6000);
+      assertThat(done).isCompleted();
+      assertThat(fixture.operations())
+          .extracting(Operation::arrival)
+          .containsExactlyElementsOf(expected);
+      assertThat(commands.stream().filter(commands.getFirst()::equals).count())
+          .isEqualTo(delays.size() + 1);
+      var first = fixture.attempts().stream().filter(a -> a.sequence() == 0).toList();
+      assertThat(first).hasSize(delays.size() + 1);
+      for (int n = 0; n < delays.size(); n++) {
+        assertThat(first.get(n + 1).sentNanos() - first.get(n).sentNanos())
+            .isEqualTo(MILLISECONDS.toNanos(delays.get(n)));
+      }
+    }
+    Files.writeString(config, Files.readString(config).replace("9000", "8000"));
+    assertThatIllegalArgumentException().isThrownBy(() -> ClientSettings.load(config));
+  }
+
+  @Test
   void clipsTheLastAttemptToTheHardDeadlineAndRetainsUncertainty() {
     var fixture = new Fixture(singleArrival());
     var timeouts = new ArrayList<Duration>();
@@ -227,7 +287,8 @@ class OpenLoopClientTest {
             0,
             settings.durationNanos(),
             3,
-            0);
+            0,
+            settings.retryBackoffMs());
     var finished = closedLoop.start().toCompletableFuture();
     fixture.runTo(26);
     assertThat(finished).isCompleted();
@@ -265,7 +326,8 @@ class OpenLoopClientTest {
               0,
               settings.durationNanos(),
               target,
-              MILLISECONDS.toNanos(20));
+              MILLISECONDS.toNanos(20),
+              settings.retryBackoffMs());
       var finished = client.start().toCompletableFuture();
       fixture.runTo(0);
       assertThat(replies).hasSize(1);
@@ -338,7 +400,8 @@ class OpenLoopClientTest {
         4096,
         new GrpcLimits(8, 65536),
         0,
-        0);
+        0,
+        ClientSettings.OFFICIAL_BACKOFF);
   }
 
   @Test
@@ -417,7 +480,8 @@ class OpenLoopClientTest {
         4096,
         new GrpcLimits(8, 65536),
         0,
-        0);
+        0,
+        ClientSettings.OFFICIAL_BACKOFF);
   }
 
   private static final class Fixture {
@@ -443,7 +507,10 @@ class OpenLoopClientTest {
               events::add,
               capacity,
               epoch,
-              settings.durationNanos())
+              settings.durationNanos(),
+              0,
+              0,
+              settings.retryBackoffMs())
           .start()
           .toCompletableFuture();
     }

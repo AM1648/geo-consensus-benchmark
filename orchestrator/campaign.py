@@ -88,6 +88,7 @@ def group_base(path, spec, group):
         config["networkManifest"] = str((reference.parent / config["networkManifest"]).resolve())
     else:
         config["networkManifest"] = str(NETWORK)
+    require("diagnosticRetryPolicy" not in config, "Diagnostic retries cannot be used for campaigns")
     require("calibration" not in config, "Use a regular benchmark base configuration")
     return config
 
@@ -437,6 +438,8 @@ def read_plan(path):
     maximum = plan["maxInfrastructureAttempts"]
     require(plan["purpose"] in ("pilot", "primary") and type(maximum) is int and maximum > 0,
             "Invalid plan purpose or attempt budget")
+    require(all("diagnosticRetryPolicy" not in r["config"] for r in runs.values()),
+            "Diagnostic retries cannot be used for campaigns")
     assignment = [run_id for batch in plan["batches"].values() for run_id in batch]
     paired = {run_id for group in plan["groups"] for cell in group["cells"]
               for rep in cell["repetitions"] for run_id in rep["runs"].values()}

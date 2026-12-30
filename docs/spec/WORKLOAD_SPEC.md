@@ -10,6 +10,12 @@ CLIENT-002 [F] Seeded round-robin new requests across local healthy nodes (proto
 
 CLIENT-003 [F] Stable (clientId, sequenceNumber) per logical operation, including retries; IDs never reused across restart within run. Attempt timeout 2 s, 4 attempts total, backoff 100/200/400 ms, no backoff jitter, hard logical deadline 9 s from scheduled arrival. Clip attempt timeout to remaining budget; no attempts after deadline. Retry transport failures, timeouts and explicit retryable errors; invalid requests fail immediately. Distinguish definitely not executed from possibly committed; cancellation does not roll back consensus. One logical success at most; late responses recorded separately. Max client drain 10 s after stopping arrivals. Protocol work can still be outstanding after client deadline; capture it for safety/indeterminate checking.
 
+Standalone, fault-free open-loop diagnostics may select `diagnosticRetryPolicy`.
+A uses CLIENT-003. B and C allow two attempts with 100 ms and 500 ms backoff
+respectively. D allows one attempt. Only the retry count and delays vary.
+Record the effective settings with the run and each client. Calibration and
+campaigns reject these overrides.
+
 KV-001 [F] Replicated state-machine deduplication retains full logical request ID, command identity and original result for the run, including GETs. Same ID/different command invalid. Cache cannot replace first consensus submission or authorize a stale local read. Apply logical effect once; duplicate consensus instances must return original result, and ordering interaction must be tested. Dedup state included in snapshots/replay. Monitor memory; no eviction without a separately validated safety policy. A simple largest-sequence cache is insufficient with concurrent outstanding requests.
 
 KV-002 [F] Reply success only after durable protocol commitment and safe execution, or safe retrieval of the same previously executed result. GET returns actual observed value; PUT returns OK. No requirement that all replicas execute before response. Failures never treated as successful latency samples.

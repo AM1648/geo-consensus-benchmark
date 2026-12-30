@@ -40,6 +40,8 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | M8 preflight and open-loop warm-up | Reuse passing measured WAN qualification and check installed rules plus three connectivity probes per representative path before each run. Keep comprehensive and post-heal RTT verification. Use 20 seconds of linear ramp, then 25 seconds at target rate before open-loop calibration and no-fault primary measurement. Keep closed-loop and failure schedules. Revalidate open-loop capacities and allow explicitly scoped equivalent closed-loop reuse. |
 
 | M8 definitive calibration timing | Provisionally use 40 seconds of linear rate ramp and 50 at target before open-loop measurement, and 20 seconds of completion-driven concurrency ramp plus 40 at target before closed-loop measurement. Validate the seven diagnostics before fresh definitive calibration in a separate results root. Reuse compatible WAN qualification. Retain the failure timeline and 50% comparison-group rate. |
+| M8 retry investigation | Retain definitive timing and CLIENT-003. Compare fresh WPaxos controls and three standalone retry variants before deciding on any common policy change. Exclude unhealthy or insufficient scheduling evidence from performance comparisons while preserving completed attempts and healthy overload. |
+| M8 preliminary scope | After retry review, explore T1 S1, S3 and S6 separately from the final primary benchmark. Use a fixed 22 ops/s for S3 and S6. Defer S2, S4 and S5. Retain the full group-specific calibration and five paired repetitions for primary results. |
 
 ## Explicitly unresolved / engineering defaults
 

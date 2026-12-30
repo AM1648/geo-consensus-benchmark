@@ -26,7 +26,6 @@ final class RegionalClient {
   private static final long ATTEMPT_TIMEOUT = SECONDS.toNanos(2);
   private static final long LOGICAL_TIMEOUT = SECONDS.toNanos(9);
   static final long MAX_DRAIN = SECONDS.toNanos(10);
-  private static final long[] BACKOFF = {100, 200, 400};
 
   @FunctionalInterface
   interface Send {
@@ -39,6 +38,7 @@ final class RegionalClient {
   private final Send send;
   private final Predicate<NodeId> ready;
   private final Consumer<ClientEvent> history;
+  private final List<Integer> retryBackoffMs;
   private final int capacity;
   private final int closedLoopConcurrency;
   private final long closedLoopRampNanos;
@@ -61,22 +61,11 @@ final class RegionalClient {
       Consumer<ClientEvent> history,
       int capacity,
       long epoch,
-      long duration) {
-    this(clock, timers, plan, send, ready, history, capacity, epoch, duration, 0, 0);
-  }
-
-  RegionalClient(
-      MonotonicClock clock,
-      TimerScheduler timers,
-      WorkloadPlan plan,
-      Send send,
-      Predicate<NodeId> ready,
-      Consumer<ClientEvent> history,
-      int capacity,
-      long epoch,
       long duration,
       int closedLoopConcurrency,
-      long closedLoopRampNanos) {
+      long closedLoopRampNanos,
+      List<Integer> retryBackoffMs) {
+    this.retryBackoffMs = List.copyOf(retryBackoffMs);
     this.clock = clock;
     this.timers = timers;
     this.plan = plan;
@@ -266,8 +255,8 @@ final class RegionalClient {
           case ABORTED, RESOURCE_EXHAUSTED, INVALID_ARGUMENT -> false;
           default -> true;
         };
-    if (retryable(status) && number <= BACKOFF.length) {
-      long retryAt = received + MILLISECONDS.toNanos(BACKOFF[number - 1]);
+    if (retryable(status) && number <= retryBackoffMs.size()) {
+      long retryAt = received + MILLISECONDS.toNanos(retryBackoffMs.get(number - 1));
       if (retryAt < pending.deadline) {
         pending.retryTask =
             at(

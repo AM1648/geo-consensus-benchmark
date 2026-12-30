@@ -280,6 +280,8 @@ def confirmation_seed(base):
 
 
 def calibration_identity(base, policy, environment):
+    if "diagnosticRetryPolicy" in base.config:
+        raise ValueError("Diagnostic retries cannot be used for calibration")
     _, effective = identify(base)
     return {"schemaVersion": 4, "searchStrategy": "adaptive-v1", "executionContract": "calibration-v2",
             "acceptanceContract": "scheduled-arrivals-v1", "base": effective, "policy": policy,
