@@ -25,6 +25,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
@@ -67,6 +68,7 @@ import org.slf4j.LoggerFactory;
 /** Local entry point for one fixed-membership consensus replica. */
 public final class NodeMain {
   private static final Logger LOG = LoggerFactory.getLogger(NodeMain.class);
+  private static final AtomicInteger WPAXOS_FALLBACKS = new AtomicInteger();
   private static final Duration FORWARD_TIMEOUT = Duration.ofSeconds(2);
 
   private NodeMain() {}
@@ -355,7 +357,19 @@ public final class NodeMain {
                     .addKeyValue("phaseOneCount", wpaxos.phaseOneCompleted())
                     .addKeyValue("phaseOneNanos", wpaxos.phaseOneNanos())
                     .addKeyValue("historyPositions", wpaxos.historyPositions())
-                    .addKeyValue("historyFetches", wpaxos.historyFetches());
+                    .addKeyValue("historyFetches", wpaxos.historyFetches())
+                    .addKeyValue("forwardFailures", WPAXOS_FALLBACKS.get())
+                    .addKeyValue("p2Started", wpaxos.p2Started())
+                    .addKeyValue("p2InitialSends", wpaxos.p2InitialSends())
+                    .addKeyValue("p2Sends", wpaxos.p2Sends())
+                    .addKeyValue("p2Retransmits", wpaxos.p2Retransmits())
+                    .addKeyValue("p2Suppressed", wpaxos.p2Suppressed())
+                    .addKeyValue("p2RemoteSends", wpaxos.p2RemoteSends())
+                    .addKeyValue("p2Expansions", wpaxos.p2Expansions())
+                    .addKeyValue("p2ExpansionNanos", wpaxos.p2ExpansionNanos())
+                    .addKeyValue("p2Completed", wpaxos.p2Completed())
+                    .addKeyValue("p2CompletionNanos", wpaxos.p2CompletionNanos())
+                    .addKeyValue("p2Alternative", wpaxos.p2Alternative());
               }
               sample.log(family + "_progress");
               try {
@@ -458,7 +472,8 @@ public final class NodeMain {
                 64,
                 8,
                 TimeUnit.SECONDS.toNanos(15),
-                TimeUnit.SECONDS.toNanos(30));
+                TimeUnit.SECONDS.toNanos(30),
+                wp.strategy());
         var replica =
             new WpaxosNode(
                 id,
@@ -624,7 +639,22 @@ public final class NodeMain {
         .forward(owner, command, FORWARD_TIMEOUT)
         .exceptionallyCompose(error ->
             wpaxosFallback(
-                error, () -> replicaResult(node, node.proposeAfterForwardFailure(command, owner))));
+                error,
+                () -> {
+                  if (WPAXOS_FALLBACKS.incrementAndGet() <= 256) {
+                    LOG.atInfo()
+                        .addKeyValue("event", "forward_failure")
+                        .addKeyValue("mono", System.nanoTime())
+                        .addKeyValue("node", local.value())
+                        .addKeyValue("owner", owner.value())
+                        .addKeyValue("key", command.key().substring(4))
+                        .addKeyValue("client", command.requestId().clientId().value())
+                        .addKeyValue("sequence", command.requestId().sequenceNumber())
+                        .addKeyValue("status", Status.fromThrowable(error).getCode())
+                        .log("wpaxos_phase2");
+                  }
+                  return replicaResult(node, node.proposeAfterForwardFailure(command, owner));
+                }));
   }
 
   static CompletionStage<KvResult> wpaxosFallback(

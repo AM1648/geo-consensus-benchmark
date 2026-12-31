@@ -27,6 +27,71 @@ import org.junit.jupiter.api.Test;
 
 class WpaxosObjectTest {
   @Test
+  void earlyFallbackTimesEachPipelinedSlotFromItsFirstAccept() {
+    var fixture = new Fixture(PhaseTwoStrategy.EARLY_FALLBACK);
+    var leader = fixture.object(0, 0);
+    leader.acquire();
+    fixture.until(() -> leader.activeBallot() != null);
+    fixture.partition(2, true);
+    leader.propose(1, put(0, 1));
+    fixture.until(() -> fixture.phaseTwo.started == 1);
+    long first = fixture.time.nanoTime();
+    fixture.advance(15);
+    leader.propose(2, put(0, 2));
+    fixture.until(() -> fixture.phaseTwo.started == 2);
+    long second = fixture.time.nanoTime();
+    fixture.advance(first + 29 - second);
+    leader.retransmit(true);
+    assertThat(fixture.phaseTwo.expansions).isZero();
+    fixture.advance(1);
+    leader.retransmit(false);
+    assertThat(fixture.phaseTwo.expansions).isOne();
+    fixture.until(() -> leader.committed() == 1);
+    leader.retransmit(true);
+    assertThat(fixture.phaseTwo.expansions).isOne();
+    fixture.advance(second + 30 - fixture.time.nanoTime());
+    leader.retransmit(false);
+    fixture.until(() -> leader.committed() == 2);
+    assertThat(fixture.phaseTwo.expansionNanos).isEqualTo(60);
+    assertThat(fixture.phaseTwo.alternative).isEqualTo(2);
+  }
+
+  @Test
+  void broadcastCommitsWithAnAlternativePairWithoutWaitingForAllMembers() {
+    var fixture = new Fixture(PhaseTwoStrategy.IMMEDIATE_BROADCAST);
+    var leader = fixture.object(0, 0);
+    leader.acquire();
+    fixture.until(() -> leader.activeBallot() != null);
+    fixture.partition(2, true);
+    leader.propose(1, put(0, 1));
+    fixture.until(() -> leader.committed() == 1);
+    assertThat(fixture.phaseTwo.initialSends).isEqualTo(8);
+    assertThat(fixture.phaseTwo.expansions).isZero();
+    assertThat(fixture.phaseTwo.alternative).isOne();
+    assertThat(fixture.quorum.isPhaseTwoCertificate(leader.decision(1).voters())).isTrue();
+  }
+
+  @Test
+  void broadcastSkipsVotersAndStopsWhenPreempted() {
+    var fixture = new Fixture(PhaseTwoStrategy.IMMEDIATE_BROADCAST);
+    var leader = fixture.object(0, 0);
+    leader.acquire();
+    fixture.until(() -> leader.activeBallot() != null);
+    fixture.dropVotesFor = 0;
+    leader.propose(1, put(0, 1));
+    fixture.advance(15);
+    var ballot = leader.activeBallot();
+    leader.receive(id(1), new PaxosMessage.Accepted(ballot, 1));
+    leader.retransmit(false);
+    assertThat(fixture.phaseTwo.retransmits).isEqualTo(7);
+    leader.receive(id(2), new PaxosMessage.Preempted(new PaxosRecord.Ballot(2, id(2))));
+    leader.retransmit(true);
+    assertThat(fixture.phaseTwo.retransmits).isEqualTo(7);
+    assertThat(leader.pending()).isFalse();
+    assertThat(leader.decision(1)).isNull();
+  }
+
+  @Test
   void initialPhaseOneWidensWhenPreferredZoneCannotRespond() {
     var fixture = new Fixture();
     fixture.partition(2, true);
@@ -49,6 +114,10 @@ class WpaxosObjectTest {
     leader.propose(1, command);
     fixture.advance(20);
     assertThat(leader.decision(1)).isNull();
+    assertThat(fixture.phaseTwo.initialSends).isEqualTo(5);
+    fixture.advance(80);
+    leader.retransmit(false);
+    assertThat(fixture.phaseTwo.expansions).isZero();
     leader.retransmit(true);
     fixture.until(() -> leader.committed() == 1);
     var certificate = leader.decision(1).voters();
@@ -189,7 +258,14 @@ class WpaxosObjectTest {
     final SimulatedNetwork<Message> network;
     int dropVotesFor = -1;
 
+    final PhaseTwo phaseTwo;
+
     Fixture() {
+      this(PhaseTwoStrategy.EXISTING);
+    }
+
+    Fixture(PhaseTwoStrategy strategy) {
+      phaseTwo = new PhaseTwo(strategy, strategy.fallbackNanos(10, 70), time);
       network =
           new SimulatedNetwork<>(
               time,
@@ -219,6 +295,7 @@ class WpaxosObjectTest {
                       id(node),
                       quorum,
                       4,
+                      phaseTwo,
                       new WpaxosObject.Output() {
                         @Override
                         public void persist(PaxosRecord record, Runnable synced) {
@@ -243,8 +320,9 @@ class WpaxosObjectTest {
                         }
 
                         @Override
-                        public void send(NodeId to, PaxosMessage message) {
+                        public boolean send(NodeId to, PaxosMessage message) {
                           replicas.get(id(node)).endpoint.send(to, new Message(key, message));
+                          return true;
                         }
 
                         @Override

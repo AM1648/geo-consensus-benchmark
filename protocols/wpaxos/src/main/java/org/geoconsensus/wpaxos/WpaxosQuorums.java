@@ -139,6 +139,17 @@ public final class WpaxosQuorums {
     return Set.copyOf(certificate);
   }
 
+  boolean preferredCertificate(NodeId owner, Set<NodeId> certificate) {
+    var preferred = nearby.get(region(owner));
+    for (var voter : certificate) {
+      var zone = region(voter);
+      if (!zone.equals(preferred.get(0)) && !zone.equals(preferred.get(1))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private List<RegionId> preferredPair(NodeId owner, Set<NodeId> eligible) {
     var counts = count(eligible);
     var pair =

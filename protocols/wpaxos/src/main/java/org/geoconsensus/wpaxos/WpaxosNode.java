@@ -53,7 +53,31 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       int demandSamples,
       int demandMinimum,
       long demandWindow,
-      long transferCooldown) {
+      long transferCooldown,
+      PhaseTwoStrategy strategy) {
+    public Settings(
+        long heartbeat,
+        long retryMin,
+        long retryMax,
+        int capacity,
+        int window,
+        int demandSamples,
+        int demandMinimum,
+        long demandWindow,
+        long transferCooldown) {
+      this(
+          heartbeat,
+          retryMin,
+          retryMax,
+          capacity,
+          window,
+          demandSamples,
+          demandMinimum,
+          demandWindow,
+          transferCooldown,
+          PhaseTwoStrategy.EXISTING);
+    }
+
     public Settings {
       if (heartbeat < 1
           || retryMin <= heartbeat
@@ -88,7 +112,18 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       long proposalCommitCount,
       long proposalCommitNanos,
       long commitExecutionCount,
-      long commitExecutionNanos)
+      long commitExecutionNanos,
+      long p2Started,
+      long p2InitialSends,
+      long p2Sends,
+      long p2Retransmits,
+      long p2Suppressed,
+      long p2RemoteSends,
+      long p2Expansions,
+      long p2ExpansionNanos,
+      long p2Completed,
+      long p2CompletionNanos,
+      long p2Alternative)
       implements ConsensusReplica.Progress {
     @Override
     public long term() {
@@ -196,7 +231,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       this.key = key;
       campaignAt = clock.nanoTime();
       nextMove = campaignAt;
-      object = new WpaxosObject(key, local, quorum, settings.window(), this);
+      object = new WpaxosObject(key, local, quorum, settings.window(), phaseTwo, this);
     }
 
     @Override
@@ -210,8 +245,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     }
 
     @Override
-    public void send(NodeId destination, PaxosMessage message) {
-      WpaxosNode.this.send(destination, new WpaxosPacket.ObjectMessage(key, message));
+    public boolean send(NodeId destination, PaxosMessage message) {
+      return WpaxosNode.this.send(destination, new WpaxosPacket.ObjectMessage(key, message));
     }
 
     @Override
@@ -290,6 +325,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private final NodeId local;
   private final WpaxosQuorums quorum;
   private final Settings settings;
+  private final PhaseTwo phaseTwo;
   private final TimerScheduler timers;
   private final MonotonicClock clock;
   private final RandomGenerator random;
@@ -349,7 +385,9 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private Map<RequestId, OwnerRequest> ownerRequests;
   private OwnerActivity capturedOwnerActivity;
   private volatile Progress progress =
-      new Progress(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+      new Progress(
+          false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+          0, 0);
 
   public WpaxosNode(
       NodeId local,
@@ -368,6 +406,16 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     this.quorum = quorum;
     quorum.region(local);
     this.settings = settings;
+    phaseTwo =
+        new PhaseTwo(
+            settings.strategy(),
+            settings.strategy().fallbackNanos(settings.heartbeat(), settings.retryMin()),
+            clock);
+    LOG.atInfo()
+        .addKeyValue("node", local.value())
+        .addKeyValue("strategy", settings.strategy())
+        .addKeyValue("fallbackNs", phaseTwo.fallback)
+        .log("wpaxos_replication");
     this.timers = timers;
     this.clock = clock;
     this.random = random;
@@ -633,6 +681,35 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     return reply.minimalCompletionStage();
   }
 
+  // Sample the lowest lagging key at the existing frontier check, without starting repairs.
+  private boolean checkReference(Map<Integer, Integer> reference) {
+    int behind = 0;
+    int first = Integer.MAX_VALUE;
+    for (var entry : reference.entrySet()) {
+      if (prefixes[entry.getKey()] < entry.getValue()) {
+        behind++;
+        first = Math.min(first, entry.getKey());
+      }
+    }
+    if (behind == 0) {
+      return true;
+    }
+    var session = objects[first];
+    LOG.atInfo()
+        .addKeyValue("event", "behind")
+        .addKeyValue("mono", clock.nanoTime())
+        .addKeyValue("node", local.value())
+        .addKeyValue("behindKeys", behind)
+        .addKeyValue("key", first)
+        .addKeyValue("required", reference.get(first))
+        .addKeyValue("applied", prefixes[first])
+        .addKeyValue("committed", session == null ? 0 : session.object.committed())
+        .addKeyValue("historyPeer", history == null ? -1 : history.peer().value())
+        .addKeyValue("historyCursor", history == null ? -1 : history.cursor())
+        .log("wpaxos_phase2");
+    return false;
+  }
+
   private void track(CompletableFuture<?> reply) {
     waiters.add(reply);
     reply.whenComplete((ok, failure) -> waiters.remove(reply));
@@ -683,12 +760,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
             }
             case CheckApplied check -> {
               historyIntake.release();
-              check
-                  .result()
-                  .complete(
-                      ready.isDone()
-                          && check.prefixes().entrySet().stream()
-                              .allMatch(entry -> prefixes[entry.getKey()] >= entry.getValue()));
+              check.result().complete(ready.isDone() && checkReference(check.prefixes()));
             }
             default -> deferred.addLast(input.value());
           }
@@ -740,7 +812,18 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
               proposalCommitCount,
               proposalCommitNanos,
               commitExecutionCount,
-              commitExecutionNanos);
+              commitExecutionNanos,
+              phaseTwo.started,
+              phaseTwo.initialSends,
+              phaseTwo.sends,
+              phaseTwo.retransmits,
+              phaseTwo.suppressed,
+              phaseTwo.remoteSends,
+              phaseTwo.expansions,
+              phaseTwo.expansionNanos,
+              phaseTwo.completed,
+              phaseTwo.completionNanos,
+              phaseTwo.alternative);
     } finally {
       this.emit = null;
     }

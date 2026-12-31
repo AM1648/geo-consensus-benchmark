@@ -39,6 +39,7 @@ import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcLimits;
 import org.geoconsensus.transport.grpc.RegisterPeerTransport;
+import org.geoconsensus.wpaxos.PhaseTwoStrategy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -51,6 +52,39 @@ class NodeProcessTest {
   private static final Duration RPC_TIMEOUT = Duration.ofSeconds(2);
 
   @TempDir Path directory;
+
+  @Test
+  void wpaxosReplicationDefaultsAndValidatesEffectiveTiming() throws IOException {
+    var path = directory.resolve("wpaxos.yaml");
+    String config =
+        """
+        nodeId: 0
+        dataDirectory: data
+        seed: 101
+        protocol: wpaxos
+        walMode: GROUP_COMMIT
+        timingMs: {heartbeat: 237, electionMin: 2365, electionMax: 4257, peerTimeout: 1046}
+        limits: {intake: 48, calls: 128, messageBytes: 65536}
+        members:
+          - {id: 0, region: a, host: 127.0.0.1, port: 11001}
+          - {id: 1, region: b, host: 127.0.0.1, port: 11002}
+          - {id: 2, region: c, host: 127.0.0.1, port: 11003}
+        wpaxos:
+          keys: 1000
+          seed: 101
+          nearby: {a: [b, c], b: [a, c], c: [b, a]}
+        """;
+    Files.writeString(path, config);
+    assertThat(NodeSettings.load(path).wpaxos().strategy()).isEqualTo(PhaseTwoStrategy.EXISTING);
+    for (var strategy : PhaseTwoStrategy.values()) {
+      long delay = strategy.fallbackNanos(237_000_000L, 2365_000_000L) / 1_000_000;
+      Files.writeString(
+          path, config + "  phaseTwo: {strategy: " + strategy + ", fallbackMs: " + delay + "}\n");
+      assertThat(NodeSettings.load(path).wpaxos().strategy()).isEqualTo(strategy);
+    }
+    Files.writeString(path, config + "  phaseTwo: {strategy: EARLY_FALLBACK, fallbackMs: 2365}\n");
+    assertThatThrownBy(() -> NodeSettings.load(path)).isInstanceOf(IllegalArgumentException.class);
+  }
 
   @Test
   void wpaxosFallbackPreservesUnknownForwardOutcomes() {

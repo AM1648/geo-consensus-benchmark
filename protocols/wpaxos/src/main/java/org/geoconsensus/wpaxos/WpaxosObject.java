@@ -30,7 +30,7 @@ final class WpaxosObject {
   interface Output {
     void persist(PaxosRecord record, Runnable synced);
 
-    void send(NodeId destination, PaxosMessage message);
+    boolean send(NodeId destination, PaxosMessage message);
 
     Set<NodeId> available();
 
@@ -48,7 +48,19 @@ final class WpaxosObject {
     final TreeMap<Integer, Value> adopted = new TreeMap<>();
   }
 
-  private record Outstanding(Value value, Set<NodeId> votes) {}
+  private static final class Outstanding {
+    final Value value;
+    final Set<NodeId> votes = new HashSet<>();
+    final Set<NodeId> sent = new HashSet<>();
+    long started;
+    boolean expanded;
+
+    Outstanding(Value value) {
+      this.value = value;
+    }
+  }
+
+  private final PhaseTwo phaseTwo;
 
   private final int key;
   private final NodeId local;
@@ -70,7 +82,8 @@ final class WpaxosObject {
   private int recoverThrough;
   private boolean waiting;
 
-  WpaxosObject(int key, NodeId local, WpaxosQuorums quorum, int window, Output output) {
+  WpaxosObject(
+      int key, NodeId local, WpaxosQuorums quorum, int window, PhaseTwo phaseTwo, Output output) {
     if (window < 1 || window > 64 || !quorum.members().contains(local)) {
       throw new IllegalArgumentException("Invalid WPaxos membership or window");
     }
@@ -79,6 +92,7 @@ final class WpaxosObject {
     this.local = local;
     this.quorum = quorum;
     this.window = window;
+    this.phaseTwo = phaseTwo;
     this.output = output;
   }
 
@@ -163,7 +177,7 @@ final class WpaxosObject {
       requestPages(alternatePair);
     } else if (active != null) {
       for (Outstanding proposal : pending.values()) {
-        sendAccepts(proposal, alternatePair);
+        sendAccepts(proposal, false, alternatePair);
       }
     }
   }
@@ -318,24 +332,53 @@ final class WpaxosObject {
 
   private void begin(KvCommand command) {
     var value = new Value(active, nextSlot++, command);
-    var proposal = new Outstanding(value, new HashSet<>());
+    var proposal = new Outstanding(value);
     pending.put(value.slot(), proposal);
     validateAcceptance(value);
     persist(
         new Acceptance(value),
         () -> {
-          sendAccepts(proposal, false);
+          sendAccepts(proposal, true, false);
           vote(local, new Accepted(value.ballot(), value.slot()));
         });
   }
 
-  private void sendAccepts(Outstanding proposal, boolean alternatePair) {
-    var targets = quorum.phaseTwoTargets(local, output.available());
-    Iterable<NodeId> destinations = alternatePair || targets.isEmpty() ? quorum.members() : targets;
-    for (NodeId peer : destinations) {
-      if (!peer.equals(local) && !proposal.votes().contains(peer)) {
-        output.send(peer, new Accept(proposal.value()));
+  private void sendAccepts(Outstanding proposal, boolean initial, boolean legacyWiden) {
+    long now = phaseTwo.clock.nanoTime();
+    if (initial) {
+      proposal.started = now;
+      phaseTwo.started++;
+    }
+    long elapsed = now - proposal.started;
+    boolean broadcast =
+        switch (phaseTwo.strategy) {
+          case EXISTING -> legacyWiden;
+          case EARLY_FALLBACK -> elapsed >= phaseTwo.fallback;
+          case IMMEDIATE_BROADCAST -> true;
+        };
+    var targets = broadcast ? quorum.members() : quorum.phaseTwoTargets(local, output.available());
+    if (targets.isEmpty()) {
+      targets = quorum.members();
+      broadcast = true;
+    }
+    if (broadcast && !proposal.expanded) {
+      proposal.expanded = true;
+      if (!initial) {
+        phaseTwo.expanded(key, proposal.value, now, elapsed);
       }
+    }
+    for (NodeId peer : targets) {
+      if (peer.equals(local) || proposal.votes.contains(peer)) {
+        continue;
+      }
+      if (!output.send(peer, new Accept(proposal.value))) {
+        phaseTwo.suppressed++;
+        continue;
+      }
+      phaseTwo.sends++;
+      if (initial) phaseTwo.initialSends++;
+      if (!proposal.sent.add(peer)) phaseTwo.retransmits++;
+      if (!quorum.region(local).equals(quorum.region(peer))) phaseTwo.remoteSends++;
     }
   }
 
@@ -375,15 +418,16 @@ final class WpaxosObject {
       return;
     }
     var proposal = pending.get(vote.slot());
-    if (proposal == null || !proposal.votes().add(from)) {
+    if (proposal == null || !proposal.votes.add(from)) {
       return;
     }
-    var certificate = quorum.phaseTwoCertificate(local, proposal.votes());
+    var certificate = quorum.phaseTwoCertificate(local, proposal.votes);
     if (!certificate.isEmpty()) {
-      var decision = new Decision(proposal.value(), certificate);
+      var decision = new Decision(proposal.value, certificate);
       persist(
           decision,
           () -> {
+            phaseTwo.decided(key, proposal.value, proposal.started, certificate, quorum);
             learned(decision);
             for (NodeId peer : quorum.members()) {
               if (!peer.equals(local)) {
@@ -417,6 +461,9 @@ final class WpaxosObject {
       hint = null;
       phaseOne = null;
       adopted = null;
+      for (var proposal : pending.values()) {
+        phaseTwo.preempted(key, proposal.value, proposal.started);
+      }
       pending.clear();
       if (owned) {
         output.preempted();

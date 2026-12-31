@@ -20,6 +20,7 @@ import org.geoconsensus.raft.RaftNode;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcLimits;
+import org.geoconsensus.wpaxos.PhaseTwoStrategy;
 import org.geoconsensus.wpaxos.WpaxosQuorums;
 import org.snakeyaml.engine.v2.api.Load;
 import org.snakeyaml.engine.v2.api.LoadSettings;
@@ -39,7 +40,7 @@ record NodeSettings(
     Map<NodeId, Double> geoScoresMs,
     PaxosQuorums paxosQuorums,
     WpaxosSettings wpaxos) {
-  record WpaxosSettings(WpaxosQuorums quorums, int keys) {}
+  record WpaxosSettings(WpaxosQuorums quorums, int keys, PhaseTwoStrategy strategy) {}
 
   static NodeSettings load(Path path) throws IOException {
     var loader = new Load(LoadSettings.builder().build());
@@ -148,7 +149,17 @@ record NodeSettings(
     }
     WpaxosSettings wpaxos = null;
     if (protocol.equals("wpaxos")) {
-      var wp = fields(config.get("wpaxos"), "wpaxos", "seed", "keys", "nearby");
+      var wp = optionalFields(config.get("wpaxos"), "wpaxos", "phaseTwo", "seed", "keys", "nearby");
+      var strategy = PhaseTwoStrategy.EXISTING;
+      if (wp.containsKey("phaseTwo")) {
+        var replication = fields(wp.get("phaseTwo"), "phaseTwo", "strategy", "fallbackMs");
+        strategy = PhaseTwoStrategy.valueOf(string(replication, "strategy"));
+        if (strategy.fallbackNanos(
+                duration(timing, "heartbeat").toNanos(), duration(timing, "electionMin").toNanos())
+            != Duration.ofMillis(number(replication, "fallbackMs")).toNanos()) {
+          throw new IllegalArgumentException("Inconsistent WPaxos Phase 2 fallback");
+        }
+      }
       if (!(wp.get("nearby") instanceof Map<?, ?> distances)) {
         throw new IllegalArgumentException(
             "wpaxos.nearby must contain every region's ordered neighbors");
@@ -171,7 +182,7 @@ record NodeSettings(
           || 3 * window + 8 > grpc.inFlightCalls() - intake) {
         throw new IllegalArgumentException("Invalid WPaxos key or peer capacity");
       }
-      wpaxos = new WpaxosSettings(new WpaxosQuorums(cluster, nearby), keys);
+      wpaxos = new WpaxosSettings(new WpaxosQuorums(cluster, nearby), keys, strategy);
     }
     int keys =
         config.containsKey("keys")
