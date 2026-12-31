@@ -323,9 +323,41 @@ mapfile -t selection < <(jq -r --arg plan "$(realpath "$R/frozen-s6.json")" 'sel
 python3 -m orchestrator.bench export-evidence --results "$R" "${selection[@]}" --include-reused --output results/m8-preliminary-s6.zip
 ```
 
-Optional `m8-preliminary-s6-t4.json` isolates seven East Asia replicas in a
-separate five-run partition block. Use distinct `draft-s6-t4.json`,
-`frozen-s6-t4.json` and `STOP-S6-T4` paths and a matching T4 WAN qualification.
+The optional T4 partition block is deferred.
+
+### M8 WPaxos regional crash diagnostic
+
+Use the existing preliminary image, T1 qualification and results root. Cross
+each S6 seed with East Asia, US East and South America at 22 ops/s. Generate
+once and check that S6 supplies three completed runs, leaving six pending.
+
+```bash
+R=results/m8-preliminary
+python3 -m orchestrator.bench generate-plan configurations/experiments/m8-wpaxos-region-diagnostic.json "$R/draft-wpaxos-region.json" --results "$R"
+python3 -m orchestrator.bench list-batches "$R/draft-wpaxos-region.json" --results "$R"
+python3 -m orchestrator.bench status "$R/draft-wpaxos-region.json" --results "$R" |
+  jq -r '.[] | [.workload.seed, .fault.region, .id, .state] | @tsv'
+```
+
+Freeze once after checking reuse. Run the entire diagnostic in one session.
+
+```bash
+P="$R/frozen-wpaxos-region.json"
+python3 -m orchestrator.bench freeze-plan "$R/draft-wpaxos-region.json" "$P"
+python3 -m orchestrator.bench resume "$P" --suite WPAXOS-REGION --results "$R" --stop-file "$R/STOP-WPAXOS-REGION"
+```
+
+Pause with `touch results/m8-preliminary/STOP-WPAXOS-REGION`. After exit,
+remove that marker and repeat the resume command. Export all sessions for
+this frozen plan with the three reused S6 observations.
+
+```bash
+R=results/m8-preliminary
+P="$R/frozen-wpaxos-region.json"
+python3 -m orchestrator.bench list-batches "$P" --results "$R"
+mapfile -t selection < <(jq -r --arg plan "$(realpath "$P")" 'select(.config == $plan) | "--session", .id' "$R"/sessions/*.json)
+python3 -m orchestrator.bench export-evidence --results "$R" "${selection[@]}" --include-reused --output results/m8-wpaxos-region.zip
+```
 
 ### Revised readiness campaign
 

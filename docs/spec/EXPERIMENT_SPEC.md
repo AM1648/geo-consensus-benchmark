@@ -52,8 +52,10 @@ active owner for targeted crashes. Common targets stay fixed through elections.
 | 203 | 5 | 6 | us-east |
 | 307 | 14 | 12 | south-america |
 
-An optional independent T4 partition isolates East Asia (7 of 25 replicas)
-at 22 ops/s with seed 101. The fixed exploratory
+The separate WPaxos diagnostic crosses each seed with each regional crash
+target above using the same T1 conditions. Reuse the three exact S6 identities
+and run the six remaining combinations once. The optional T4 partition is
+deferred. The fixed exploratory
 load implies neither equal utilization nor validated alternative-workload
 sustainability. Defer S2, S4 and S5. Final primary requirements remain unchanged.
 

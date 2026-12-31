@@ -1,0 +1,25 @@
+{
+  "purpose": "pilot",
+  "baseConfig": "readiness-t1.json",
+  "image": "geoconsensus:m8-preliminary",
+  "requireCorrectnessPass": true,
+  "orderSeed": 57,
+  "batchSize": 9,
+  "maxInfrastructureAttempts": 3,
+  "suiteOrder": ["WPAXOS-REGION"],
+  "repetitions": [
+    {"id": "r1", "seed": 101},
+    {"id": "r2", "seed": 203},
+    {"id": "r3", "seed": 307}
+  ],
+  "groups": [{
+    "id": "wpaxos-region-crash",
+    "suite": "WPAXOS-REGION",
+    "protocols": ["wpaxos"],
+    "cells": [
+      {"id": "east-asia", "globalRate": 22, "fault": {"kind": "region-crash", "region": "east-asia"}},
+      {"id": "us-east", "globalRate": 22, "fault": {"kind": "region-crash", "region": "us-east"}},
+      {"id": "south-america", "globalRate": 22, "fault": {"kind": "region-crash", "region": "south-america"}}
+    ]
+  }]
+}

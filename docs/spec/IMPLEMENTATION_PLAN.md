@@ -395,7 +395,10 @@ review.
 - [x] Accept preliminary S3. All 45 observations (30 new, 15 reused) passed Porcupine and performance eligibility. All 58,830 measurement arrivals succeeded. WPaxos showed strong locality sensitivity.
 - [x] Move the production failure reference to seconds 90–120 after startup instability in six Paxos observations. Verify historical schedules, the extended diagnostic and recovery censoring.
 - [x] Prepare and verify 12 preliminary T1 S6 blocks and a separate optional T4 partition block.
-- [ ] Inspect the first five T1 runs and complete the remaining 55. Review recovery, censoring and WAL variability across blocks.
+- [x] Accept all 60 T1 S6 observations. Preserve three censored global recoveries. Defer optional T4.
+- [x] Prepare the WPaxos T1 regional crash diagnostic. Cross the three S6 seeds with all three failed regions and verify exact reuse of the three original observations.
+- [ ] Execute six additional crashes and review all nine observations for regional and seed effects. US East is the preferred second Phase 2 region for three surviving regions, a possible contributor to investigate.
+- [ ] Address the approved GeoLM score rule, investigate Raft restart elections and finalize recovery metrics in separate follow-up work.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four
 submissions per arrival, 580/474 failed-forward acquisitions, zero completed
