@@ -150,7 +150,7 @@ record NodeSettings(
     WpaxosSettings wpaxos = null;
     if (protocol.equals("wpaxos")) {
       var wp = optionalFields(config.get("wpaxos"), "wpaxos", "phaseTwo", "seed", "keys", "nearby");
-      var strategy = PhaseTwoStrategy.EXISTING;
+      var strategy = PhaseTwoStrategy.EARLY_FALLBACK;
       if (wp.containsKey("phaseTwo")) {
         var replication = fields(wp.get("phaseTwo"), "phaseTwo", "strategy", "fallbackMs");
         strategy = PhaseTwoStrategy.valueOf(string(replication, "strategy"));

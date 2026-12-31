@@ -105,7 +105,7 @@ class WpaxosObjectTest {
 
   @Test
   void alternatePairCommitsAfterTheClosestZoneIsPartitioned() {
-    var fixture = new Fixture();
+    var fixture = new Fixture(PhaseTwoStrategy.EXISTING);
     var leader = fixture.object(0, 0);
     leader.acquire();
     fixture.until(() -> leader.activeBallot() != null);
@@ -261,7 +261,7 @@ class WpaxosObjectTest {
     final PhaseTwo phaseTwo;
 
     Fixture() {
-      this(PhaseTwoStrategy.EXISTING);
+      this(PhaseTwoStrategy.EARLY_FALLBACK);
     }
 
     Fixture(PhaseTwoStrategy strategy) {

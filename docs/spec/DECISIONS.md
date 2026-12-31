@@ -50,6 +50,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | M8 future reporting | Measure availability recovery using scheduled-operation success fraction. Separate latency recovery and replica catch-up, retain successful completion throughput independently and keep the original combined recovery definition as a secondary metric. Finalize thresholds and insufficient-sample rules before the dedicated reporting revision. |
 | M8 protocol follow-up | Approve a future GeoLM change requiring a strictly better geographic score for transfer, breaking ties among candidate destinations by node ID. Investigate disruptive Raft elections after follower restart before deciding on PreVote. Cross WPaxos failed regions and seeds before considering any protocol change. |
 | M8 WPaxos Phase 2 | Compare the existing policy, per-slot three-heartbeat fallback and immediate broadcast on one fresh image. Balance strategies over time within each scenario. Keep the two extended US East controls separate. No change to quorum, ownership, client policy or benchmark default pending review. |
+| M8 Phase 2 adoption | Adopt EARLY_FALLBACK. Across three preliminary T1 US East crashes, unsuccessful surviving-region requests fell from 371 to 1 and failover acquisitions from 2,216 to 216. Healthy measurements had no expansions and similar WAN bytes per success. Immediate broadcast cost 49% more healthy WAN traffic and 42% more WAL bytes than early fallback. These findings are specific to the diagnostic. |
 
 ## Explicitly unresolved / engineering defaults
 

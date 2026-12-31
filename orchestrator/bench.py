@@ -91,12 +91,13 @@ class Plan:
     @classmethod
     def from_effective(cls, effective):
         plan = cls.__new__(cls)
-        plan._configure(dict(effective["config"]), ROOT, effective["timelineSeconds"])
+        plan._configure(dict(effective["config"]), ROOT, effective)
         if plan.timeline != effective["timelineSeconds"]:
             raise ValueError("Recorded timeline disagrees with effective settings")
         return plan
 
-    def _configure(self, config, directory, recorded=None):
+    def _configure(self, config, directory, retained=None):
+        recorded = retained["timelineSeconds"] if retained is not None else None
         self.config = config
         self.protocol = self.config.get("protocol", "raft")
         if self.protocol not in PROTOCOLS:
@@ -292,13 +293,17 @@ class Plan:
             raise ValueError("Invalid fault window")
         self.network_hash = sha(self.network_path) if not self.debug else None
         self.timers = self.matrix.timers(self.regions)
-        if "wpaxosPhaseTwoStrategy" in config:
-            strategy = config["wpaxosPhaseTwoStrategy"]
+        if "wpaxosPhaseTwoStrategy" in config and (
+                not self.wpaxos or "primaryCampaign" in config or "calibration" in config):
+            raise ValueError("Phase 2 strategy overrides require a WPaxos diagnostic")
+        # A frozen pre-diagnostic image accepts only its original node settings.
+        if self.wpaxos and (retained is None or "phaseTwo" in retained["wpaxos"]
+                            or "wpaxosPhaseTwoStrategy" in config):
+            strategy = config.get("wpaxosPhaseTwoStrategy", "EARLY_FALLBACK")
             thresholds = {"EXISTING": self.timers["electionMin"], "EARLY_FALLBACK": 3 * self.timers["heartbeat"],
                           "IMMEDIATE_BROADCAST": 0}
-            if (not self.wpaxos or "primaryCampaign" in config or "calibration" in config
-                    or not isinstance(strategy, str) or strategy not in thresholds):
-                raise ValueError("Phase 2 strategy requires a supported WPaxos diagnostic")
+            if not isinstance(strategy, str) or strategy not in thresholds:
+                raise ValueError("Unknown WPaxos Phase 2 strategy")
             self.wpaxos_config["phaseTwo"] = {"strategy": strategy, "fallbackMs": thresholds[strategy]}
         self.image = self.config["image"]
 

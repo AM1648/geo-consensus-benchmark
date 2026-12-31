@@ -419,6 +419,23 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(state["state"], "COMPLETED")
         self.assertEqual(state["completed"]["recheck"]["evidence"], "correctness-rechecks/passing.json")
 
+    def test_wpaxos_phase_two_default_preserves_legacy_effective_identity(self):
+        from orchestrator.calibration import trial_conditions
+        base = json.loads(Path("configurations/experiments/readiness-t1.json").read_text())
+        config = dict(base, protocol="wpaxos", requireInitialLeader=False)
+        for extra in ({}, {"primaryCampaign": "test", "performanceWarmupSeconds": 90,
+                          "workload": dict(base["workload"], rampUpSeconds=40)},
+                      {"calibration": {"phase": "open-loop-validation"}}):
+            current = Plan.from_config(config | extra).effective(IMAGE)
+            self.assertEqual(current["wpaxos"]["phaseTwo"], {"strategy": "EARLY_FALLBACK", "fallbackMs": 711})
+            self.assertEqual(Plan.from_effective(current).effective(IMAGE), current)
+            legacy = copy.deepcopy(current)
+            del legacy["wpaxos"]["phaseTwo"]
+            self.assertEqual(Plan.from_effective(legacy).effective(IMAGE), legacy)
+            self.assertNotEqual(trial_conditions(legacy), trial_conditions(current))
+        smoke = Plan(SMOKE, {"protocol": "wpaxos", "nodeLimits": dict(base["nodeLimits"])})
+        self.assertEqual(smoke.wpaxos_config["phaseTwo"]["fallbackMs"], 3 * smoke.timers["heartbeat"])
+
     def test_wpaxos_phase_two_diagnostics_are_balanced_checked_and_separate(self):
         from orchestrator.bench import FAULT_TIMELINE, render
 

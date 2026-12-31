@@ -177,9 +177,9 @@ proof uses each intersecting zone's own threshold. Surviving zones retain comple
 quorum choices after any one-region loss. If a Phase 2 pair fails, the same owner
 may retry the same ballot, slot and value in another legal pair.
 
-R6 §§5.2 and 6.8 permit replication through additional zones. The M8 diagnostic
-varies only Phase 2 destinations. EXISTING (default) retains the per-key retry
-threshold and heartbeat retransmissions. EARLY_FALLBACK widens each pending slot
+R6 §§5.2 and 6.8 permit replication through additional zones. The diagnostic
+EXISTING control retains the original per-key retry threshold and heartbeat
+retransmissions. The standard EARLY_FALLBACK widens each pending slot
 on the first retry tick at least three heartbeats after its initial send, a project
 policy. IMMEDIATE_BROADCAST starts with all peers. Skip voters on retries, retire
 pending slots on decision or preemption and retain the same WP-002 certificates.

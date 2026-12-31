@@ -246,7 +246,7 @@ def export(results, output, runs=(), calibrations=(), full_logs=False, *, sessio
             expected.extend(("correctness.json", "history.jsonl.zst"))
         if effective.get("protocol") == "wpaxos":
             expected.append("wpaxos-ownership.json")
-            if "wpaxosPhaseTwoStrategy" in effective:
+            if "phaseTwo" in config.get("wpaxos", {}):
                 expected.append("wpaxos-phase2.json")
         if effective.get("protocol") == "raft-geolm":
             expected.append("geo-transfers.json")

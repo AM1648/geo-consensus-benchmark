@@ -75,7 +75,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           demandMinimum,
           demandWindow,
           transferCooldown,
-          PhaseTwoStrategy.EXISTING);
+          PhaseTwoStrategy.EARLY_FALLBACK);
     }
 
     public Settings {

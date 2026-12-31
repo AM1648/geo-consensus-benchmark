@@ -75,7 +75,8 @@ class NodeProcessTest {
           nearby: {a: [b, c], b: [a, c], c: [b, a]}
         """;
     Files.writeString(path, config);
-    assertThat(NodeSettings.load(path).wpaxos().strategy()).isEqualTo(PhaseTwoStrategy.EXISTING);
+    assertThat(NodeSettings.load(path).wpaxos().strategy())
+        .isEqualTo(PhaseTwoStrategy.EARLY_FALLBACK);
     for (var strategy : PhaseTwoStrategy.values()) {
       long delay = strategy.fallbackNanos(237_000_000L, 2365_000_000L) / 1_000_000;
       Files.writeString(
