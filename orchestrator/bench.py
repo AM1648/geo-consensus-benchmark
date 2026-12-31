@@ -292,6 +292,14 @@ class Plan:
             raise ValueError("Invalid fault window")
         self.network_hash = sha(self.network_path) if not self.debug else None
         self.timers = self.matrix.timers(self.regions)
+        if "wpaxosPhaseTwoStrategy" in config:
+            strategy = config["wpaxosPhaseTwoStrategy"]
+            thresholds = {"EXISTING": self.timers["electionMin"], "EARLY_FALLBACK": 3 * self.timers["heartbeat"],
+                          "IMMEDIATE_BROADCAST": 0}
+            if (not self.wpaxos or "primaryCampaign" in config or "calibration" in config
+                    or not isinstance(strategy, str) or strategy not in thresholds):
+                raise ValueError("Phase 2 strategy requires a supported WPaxos diagnostic")
+            self.wpaxos_config["phaseTwo"] = {"strategy": strategy, "fallbackMs": thresholds[strategy]}
         self.image = self.config["image"]
 
     def validate_primary_timing(self):
@@ -438,6 +446,16 @@ def wpaxos_ownership_events(logs):
         events.append({key: row[key] for key in ("event", "reason", "targetRegion")} |
                       {key: int(row[key]) for key in ("mono", "key", "source", "target",
                                                      "ballot", "ballotOwner")})
+    return sorted(events, key=lambda row: row["mono"])
+
+
+def wpaxos_phase_two_events(logs):
+    events = []
+    for line in logs.splitlines():
+        if " wpaxos_phase2 " in line:
+            row = dict(LOG_VALUES.findall(line))
+            events.append({key: value if key in ("event", "regions", "client", "status") else int(value)
+                           for key, value in row.items()})
     return sorted(events, key=lambda row: row["mono"])
 
 
@@ -1314,6 +1332,8 @@ def run(plan, results, expected=None, reuse=None):
                 json_write(directory / "geo-transfers.json", transfer_events(logs))
             if plan.wpaxos:
                 json_write(directory / "wpaxos-ownership.json", wpaxos_ownership_events(logs))
+                if "phaseTwo" in plan.wpaxos_config:
+                    json_write(directory / "wpaxos-phase2.json", wpaxos_phase_two_events(logs))
             if restored:
                 # The cooldown preserves client drain, but does not extend the catch-up observation.
                 cutoff = epoch_ns + round(plan.timeline["measureEnd"] * 1e9)

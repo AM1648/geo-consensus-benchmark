@@ -359,6 +359,27 @@ mapfile -t selection < <(jq -r --arg plan "$(realpath "$P")" 'select(.config == 
 python3 -m orchestrator.bench export-evidence --results "$R" "${selection[@]}" --include-reused --output results/m8-wpaxos-region.zip
 ```
 
+### M8 WPaxos Phase 2 diagnostics
+
+Build `geoconsensus:m8-wpaxos-phase2` once with the updated node distribution
+and unchanged preliminary client and tools. Use a fresh `results/m8-wpaxos-phase2`
+root with the preliminary `network-audits` link. Generate and freeze
+`m8-wpaxos-phase2.json` and `m8-wpaxos-phase2-extended.json` separately using
+the commands above. Resume with `--suite PHASE2` or `--suite EXTENDED`.
+Each third of PHASE2 includes every strategy and seed once per scenario.
+EXTENDED has one run per batch. Export both plans' sessions together.
+
+Read `wpaxos.phaseTwo` in the effective configuration. In `node-progress.json`,
+difference cumulative `p2*` counters within each incarnation. Sends count admitted
+peer accepts, including repeated destinations per slot as retransmissions.
+Expansion and durable completion times start at the initial send after local WAL
+sync. Compare remote sends with total `wanBytes`. Join `wpaxos-phase2.json` to
+ownership and client evidence by monotonic time, key and request where available.
+Expansion, alternate decision, preemption and forwarding failure details are
+limited to the first 256 of each per process. While behind, frontier samples
+identify the lowest lagging key, applied and contiguous decided prefixes, and
+current peer scan. Preserve censored catch-up even if later drain samples advance.
+
 ### Revised readiness campaign
 
 `configurations/experiments/readiness-campaign.json` describes S1–S6 and the shared

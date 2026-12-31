@@ -419,6 +419,62 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(state["state"], "COMPLETED")
         self.assertEqual(state["completed"]["recheck"]["evidence"], "correctness-rechecks/passing.json")
 
+    def test_wpaxos_phase_two_diagnostics_are_balanced_checked_and_separate(self):
+        from orchestrator.bench import FAULT_TIMELINE, render
+
+        def diagnostic(suffix):
+            path = Path(f"configurations/experiments/m8-wpaxos-phase2{suffix}.json")
+            draft = generate(path, self.root, inspect=lambda image: IMAGE)
+            write_new(self.spec_path, draft)
+            plan = freeze(self.spec_path, inspect=lambda image: IMAGE)
+            self.spec_path.unlink()
+            self.assertTrue(plan["requireCorrectnessPass"])
+            self.assertTrue(all(row["state"] == "PENDING" for row in status(plan, self.root)))
+            return plan
+
+        main = diagnostic("")
+        extended = diagnostic("-extended")
+        self.assertEqual(len(main["runs"].keys() | extended["runs"].keys()), 20)
+        delays = {"EXISTING": 2365, "EARLY_FALLBACK": 711, "IMMEDIATE_BROADCAST": 0}
+        entries = [main["runs"][key] for key in main["batches"]["batch-001"]]
+        self.assertEqual(len(entries), 18)
+        for start in (0, 6, 12):
+            block = entries[start:start + 6]
+            for fault in ("none", "region-crash"):
+                rows = [e for e in block if e["config"]["fault"]["kind"] == fault]
+                self.assertEqual({e["wpaxos"]["phaseTwo"]["strategy"] for e in rows}, set(delays))
+                self.assertEqual({e["config"]["workload"]["seed"] for e in rows}, {101, 203, 307})
+
+        matched = {}
+        for e in entries:
+            c = e["config"]
+            strategy = c["wpaxosPhaseTwoStrategy"]
+            self.assertEqual(e["wpaxos"]["phaseTwo"], {"strategy": strategy, "fallbackMs": delays[strategy]})
+            self.assertEqual(c["workload"]["globalRate"], 22)
+            fault = c["fault"]["kind"]
+            if fault == "region-crash":
+                self.assertEqual(c["fault"]["region"], "us-east")
+                self.assertEqual(e["timelineSeconds"], FAULT_TIMELINE)
+            else:
+                self.assertEqual(e["timelineSeconds"], {"warmup": 90, "measureEnd": 150})
+            key = (fault, c["workload"]["seed"])
+            common = copy.deepcopy(e)
+            del common["config"]["wpaxosPhaseTwoStrategy"], common["wpaxos"]["phaseTwo"]
+            self.assertEqual(matched.setdefault(key, common), common)
+
+        self.assertEqual({e["config"]["workload"]["seed"] for e in extended["runs"].values()}, {101, 307})
+        for e in extended["runs"].values():
+            self.assertEqual(e["timelineSeconds"], dict(FAULT_TIMELINE, measureEnd=380, cooldownEnd=390))
+            self.assertEqual(e["wpaxos"]["phaseTwo"]["strategy"], "EXISTING")
+            self.assertEqual(e["config"]["fault"], {"kind": "region-crash", "region": "us-east"})
+        render(Plan.from_effective(entries[0]), self.root)
+        node = json.loads((self.root / "node-11/node.json").read_text())
+        self.assertEqual(node["wpaxos"]["phaseTwo"], entries[0]["wpaxos"]["phaseTwo"])
+        for override in ({"wpaxosPhaseTwoStrategy": "UNKNOWN"}, {"primaryCampaign": "test"},
+                         {"calibration": {"phase": "open-loop-validation"}}):
+            with self.assertRaises(ValueError):
+                Plan.from_config(entries[0]["config"] | override)
+
     def test_preliminary_s1_is_a_checked_fixed_rate_pilot_with_complete_blocks(self):
         path = Path("configurations/experiments/m8-preliminary-s1.json")
         plan = generate(path, self.root, inspect=lambda image: IMAGE)

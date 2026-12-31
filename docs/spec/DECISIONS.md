@@ -49,6 +49,7 @@ All architectural selections through Round 13 and the subsequent lightweight dev
 | M8 preliminary S6 review | Accept all 60 observations with their original identities and evidence, including three right-censored global recoveries. Retain the 120-second post-heal window. Defer the optional T4 partition. |
 | M8 future reporting | Measure availability recovery using scheduled-operation success fraction. Separate latency recovery and replica catch-up, retain successful completion throughput independently and keep the original combined recovery definition as a secondary metric. Finalize thresholds and insufficient-sample rules before the dedicated reporting revision. |
 | M8 protocol follow-up | Approve a future GeoLM change requiring a strictly better geographic score for transfer, breaking ties among candidate destinations by node ID. Investigate disruptive Raft elections after follower restart before deciding on PreVote. Cross WPaxos failed regions and seeds before considering any protocol change. |
+| M8 WPaxos Phase 2 | Compare the existing policy, per-slot three-heartbeat fallback and immediate broadcast on one fresh image. Balance strategies over time within each scenario. Keep the two extended US East controls separate. No change to quorum, ownership, client policy or benchmark default pending review. |
 
 ## Explicitly unresolved / engineering defaults
 

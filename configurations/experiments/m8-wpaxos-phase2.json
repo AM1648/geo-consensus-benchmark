@@ -1,0 +1,37 @@
+{
+  "purpose": "pilot",
+  "baseConfig": "readiness-t1.json",
+  "image": "geoconsensus:m8-wpaxos-phase2",
+  "requireCorrectnessPass": true,
+  "orderSeed": 561150,
+  "batchSize": 18,
+  "maxInfrastructureAttempts": 3,
+  "suiteOrder": ["PHASE2"],
+  "repetitions": [
+    {"id": "r1", "seed": 101},
+    {"id": "r2", "seed": 203},
+    {"id": "r3", "seed": 307}
+  ],
+  "groups": [{
+    "id": "healthy",
+    "suite": "PHASE2",
+    "protocols": ["wpaxos"],
+    "cells": [
+      {"id": "existing", "globalRate": 22, "wpaxosPhaseTwoStrategy": "EXISTING"},
+      {"id": "early", "globalRate": 22, "wpaxosPhaseTwoStrategy": "EARLY_FALLBACK"},
+      {"id": "broadcast", "globalRate": 22, "wpaxosPhaseTwoStrategy": "IMMEDIATE_BROADCAST"}
+    ]
+  }, {
+    "id": "crash",
+    "suite": "PHASE2",
+    "protocols": ["wpaxos"],
+    "cells": [
+      {"id": "existing", "globalRate": 22, "wpaxosPhaseTwoStrategy": "EXISTING",
+       "fault": {"kind": "region-crash", "region": "us-east"}},
+      {"id": "early", "globalRate": 22, "wpaxosPhaseTwoStrategy": "EARLY_FALLBACK",
+       "fault": {"kind": "region-crash", "region": "us-east"}},
+      {"id": "broadcast", "globalRate": 22, "wpaxosPhaseTwoStrategy": "IMMEDIATE_BROADCAST",
+       "fault": {"kind": "region-crash", "region": "us-east"}}
+    ]
+  }]
+}

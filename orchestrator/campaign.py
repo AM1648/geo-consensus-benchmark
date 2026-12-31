@@ -75,8 +75,12 @@ def read_spec(path):
             require(not any("globalRate" in cell for cell in group["cells"]),
                     "Specify rateFraction or explicit rates for a comparison group")
         for cell in group["cells"]:
-            require(cell.keys() <= WORKLOAD | {"id", "topology", "fault"},
+            require(cell.keys() <= WORKLOAD | {"id", "topology", "fault", "wpaxosPhaseTwoStrategy",
+                                                "diagnosticMeasureEnd"},
                     f"{group['id']}/{cell['id']} contains an unknown cell attribute")
+            if "wpaxosPhaseTwoStrategy" in cell or "diagnosticMeasureEnd" in cell:
+                require(spec["purpose"] == "pilot" and "globalRate" in cell and spec.get("requireCorrectnessPass"),
+                        "Diagnostic cells require a checked fixed-rate pilot")
             fault = cell.get("fault")
             if isinstance(fault, list):
                 require(len(fault) == len(repetitions), "Fault schedules need one entry per repetition")
@@ -320,6 +324,9 @@ def pack_batches(blocks, suites, order_seed, batch_size):
 
 def experiment(base, cell, group, protocol, rep, index, spec):
     config = configured(base, cell, protocol, rep["seed"])
+    for key in ("wpaxosPhaseTwoStrategy", "diagnosticMeasureEnd"):
+        if key in cell:
+            config[key] = cell[key]
     fault = cell.get("fault", base.get("fault", {"kind": "none"}))
     if isinstance(fault, list):
         fault = fault[index]
@@ -387,6 +394,7 @@ def generate(path, results, policy=None, inspect=image_identity, reuse=None):
                 for protocol in protocols:
                     plan = experiment(base, cell, source, protocol, rep, index, spec)
                     if spec["purpose"] == "primary":
+                        require("wpaxosPhaseTwoStrategy" not in plan.config, "Phase 2 diagnostics require a pilot")
                         plan.validate_primary_timing()
                         require(not plan.smoke and "diagnosticMeasureEnd" not in plan.config
                                 and plan.config.get("checkHistory", True) is True,
@@ -461,7 +469,8 @@ def read_plan(path):
         campaigns = {config.get("primaryCampaign", "") for config in configs}
         require(len(campaigns) == 1 and re.fullmatch(r"[a-f0-9]{64}", next(iter(campaigns)))
                 and all(config["topology"] != "SMOKE" and config.get("checkHistory", True) is True
-                        and "calibration" not in config and "diagnosticMeasureEnd" not in config for config in configs),
+                        and "calibration" not in config and "diagnosticMeasureEnd" not in config
+                        and "wpaxosPhaseTwoStrategy" not in config for config in configs),
                 "Primary entries must share a campaign identity and require checked production runs")
     return plan
 
@@ -515,6 +524,8 @@ def status(plan, results, batch=None, suite=None):
             run = {"id": run_id, "batch": batch_id, "suite": plan.get("batchSuites", {}).get(batch_id), "protocol": effective.get("protocol", "raft"),
                    "topology": effective["config"]["topology"], "workload": effective["config"]["workload"],
                    "fault": effective["config"].get("fault")}
+            if "phaseTwo" in effective.get("wpaxos", {}):
+                run["phaseTwo"] = effective["wpaxos"]["phaseTwo"]
             rows.append(run | attempt_status(results, run_id, effective, plan["maxInfrastructureAttempts"],
                                              require_pass=requires_pass(plan)))
     return rows
@@ -555,6 +566,8 @@ def execute(plan, results, batch, stop_file, skip_blocked=False, suite=None):
             existing = attempt_status(results, run_id, effective, plan["maxInfrastructureAttempts"], require_pass)
             announce(f"{label} | {batch_name} {index}/{len(batch_runs)} | run {completed}/{total} | "
                      f"{config.get('protocol', 'raft')} {config['topology']} | {config['workload']} | {run_id}")
+            if "phaseTwo" in effective.get("wpaxos", {}):
+                announce(f"  Phase 2 {effective['wpaxos']['phaseTwo']} | {config['fault']}")
             if skip_blocked and existing["state"] in ("FAILED", "BLOCKED"):
                 announce(f"  skipped {existing['state']}: {existing['reason']}")
                 continue

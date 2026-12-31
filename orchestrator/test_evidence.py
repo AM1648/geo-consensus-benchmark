@@ -80,6 +80,25 @@ class EvidenceExportTests(unittest.TestCase):
             export(self.results, self.directory / "missing.zip", runs=["unknown"])
         self.assertFalse((self.directory / "missing.zip").exists())
 
+    def test_phase_two_session_preserves_structured_events_and_excludes_other_attempts(self):
+        from orchestrator.bench import wpaxos_phase_two_events
+
+        logs = (' INFO wpaxos_phase2 event="behind" mono="22" node="11" key="12" applied="3" required="4"\n'
+                ' INFO wpaxos_phase2 event="expand" mono="11" node="2" key="12" elapsedNs="733000000"\n')
+        events = wpaxos_phase_two_events(logs)
+        self.assertEqual(events[0]["elapsedNs"], 733000000)
+        self.assertEqual(events[1]["node"], 11)
+        self.put(f"{self.complete}/compose.log", logs)
+        self.put(f"{self.complete}/wpaxos-phase2.json", events)
+        with execution(self.results, "resume", self.results / "plan.json"):
+            record_attempt(self.results / self.complete)
+        output = self.directory / "phase-two.zip"
+        export(self.results, output, sessions=[list_sessions(self.results)[0]["id"]])
+        with ZipFile(output) as archive:
+            self.assertEqual(json.loads(archive.read(f"{self.complete}/wpaxos-phase2.json")), events)
+            self.assertNotIn(b"wpaxos_phase2", archive.read(f"{self.complete}/compose.log"))
+            self.assertNotIn(f"{self.failed}/compose.log", archive.namelist())
+
     def test_sessions_select_exact_new_attempts_and_keep_reuse_references(self):
         self.put("calibration/cell/identity.json", {})
         self.put("calibration/cell/policy.json", {})

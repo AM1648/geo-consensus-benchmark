@@ -1,0 +1,23 @@
+{
+  "purpose": "pilot",
+  "baseConfig": "readiness-t1.json",
+  "image": "geoconsensus:m8-wpaxos-phase2",
+  "requireCorrectnessPass": true,
+  "orderSeed": 57,
+  "batchSize": 1,
+  "maxInfrastructureAttempts": 3,
+  "suiteOrder": ["EXTENDED"],
+  "repetitions": [
+    {"id": "r1", "seed": 101},
+    {"id": "r3", "seed": 307}
+  ],
+  "groups": [{
+    "id": "extended",
+    "suite": "EXTENDED",
+    "protocols": ["wpaxos"],
+    "cells": [
+      {"id": "existing", "globalRate": 22, "wpaxosPhaseTwoStrategy": "EXISTING",
+       "fault": {"kind": "region-crash", "region": "us-east"}, "diagnosticMeasureEnd": 380}
+    ]
+  }]
+}

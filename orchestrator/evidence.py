@@ -21,6 +21,7 @@ STRUCTURED_LOGS = {
     "node-progress.json": (b" raft_progress ", b" paxos_progress ", b" wpaxos_progress "),
     "geo-transfers.json": (b" raft_transfer ",),
     "wpaxos-ownership.json": (b" wpaxos_ownership ",),
+    "wpaxos-phase2.json": (b" wpaxos_phase2 ",),
 }
 
 
@@ -245,6 +246,8 @@ def export(results, output, runs=(), calibrations=(), full_logs=False, *, sessio
             expected.extend(("correctness.json", "history.jsonl.zst"))
         if effective.get("protocol") == "wpaxos":
             expected.append("wpaxos-ownership.json")
+            if "wpaxosPhaseTwoStrategy" in effective:
+                expected.append("wpaxos-phase2.json")
         if effective.get("protocol") == "raft-geolm":
             expected.append("geo-transfers.json")
         for name in expected:
