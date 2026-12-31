@@ -401,6 +401,7 @@ review.
 - [x] Add diagnostic WPaxos Phase 2 recipient policies and bounded replication, forwarding and learner-lag evidence. Retain the original control.
 - [x] Prepare 18 balanced fresh observations and two independently runnable extended controls. Verify pairing against the preliminary workload and network settings.
 - [x] Review all 20 Phase 2 observations. Adopt EARLY_FALLBACK for new WPaxos runs and retain legacy frozen identities. Previous WPaxos capacities do not qualify.
+- [x] Isolate Phase 1 early expansion to preferred first ballots and test history adoption, preemption, retry and restart. Keep EXISTING as standard.
 - [ ] Address the approved GeoLM score rule, investigate Raft restart elections and finalize recovery metrics in separate follow-up work.
 
 Under seed 21, the 62/65 ops/s measurements had scheduler limits, almost four

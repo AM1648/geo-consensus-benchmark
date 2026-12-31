@@ -42,6 +42,7 @@ import org.slf4j.LoggerFactory;
 
 /** Hosts all object streams on one event loop, with one ordered WAL and KV execution worker. */
 public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
+  public static final int EVENT_LIMIT = 256;
   private static final Logger LOG = LoggerFactory.getLogger(WpaxosNode.class);
 
   public record Settings(
@@ -54,7 +55,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       int demandMinimum,
       long demandWindow,
       long transferCooldown,
-      PhaseTwoStrategy strategy) {
+      PhaseTwoStrategy strategy,
+      PhaseOnePolicy phaseOnePolicy) {
     public Settings(
         long heartbeat,
         long retryMin,
@@ -75,7 +77,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           demandMinimum,
           demandWindow,
           transferCooldown,
-          PhaseTwoStrategy.EARLY_FALLBACK);
+          PhaseTwoStrategy.EARLY_FALLBACK,
+          PhaseOnePolicy.EXISTING);
     }
 
     public Settings {
@@ -123,7 +126,23 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       long p2ExpansionNanos,
       long p2Completed,
       long p2CompletionNanos,
-      long p2Alternative)
+      long p2Alternative,
+      long p2Preemptions,
+      long p1PreferredStarts,
+      long p1Expansions,
+      long p1ExpansionNanos,
+      long p1PreferredCompleted,
+      long p1ExpandedCompleted,
+      long p1RetryRounds,
+      long p1Retries,
+      long p1Abandoned,
+      long p1Preempted,
+      long p1Prepares,
+      long p1Pages,
+      long p1FirstAccess,
+      long p1Failover,
+      long p1HistoryRecovery,
+      long p1EventsDropped)
       implements ConsensusReplica.Progress {
     @Override
     public long term() {
@@ -218,6 +237,10 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     long campaignAt;
     long campaignStart;
     long campaignUntil;
+    long expansionDelay;
+    long expandedAfter;
+    boolean preferred;
+    boolean retryPending;
     long lastUsed;
     long nextMove;
     long replicationAt;
@@ -246,7 +269,11 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
 
     @Override
     public boolean send(NodeId destination, PaxosMessage message) {
-      return WpaxosNode.this.send(destination, new WpaxosPacket.ObjectMessage(key, message));
+      boolean sent =
+          WpaxosNode.this.send(destination, new WpaxosPacket.ObjectMessage(key, message));
+      if (sent && message instanceof PaxosMessage.Prepare) p1Prepares++;
+      if (sent && message instanceof PaxosMessage.Page) p1Pages++;
+      return sent;
     }
 
     @Override
@@ -254,26 +281,82 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       return quorum.members();
     }
 
+    void startCampaign(long now) {
+      campaigns++;
+      phaseOneStarted++;
+      if (retryPending) p1Retries++;
+      retryPending = false;
+      campaignStart = now;
+      campaignUntil = now + settings.retryMax() * 4;
+      expandedAfter = -1;
+      preferred = object.firstBallot();
+      if (preferred) p1PreferredStarts++;
+      expansionDelay =
+          preferred && !moveIn && failedOwner() == null
+              ? settings.phaseOnePolicy().expansionNanos(settings.heartbeat(), settings.retryMax())
+              : settings.retryMax();
+      object.acquire();
+    }
+
+    NodeId failedOwner() {
+      for (var request : queued) {
+        if (request.failedOwner() != null) return request.failedOwner();
+      }
+      return null;
+    }
+
+    void campaignEvent(String event, long now, long count) {
+      if (count > EVENT_LIMIT) {
+        p1EventsDropped++;
+        return;
+      }
+      LOG.atInfo()
+          .addKeyValue("event", event)
+          .addKeyValue("node", local.value())
+          .addKeyValue("mono", now)
+          .addKeyValue("key", key)
+          .addKeyValue("preferred", preferred ? 1 : 0)
+          .addKeyValue("elapsedNs", now - campaignStart)
+          .log("wpaxos_phase1");
+    }
+
+    void retryCampaign(long now) {
+      p1RetryRounds++;
+      boolean widen = now - campaignStart >= expansionDelay;
+      if (preferred && widen && expandedAfter < 0) {
+        expandedAfter = now - campaignStart;
+        p1ExpansionNanos += expandedAfter;
+        campaignEvent("expand", now, ++p1Expansions);
+      }
+      object.retransmit(widen);
+    }
+
     @Override
     public void acquired(PaxosRecord.Ballot ballot) {
       campaigns--;
       acquisitions++;
-      phaseOneNanos += clock.nanoTime() - campaignStart;
+      long elapsed = clock.nanoTime() - campaignStart;
+      phaseOneNanos += elapsed;
+      if (expandedAfter >= 0) p1ExpandedCompleted++;
+      else if (preferred) p1PreferredCompleted++;
       keysOwned++;
       countedOwner = true;
-      NodeId failedOwner =
-          queued.stream()
-              .map(Request::failedOwner)
-              .filter(Objects::nonNull)
-              .findFirst()
-              .orElse(null);
-      String reason =
-          moveIn
-              ? "adaptive"
-              : failedOwner != null
-                  ? "failover"
-                  : object.hasPriorCommands() ? "history_recovery" : "first_access";
-      ownershipEvent("acquired", reason, key, moveIn ? requestedBy : failedOwner, local, ballot);
+      NodeId failedOwner = failedOwner();
+      String reason;
+      if (moveIn) {
+        reason = "adaptive";
+      } else if (failedOwner != null) {
+        reason = "failover";
+        p1Failover++;
+      } else if (object.hasPriorCommands()) {
+        reason = "history_recovery";
+        p1HistoryRecovery++;
+      } else {
+        reason = "first_access";
+        p1FirstAccess++;
+      }
+      ownershipEvent(
+          "acquired", reason, this, moveIn ? requestedBy : failedOwner, local, ballot, elapsed);
       wantsOwner = false;
       if (moveIn) {
         adaptiveAcquisitions++;
@@ -290,6 +373,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         countedOwner = false;
       } else {
         campaigns--;
+        retryPending = true;
+        campaignEvent("preempted", clock.nanoTime(), ++p1Preempted);
         if (moveIn) {
           moveIn = false;
           requestedBy = null;
@@ -368,6 +453,22 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private long historyPositions;
   private long historyFetches;
   private long phaseOneStarted;
+  private long p1PreferredStarts;
+  private long p1Expansions;
+  private long p1ExpansionNanos;
+  private long p1PreferredCompleted;
+  private long p1ExpandedCompleted;
+  private long p1RetryRounds;
+  private long p1Retries;
+  private long p1Abandoned;
+  private long p1Preempted;
+  private long p1Prepares;
+  private long p1Pages;
+  private long p1FirstAccess;
+  private long p1Failover;
+  private long p1HistoryRecovery;
+  private long p1EventsDropped;
+
   private long phaseOneNanos;
   private int campaigns;
   private int keysOwned;
@@ -384,10 +485,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private int applied;
   private Map<RequestId, OwnerRequest> ownerRequests;
   private OwnerActivity capturedOwnerActivity;
-  private volatile Progress progress =
-      new Progress(
-          false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-          0, 0);
+  private volatile Progress progress;
 
   public WpaxosNode(
       NodeId local,
@@ -415,7 +513,12 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         .addKeyValue("node", local.value())
         .addKeyValue("strategy", settings.strategy())
         .addKeyValue("fallbackNs", phaseTwo.fallback)
+        .addKeyValue("phaseOnePolicy", settings.phaseOnePolicy())
+        .addKeyValue(
+            "initialExpansionNs",
+            settings.phaseOnePolicy().expansionNanos(settings.heartbeat(), settings.retryMax()))
         .log("wpaxos_replication");
+    progress = sampleProgress();
     this.timers = timers;
     this.clock = clock;
     this.random = random;
@@ -791,42 +894,61 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         pumpHistory();
       }
       applyNext();
-      progress =
-          new Progress(
-              ready.isDone(),
-              keysOwned,
-              recent.size(),
-              moves,
-              acquisitions,
-              adaptiveAcquisitions,
-              localRequests,
-              requests,
-              phaseOneStarted,
-              acquisitions,
-              phaseOneNanos,
-              historyPositions,
-              historyFetches,
-              journal.size(),
-              applied,
-              journal.size(),
-              proposalCommitCount,
-              proposalCommitNanos,
-              commitExecutionCount,
-              commitExecutionNanos,
-              phaseTwo.started,
-              phaseTwo.initialSends,
-              phaseTwo.sends,
-              phaseTwo.retransmits,
-              phaseTwo.suppressed,
-              phaseTwo.remoteSends,
-              phaseTwo.expansions,
-              phaseTwo.expansionNanos,
-              phaseTwo.completed,
-              phaseTwo.completionNanos,
-              phaseTwo.alternative);
+      progress = sampleProgress();
     } finally {
       this.emit = null;
     }
+  }
+
+  private Progress sampleProgress() {
+    return new Progress(
+        ready.isDone(),
+        keysOwned,
+        recent.size(),
+        moves,
+        acquisitions,
+        adaptiveAcquisitions,
+        localRequests,
+        requests,
+        phaseOneStarted,
+        acquisitions,
+        phaseOneNanos,
+        historyPositions,
+        historyFetches,
+        journal.size(),
+        applied,
+        journal.size(),
+        proposalCommitCount,
+        proposalCommitNanos,
+        commitExecutionCount,
+        commitExecutionNanos,
+        phaseTwo.started,
+        phaseTwo.initialSends,
+        phaseTwo.sends,
+        phaseTwo.retransmits,
+        phaseTwo.suppressed,
+        phaseTwo.remoteSends,
+        phaseTwo.expansions,
+        phaseTwo.expansionNanos,
+        phaseTwo.completed,
+        phaseTwo.completionNanos,
+        phaseTwo.alternative,
+        phaseTwo.preemptions,
+        p1PreferredStarts,
+        p1Expansions,
+        p1ExpansionNanos,
+        p1PreferredCompleted,
+        p1ExpandedCompleted,
+        p1RetryRounds,
+        p1Retries,
+        p1Abandoned,
+        p1Preempted,
+        p1Prepares,
+        p1Pages,
+        p1FirstAccess,
+        p1Failover,
+        p1HistoryRecovery,
+        p1EventsDropped);
   }
 
   private void handle(Input input) {
@@ -1009,11 +1131,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           && object.activeBallot() == null
           && campaigns < settings.window()
           && now - session.campaignAt >= 0) {
-        campaigns++;
-        phaseOneStarted++;
-        session.campaignStart = now;
-        session.campaignUntil = now + settings.retryMax() * 4;
-        object.acquire();
+        session.startCampaign(now);
         continue;
       }
       if (object.needsRecovery()) {
@@ -1047,6 +1165,8 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
     for (int key : work) {
       var session = session(key);
       if (session.object.campaigning() && now - session.campaignUntil >= 0) {
+        session.campaignEvent("abandoned", now, ++p1Abandoned);
+        session.retryPending = true;
         session.object.abandonCampaign();
         campaigns--;
         session.campaignAt = now + randomDelay();
@@ -1055,12 +1175,10 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
           session.requestedBy = null;
           session.wantsOwner = session.queued.stream().anyMatch(Request::canAcquire);
         }
+      } else if (session.object.campaigning()) {
+        session.retryCampaign(now);
       } else {
-        boolean widen =
-            session.object.campaigning()
-                ? now - session.campaignStart >= settings.retryMax()
-                : now - session.replicationAt >= settings.retryMin();
-        session.object.retransmit(widen);
+        session.object.retransmit(now - session.replicationAt >= settings.retryMin());
       }
     }
     recent.removeIf(key -> {
@@ -1172,6 +1290,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
         });
     if (session.queued.isEmpty() && !session.moveIn) {
       session.wantsOwner = false;
+      session.retryPending = false;
     }
   }
 
@@ -1197,7 +1316,7 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
       NodeId candidate =
           quorum.nodes(target).get(Math.floorMod(session.key, quorum.nodes(target).size()));
       ownershipEvent(
-          "requested", "adaptive", session.key, local, candidate, session.object.activeBallot());
+          "requested", "adaptive", session, local, candidate, session.object.activeBallot(), -1);
       send(candidate, new WpaxosPacket.Move(session.key, session.object.activeBallot()));
     }
   }
@@ -1205,15 +1324,24 @@ public final class WpaxosNode implements ConsensusReplica<WpaxosPacket> {
   private void ownershipEvent(
       String event,
       String reason,
-      int key,
+      ObjectSession session,
       NodeId source,
       NodeId target,
-      PaxosRecord.Ballot ballot) {
-    LOG.atInfo()
+      PaxosRecord.Ballot ballot,
+      long elapsed) {
+    var entry = LOG.atInfo();
+    if (elapsed >= 0) {
+      entry
+          .addKeyValue("p1StartMono", session.campaignStart)
+          .addKeyValue("p1ElapsedNs", elapsed)
+          .addKeyValue("p1Preferred", session.preferred ? 1 : 0)
+          .addKeyValue("p1ExpansionNs", session.expandedAfter);
+    }
+    entry
         .addKeyValue("event", event)
         .addKeyValue("reason", reason)
         .addKeyValue("mono", clock.nanoTime())
-        .addKeyValue("key", key)
+        .addKeyValue("key", session.key)
         .addKeyValue("source", source == null ? -1 : source.value())
         .addKeyValue("target", target.value())
         .addKeyValue("targetRegion", quorum.region(target).value())

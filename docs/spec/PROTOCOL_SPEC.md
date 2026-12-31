@@ -153,8 +153,12 @@ successful fallback returns the result for the original request ID. A definite
 forward rejection allows classification from the fallback alone.
 
 A first campaign with no observed ballot solicits a legal preferred Phase 1 quorum, with voters
-rotated across keys. A slow campaign solicits the remaining eligible peers under the same quorum
-check. Report first-access acquisitions, adaptive transfers, failed-forward failovers and history recovery separately.
+rotated across keys. The EXISTING policy widens at the first heartbeat check after
+the maximum election interval from campaign start. The EARLY_EXPANSION diagnostic
+uses three heartbeats for this preferred path only. Failed forwards, adaptive moves and
+subsequent ballots retain their original behavior. Widening keeps the ballot, complete
+votes, scan cursors and adopted values. Campaign expiry and backoff remain independent.
+Report first-access acquisitions, adaptive transfers, failed-forward failovers and history recovery separately.
 First-access telemetry indicates no prior command history seen at acquisition, rather than a
 globally unique ownership claim. Learners scan bounded windows of peer decision
 inventories, request only missing slots, and advance across positions backed by durable decisions.

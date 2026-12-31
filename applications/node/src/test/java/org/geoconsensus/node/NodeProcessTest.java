@@ -39,6 +39,7 @@ import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcKvClient;
 import org.geoconsensus.transport.grpc.GrpcLimits;
 import org.geoconsensus.transport.grpc.RegisterPeerTransport;
+import org.geoconsensus.wpaxos.PhaseOnePolicy;
 import org.geoconsensus.wpaxos.PhaseTwoStrategy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -77,6 +78,17 @@ class NodeProcessTest {
     Files.writeString(path, config);
     assertThat(NodeSettings.load(path).wpaxos().strategy())
         .isEqualTo(PhaseTwoStrategy.EARLY_FALLBACK);
+    assertThat(NodeSettings.load(path).wpaxos().phaseOnePolicy())
+        .isEqualTo(PhaseOnePolicy.EXISTING);
+    var early =
+        config
+            + "  phaseTwo: {strategy: EARLY_FALLBACK, fallbackMs: 711}\n"
+            + "  phaseOne: {policy: EARLY_EXPANSION, expansionMs: 711}\n";
+    Files.writeString(path, early);
+    assertThat(NodeSettings.load(path).wpaxos().phaseOnePolicy())
+        .isEqualTo(PhaseOnePolicy.EARLY_EXPANSION);
+    Files.writeString(path, early.replace("expansionMs: 711", "expansionMs: 4257"));
+    assertThatThrownBy(() -> NodeSettings.load(path)).isInstanceOf(IllegalArgumentException.class);
     for (var strategy : PhaseTwoStrategy.values()) {
       long delay = strategy.fallbackNanos(237_000_000L, 2365_000_000L) / 1_000_000;
       Files.writeString(

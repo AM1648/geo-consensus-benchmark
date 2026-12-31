@@ -20,6 +20,7 @@ import org.geoconsensus.raft.RaftNode;
 import org.geoconsensus.storage.FileWal;
 import org.geoconsensus.storage.WalRecord;
 import org.geoconsensus.transport.grpc.GrpcLimits;
+import org.geoconsensus.wpaxos.PhaseOnePolicy;
 import org.geoconsensus.wpaxos.PhaseTwoStrategy;
 import org.geoconsensus.wpaxos.WpaxosQuorums;
 import org.snakeyaml.engine.v2.api.Load;
@@ -40,7 +41,8 @@ record NodeSettings(
     Map<NodeId, Double> geoScoresMs,
     PaxosQuorums paxosQuorums,
     WpaxosSettings wpaxos) {
-  record WpaxosSettings(WpaxosQuorums quorums, int keys, PhaseTwoStrategy strategy) {}
+  record WpaxosSettings(
+      WpaxosQuorums quorums, int keys, PhaseTwoStrategy strategy, PhaseOnePolicy phaseOnePolicy) {}
 
   static NodeSettings load(Path path) throws IOException {
     var loader = new Load(LoadSettings.builder().build());
@@ -149,7 +151,21 @@ record NodeSettings(
     }
     WpaxosSettings wpaxos = null;
     if (protocol.equals("wpaxos")) {
-      var wp = optionalFields(config.get("wpaxos"), "wpaxos", "phaseTwo", "seed", "keys", "nearby");
+      var raw = config.get("wpaxos");
+      var wp =
+          raw instanceof Map<?, ?> map && map.containsKey("phaseOne")
+              ? fields(raw, "wpaxos", "phaseOne", "phaseTwo", "seed", "keys", "nearby")
+              : optionalFields(raw, "wpaxos", "phaseTwo", "seed", "keys", "nearby");
+      var phaseOnePolicy = PhaseOnePolicy.EXISTING;
+      if (wp.containsKey("phaseOne")) {
+        var phaseOne = fields(wp.get("phaseOne"), "phaseOne", "policy", "expansionMs");
+        phaseOnePolicy = PhaseOnePolicy.valueOf(string(phaseOne, "policy"));
+        if (phaseOnePolicy.expansionNanos(
+                duration(timing, "heartbeat").toNanos(), duration(timing, "electionMax").toNanos())
+            != Duration.ofMillis(number(phaseOne, "expansionMs")).toNanos()) {
+          throw new IllegalArgumentException("Inconsistent WPaxos Phase 1 expansion");
+        }
+      }
       var strategy = PhaseTwoStrategy.EARLY_FALLBACK;
       if (wp.containsKey("phaseTwo")) {
         var replication = fields(wp.get("phaseTwo"), "phaseTwo", "strategy", "fallbackMs");
@@ -182,7 +198,8 @@ record NodeSettings(
           || 3 * window + 8 > grpc.inFlightCalls() - intake) {
         throw new IllegalArgumentException("Invalid WPaxos key or peer capacity");
       }
-      wpaxos = new WpaxosSettings(new WpaxosQuorums(cluster, nearby), keys, strategy);
+      wpaxos =
+          new WpaxosSettings(new WpaxosQuorums(cluster, nearby), keys, strategy, phaseOnePolicy);
     }
     int keys =
         config.containsKey("keys")

@@ -27,6 +27,8 @@ import org.geoconsensus.storage.SimulatedDisk;
 import org.geoconsensus.transport.SimulatedNetwork;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 class WpaxosNodeTest {
   @Test
@@ -78,9 +80,106 @@ class WpaxosNodeTest {
     }
   }
 
+  @ParameterizedTest
+  @EnumSource(PhaseOnePolicy.class)
+  void wideningRetainsCompletedScansAndAdoptsPriorValues(PhaseOnePolicy policy) {
+    var contacted = new ArrayList<Integer>();
+    var cluster =
+        new Cluster(
+            (from, to, packet) -> {
+              if (packet instanceof WpaxosPacket.ObjectMessage object
+                  && object.message() instanceof PaxosMessage.Prepare prepare) {
+                assertThat(prepare.ballot()).isEqualTo(new PaxosRecord.Ballot(1, new NodeId(3)));
+                contacted.add(to.value());
+                if (to.value() == 1) return List.of();
+              }
+              return List.of(1L);
+            },
+            2,
+            new int[] {1, 1, 1, 1});
+    cluster.policy = policy;
+    cluster.startAll();
+    cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().ready()));
+    // Only the preferred voter in zone 2 has this earlier acceptance.
+    var old =
+        new KvCommand.Put(
+            new RequestId(new ClientId("test"), 8),
+            BenchmarkData.key(0),
+            BenchmarkData.writeValue(8));
+    var value = new PaxosRecord.Value(new PaxosRecord.Ballot(1, new NodeId(0)), 1, old);
+    cluster
+        .nodes
+        .get(2)
+        .receive(new NodeId(0), new WpaxosPacket.ObjectMessage(0, new PaxosMessage.Accept(value)));
+    cluster.advance(6);
+    var candidate = cluster.nodes.get(3);
+    var read = candidate.propose(get(0, 9)).toCompletableFuture();
+    int delay = policy == PhaseOnePolicy.EARLY_EXPANSION ? 30 : 120;
+    cluster.advance(delay - 1);
+    assertThat(contacted).containsOnly(1, 2);
+    assertThat(candidate.progress().keysOwned()).isZero();
+    int pages = java.util.Collections.frequency(contacted, 2);
+    cluster.until(() -> candidate.progress().p1Expansions() == 1);
+    assertThat(candidate.progress().p1ExpansionNanos()).isBetween((long) delay, delay + 9L);
+    cluster.await(read);
+    assertThat(contacted).contains(0);
+    assertThat(java.util.Collections.frequency(contacted, 2)).isEqualTo(pages);
+    assertThat(read).isCompletedWithValue(new KvResult.Get(old.value()));
+    assertThat(candidate.progress().p1ExpandedCompleted()).isOne();
+    assertThat(candidate.progress().p1HistoryRecovery()).isOne();
+    assertThat(candidate.progress().p1FirstAccess()).isZero();
+  }
+
   @Test
-  void simultaneousFirstAccessAndRestartPreserveTheChosenWrites() {
+  void preemptionRetriesWithAllPeersAndDoesNotCarryAnInitialTimer() {
+    var peers = new ArrayList<Integer>();
+    var cluster =
+        new Cluster((from, to, packet) -> {
+          if (packet instanceof WpaxosPacket.ObjectMessage object
+              && object.message() instanceof PaxosMessage.Prepare prepare) {
+            if (prepare.ballot().counter() > 1) peers.add(to.value());
+            return List.of();
+          }
+          return List.of(1L);
+        });
+    cluster.policy = PhaseOnePolicy.EARLY_EXPANSION;
+    cluster.startAll();
+    var node = cluster.nodes.getFirst();
+    node.propose(get(0, 11));
+    cluster.until(() -> node.progress().p1Prepares() > 0);
+    node.receive(
+        new NodeId(1),
+        new WpaxosPacket.ObjectMessage(
+            0, new PaxosMessage.Preempted(new PaxosRecord.Ballot(2, new NodeId(1)))));
+    cluster.until(() -> !peers.isEmpty());
+    assertThat(peers).containsExactlyInAnyOrder(1, 2);
+    cluster.until(() -> node.progress().p1Abandoned() == 1);
+    assertThat(node.progress().p1Preempted()).isOne();
+    assertThat(node.progress().p1Retries()).isOne();
+    assertThat(node.progress().p1PreferredStarts()).isOne();
+    assertThat(node.progress().p1Expansions()).isZero();
+    assertThat(node.progress().keysOwned()).isZero();
+  }
+
+  @Test
+  void failedForwardDoesNotUseEarlyExpansionEvenWithNoLocalBallot() {
     var cluster = new Cluster();
+    cluster.policy = PhaseOnePolicy.EARLY_EXPANSION;
+    cluster.startAll();
+    cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().ready()));
+    cluster.crash(2);
+    var node = cluster.nodes.getFirst();
+    var read = node.proposeAfterForwardFailure(get(0, 9), new NodeId(2)).toCompletableFuture();
+    cluster.await(read);
+    assertThat(node.progress().p1ExpansionNanos()).isBetween(120L, 129L);
+    assertThat(node.progress().p1Failover()).isOne();
+  }
+
+  @ParameterizedTest
+  @EnumSource(PhaseOnePolicy.class)
+  void simultaneousFirstAccessAndRestartPreserveTheChosenWrites(PhaseOnePolicy policy) {
+    var cluster = new Cluster();
+    cluster.policy = policy;
     cluster.startAll();
     cluster.until(() -> cluster.nodes.stream().allMatch(node -> node.progress().ready()));
     var firstWrite =
@@ -113,6 +212,7 @@ class WpaxosNodeTest {
     var restarted = cluster.nodes.get(2);
     var read = restarted.propose(get(0, 57)).toCompletableFuture();
     cluster.await(read);
+    assertThat(restarted.progress().p1PreferredStarts()).isZero();
     assertThat(read.join())
         .isIn(new KvResult.Get(firstWrite.value()), new KvResult.Get(secondWrite.value()));
   }
@@ -364,6 +464,7 @@ class WpaxosNodeTest {
 
   private static final class Cluster {
     boolean trackOwnerRequests;
+    PhaseOnePolicy policy = PhaseOnePolicy.EXISTING;
     final WpaxosQuorums quorum;
     final DeterministicScheduler time = new DeterministicScheduler(1, 20000);
     final SimulatedNetwork<WpaxosPacket> network;
@@ -416,7 +517,8 @@ class WpaxosNodeTest {
               id,
               quorum,
               3,
-              new WpaxosNode.Settings(10, 70, 120, 128, 4, 12, 3, 1000, 1000),
+              new WpaxosNode.Settings(
+                  10, 70, 120, 128, 4, 12, 3, 1000, 1000, PhaseTwoStrategy.EARLY_FALLBACK, policy),
               task -> time.schedule(0, task),
               task -> time.schedule(2, task),
               time,

@@ -344,6 +344,12 @@ public final class NodeMain {
                     .addKeyValue("phaseTwoNanos", paxos.phaseTwoNanos());
               }
               if (progress instanceof WpaxosNode.Progress wpaxos) {
+                long forwards = WPAXOS_FALLBACKS.get();
+                long dropped =
+                    Math.max(0, forwards - WpaxosNode.EVENT_LIMIT)
+                        + Math.max(0, wpaxos.p2Preemptions() - WpaxosNode.EVENT_LIMIT)
+                        + Math.max(0, wpaxos.p2Alternative() - WpaxosNode.EVENT_LIMIT)
+                        + Math.max(0, wpaxos.p2Expansions() - WpaxosNode.EVENT_LIMIT);
                 sample
                     .addKeyValue("ready", wpaxos.ready() ? 1 : 0)
                     .addKeyValue("keysOwned", wpaxos.keysOwned())
@@ -358,7 +364,8 @@ public final class NodeMain {
                     .addKeyValue("phaseOneNanos", wpaxos.phaseOneNanos())
                     .addKeyValue("historyPositions", wpaxos.historyPositions())
                     .addKeyValue("historyFetches", wpaxos.historyFetches())
-                    .addKeyValue("forwardFailures", WPAXOS_FALLBACKS.get())
+                    .addKeyValue("forwardFailures", forwards)
+                    .addKeyValue("p2EventsDropped", dropped)
                     .addKeyValue("p2Started", wpaxos.p2Started())
                     .addKeyValue("p2InitialSends", wpaxos.p2InitialSends())
                     .addKeyValue("p2Sends", wpaxos.p2Sends())
@@ -369,7 +376,23 @@ public final class NodeMain {
                     .addKeyValue("p2ExpansionNanos", wpaxos.p2ExpansionNanos())
                     .addKeyValue("p2Completed", wpaxos.p2Completed())
                     .addKeyValue("p2CompletionNanos", wpaxos.p2CompletionNanos())
-                    .addKeyValue("p2Alternative", wpaxos.p2Alternative());
+                    .addKeyValue("p2Alternative", wpaxos.p2Alternative())
+                    .addKeyValue("p2Preemptions", wpaxos.p2Preemptions())
+                    .addKeyValue("p1PreferredStarts", wpaxos.p1PreferredStarts())
+                    .addKeyValue("p1Expansions", wpaxos.p1Expansions())
+                    .addKeyValue("p1ExpansionNanos", wpaxos.p1ExpansionNanos())
+                    .addKeyValue("p1PreferredCompleted", wpaxos.p1PreferredCompleted())
+                    .addKeyValue("p1ExpandedCompleted", wpaxos.p1ExpandedCompleted())
+                    .addKeyValue("p1RetryRounds", wpaxos.p1RetryRounds())
+                    .addKeyValue("p1Retries", wpaxos.p1Retries())
+                    .addKeyValue("p1Abandoned", wpaxos.p1Abandoned())
+                    .addKeyValue("p1Preempted", wpaxos.p1Preempted())
+                    .addKeyValue("p1Prepares", wpaxos.p1Prepares())
+                    .addKeyValue("p1Pages", wpaxos.p1Pages())
+                    .addKeyValue("p1FirstAccess", wpaxos.p1FirstAccess())
+                    .addKeyValue("p1Failover", wpaxos.p1Failover())
+                    .addKeyValue("p1HistoryRecovery", wpaxos.p1HistoryRecovery())
+                    .addKeyValue("p1EventsDropped", wpaxos.p1EventsDropped());
               }
               sample.log(family + "_progress");
               try {
@@ -473,7 +496,8 @@ public final class NodeMain {
                 8,
                 TimeUnit.SECONDS.toNanos(15),
                 TimeUnit.SECONDS.toNanos(30),
-                wp.strategy());
+                wp.strategy(),
+                wp.phaseOnePolicy());
         var replica =
             new WpaxosNode(
                 id,
@@ -641,7 +665,7 @@ public final class NodeMain {
             wpaxosFallback(
                 error,
                 () -> {
-                  if (WPAXOS_FALLBACKS.incrementAndGet() <= 256) {
+                  if (WPAXOS_FALLBACKS.incrementAndGet() <= WpaxosNode.EVENT_LIMIT) {
                     LOG.atInfo()
                         .addKeyValue("event", "forward_failure")
                         .addKeyValue("mono", System.nanoTime())

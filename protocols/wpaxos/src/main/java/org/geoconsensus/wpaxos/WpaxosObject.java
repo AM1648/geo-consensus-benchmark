@@ -136,12 +136,17 @@ final class WpaxosObject {
     return committed > 0 || recoverThrough > 0;
   }
 
+  // Local knowledge only. A complete Phase 1 scan can still find prior commands.
+  boolean firstBallot() {
+    return observed == null;
+  }
+
   void acquire() {
     idle();
     if (active != null || campaignBallot != null) {
       return;
     }
-    boolean firstBallot = observed == null;
+    boolean firstBallot = firstBallot();
     long counter = firstBallot ? 1 : Math.incrementExact(observed.counter());
     var ballot = new Ballot(counter, local);
     campaignBallot = ballot;

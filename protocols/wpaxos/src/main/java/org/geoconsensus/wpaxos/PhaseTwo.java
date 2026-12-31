@@ -23,7 +23,7 @@ final class PhaseTwo {
   long completed;
   long completionNanos;
   long alternative;
-  private int preemptions;
+  long preemptions;
 
   PhaseTwo(PhaseTwoStrategy strategy, long fallback, MonotonicClock clock) {
     this.strategy = strategy;
@@ -33,13 +33,13 @@ final class PhaseTwo {
 
   void expanded(int key, Value value, long now, long elapsed) {
     expansionNanos += elapsed;
-    if (++expansions <= 256) {
+    if (++expansions <= WpaxosNode.EVENT_LIMIT) {
       event("expand", key, value, now, elapsed, "-");
     }
   }
 
   void preempted(int key, Value value, long start) {
-    if (++preemptions <= 256) {
+    if (++preemptions <= WpaxosNode.EVENT_LIMIT) {
       long now = clock.nanoTime();
       event("preempted", key, value, now, now - start, "-");
     }
@@ -49,7 +49,8 @@ final class PhaseTwo {
     long now = clock.nanoTime();
     completed++;
     completionNanos += now - start;
-    if (!quorum.preferredCertificate(value.ballot().owner(), voters) && ++alternative <= 256) {
+    if (!quorum.preferredCertificate(value.ballot().owner(), voters)
+        && ++alternative <= WpaxosNode.EVENT_LIMIT) {
       var pair =
           voters.stream()
               .map(node -> quorum.region(node).value())
